@@ -1,0 +1,37 @@
+BINARY   := valise
+PKG      := github.com/valise-dev/valise-cli
+VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
+LDFLAGS  := -s -w -X $(PKG)/internal/version.Version=$(VERSION) -X $(PKG)/internal/version.Commit=$(COMMIT)
+
+.DEFAULT_GOAL := help
+
+.PHONY: help build test test-race lint vet fmt tidy clean
+
+help: ## Show available targets
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'
+
+build: ## Build the valise binary into bin/
+	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/valise
+
+test: ## Run unit tests
+	go test ./...
+
+test-race: ## Run unit tests with the race detector (needs cgo and a C compiler)
+	CGO_ENABLED=1 go test -race ./...
+
+vet: ## Run go vet
+	go vet ./...
+
+lint: ## Run golangci-lint (install: https://golangci-lint.run/welcome/install/)
+	@command -v golangci-lint >/dev/null || { echo "golangci-lint not found. See https://golangci-lint.run/welcome/install/"; exit 1; }
+	golangci-lint run
+
+fmt: ## Format code
+	gofmt -s -w .
+
+tidy: ## Tidy go.mod and go.sum
+	go mod tidy
+
+clean: ## Remove build output
+	rm -rf bin/ dist/
