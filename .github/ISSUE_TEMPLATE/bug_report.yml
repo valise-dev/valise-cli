@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in valise does not work as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Do not paste secrets** (keys, tokens, passwords) or private IPs.
+        Redact your `valise.toml` first (`valise pack --redact` once available).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. valise ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: valise version
+      description: Output of `valise --version`.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Ubuntu 24.04 / macOS 15 / ...
+    validations:
+      required: true
+  - type: dropdown
+    id: env-type
+    attributes:
+      label: Environment type
+      options: [dev, server, not sure]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output (redacted)
+      render: shell

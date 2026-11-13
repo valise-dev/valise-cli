@@ -1,0 +1,25 @@
+name: New environment package
+description: Propose a new `--env` package for the catalog (e.g. elixir, dotnet).
+labels: [catalog]
+body:
+  - type: input
+    id: id
+    attributes:
+      label: Package id
+      placeholder: elixir
+    validations:
+      required: true
+  - type: textarea
+    id: groups
+    attributes:
+      label: Suggested tools by category
+      description: For each category, say whether one or several can be picked, and the recommended default.
+      placeholder: |
+        Runtime (one): Elixir + Erlang/OTP (default)
+        Databases (any): PostgreSQL
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why these defaults?
