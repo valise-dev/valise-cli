@@ -1,0 +1,8 @@
+[valise]
+schema = 1
+
+[env_vars]
+EDITOR = "vim"
+api_url = "https://api.example.com"
+1PASSWORD = "no"
+"MY.VAR" = "dotted"

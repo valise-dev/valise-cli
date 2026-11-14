@@ -1,0 +1,8 @@
+[valise]
+schema = 1
+
+[ports]
+listen = [
+  { port = 5432 },
+  { port = "abc" },
+]

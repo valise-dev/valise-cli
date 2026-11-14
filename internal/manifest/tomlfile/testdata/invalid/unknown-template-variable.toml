@@ -1,0 +1,12 @@
+[valise]
+schema = 1
+name = "{{ host.name }}"
+
+[folders]
+projects = "{{ user.homedir }}/code"
+
+[env_vars]
+WORKSPACE = "{{ user.home }}/{{ project }}"
+
+[network]
+hostname = "{{ host.name"

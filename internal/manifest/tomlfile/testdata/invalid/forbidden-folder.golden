@@ -1,0 +1,7 @@
+valise.toml:5:1: folders.config: "/etc" is a system directory; folders cannot be system paths
+valise.toml:6:1: folders.app: "/etc/myapp" is inside a system directory (/etc); folders cannot be system paths
+valise.toml:8:1: folders.relative: "code" must be an absolute path or start with ~
+valise.toml:9:1: folders.escape: "~/code/../../root" must not contain ".."
+valise.toml:10:1: folders.upper: "/ETC/x" is inside a system directory (/etc); folders cannot be system paths
+valise.toml:11:1: folders.macos: "/private/etc/x" is inside a system directory (/private); folders cannot be system paths
+valise.toml:12:1: folders.unclean: "//usr/./local/share" is inside a system directory (/usr); folders cannot be system paths

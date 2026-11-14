@@ -1,0 +1,6 @@
+valise.toml:3:1: valise: unknown key foo
+valise.toml:6:1: unknown section [tols]; did you mean [tools]?
+valise.toml:9:1: unknown section [gti]; did you mean [git]?
+valise.toml:12:1: git: unknown section [git.extra]
+valise.toml:18:1: git: unknown section [git.other]
+valise.toml:21:1: ports: unknown section [[ports.listn]]; did you mean [[ports.listen]]?

@@ -1,0 +1,11 @@
+[valise]
+schema = 1
+
+[tools]
+node = "22.x"
+python = ">=3.12"
+redis = { service = true, version = "7.x" }
+
+[tools.postgresql]
+service = true
+version = "^16"

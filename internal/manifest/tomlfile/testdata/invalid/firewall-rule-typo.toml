@@ -1,0 +1,14 @@
+[valise]
+schema = 1
+type = "server"
+
+[firewall]
+tool = "ufw"
+
+[[firewall.rules]]
+action = "allow"
+port = 22
+
+[[firewall.rules]]
+acton = "allow"
+port = 443

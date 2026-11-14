@@ -1,0 +1,9 @@
+[valise]
+schema = 1
+
+[tools]
+git = "latest"
+postgresql.version = "16"
+postgresql.service = true
+redis.platforms = ["linux"]
+nginx = { version = "1.27" }

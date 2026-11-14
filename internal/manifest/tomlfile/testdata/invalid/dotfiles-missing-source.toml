@@ -1,0 +1,5 @@
+[valise]
+schema = 1
+
+# The section exists, so source is required.
+[dotfiles]

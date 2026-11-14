@@ -1,0 +1,12 @@
+[valise]
+schema = 1
+
+[folders]
+config = "/etc"
+app = "/etc/myapp"
+web = "/var/www/app"
+relative = "code"
+escape = "~/code/../../root"
+upper = "/ETC/x"
+macos = "/private/etc/x"
+unclean = "//usr/./local/share"

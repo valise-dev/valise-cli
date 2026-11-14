@@ -1,0 +1,3 @@
+valise.toml:6:1: env_vars.api_url: invalid variable name "api_url"; use uppercase letters, digits and underscores, not starting with a digit
+valise.toml:7:1: env_vars.1PASSWORD: invalid variable name "1PASSWORD"; use uppercase letters, digits and underscores, not starting with a digit
+valise.toml:8:1: env_vars."MY.VAR": invalid variable name "MY.VAR"; use uppercase letters, digits and underscores, not starting with a digit

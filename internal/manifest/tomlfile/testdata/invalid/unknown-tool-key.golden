@@ -1,0 +1,3 @@
+valise.toml:6:26: tools.redis: unknown key platfroms; did you mean platforms?
+valise.toml:10:1: tools.postgresql: unknown key servce; did you mean service?
+valise.toml:12:1: tools.postgresql: unknown section [tools.postgresql.config]

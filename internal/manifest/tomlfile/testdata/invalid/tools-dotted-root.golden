@@ -1,0 +1,2 @@
+valise.toml:1:1: tools.postgresql: dotted keys are not supported in [tools]; use a table [tools.postgresql] or an inline table
+valise.toml:2:1: tools.postgresql: dotted keys are not supported in [tools]; use a table [tools.postgresql] or an inline table

@@ -1,0 +1,30 @@
+[valise]
+schema = 1
+name = "my-laptop"
+
+[envs]
+include = ["node"]
+
+[tools]
+git = "latest"
+node = "lts"
+pnpm = "latest"
+docker = "latest"
+
+[tools.postgresql]
+version = "16"
+service = true
+
+[shell]
+default = "zsh"
+
+[git]
+name = "Jane Doe"
+email = "jane@example.com"
+default_branch = "main"
+
+[folders]
+projects = "~/code"
+
+[env_vars]
+EDITOR = "code --wait"

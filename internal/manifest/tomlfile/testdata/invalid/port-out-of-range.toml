@@ -1,0 +1,10 @@
+[valise]
+schema = 1
+type = "server"
+
+[firewall]
+tool = "ufw"
+rules = [
+  { action = "allow", port = 22 },
+  { action = "allow", port = 70000 },
+]

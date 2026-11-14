@@ -1,0 +1,5 @@
+tools.postgresql.version = "16"
+tools.postgresql.service = true
+
+[valise]
+schema = 1

@@ -1,0 +1,4 @@
+valise.toml:5:1: tools.node: invalid version "22.x"; use "latest", "lts", "system" or a number like "22" or "22.11"
+valise.toml:6:1: tools.python: invalid version ">=3.12"; use "latest", "lts", "system" or a number like "22" or "22.11"
+valise.toml:7:27: tools.redis.version: invalid version "7.x"; use "latest", "lts", "system" or a number like "22" or "22.11"
+valise.toml:11:1: tools.postgresql.version: invalid version "^16"; use "latest", "lts", "system" or a number like "22" or "22.11"
