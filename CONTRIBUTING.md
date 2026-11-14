@@ -34,6 +34,11 @@ CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint` and `build` on every pul
 |---|---|
 | `cmd/valise/` | Entry point of the `valise` binary |
 | `internal/` | Application code, not importable by other modules |
+| `internal/manifest/` | Domain model of `valise.toml` (schema v1) and its validation. No TOML or filesystem dependencies |
+| `internal/manifest/tomlfile/` | Reads `valise.toml` with go-toml v2 and reports `file:line:column` diagnostics. Golden tests in `testdata/` (`go test ./internal/manifest/tomlfile -update` regenerates them) |
+| `internal/version/` | Build version injected with `-ldflags` |
+
+Keep the domain (`internal/manifest`) free of infrastructure: parsers, the filesystem and package managers live in their own packages that depend on it, never the other way around.
 
 ## Proposing a change
 
