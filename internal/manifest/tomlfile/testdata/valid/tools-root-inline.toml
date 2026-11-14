@@ -1,0 +1,5 @@
+tools.postgresql = { version = "16", service = true }
+tools.git = "latest"
+
+[valise]
+schema = 1

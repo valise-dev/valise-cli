@@ -1,0 +1,2 @@
+valise.toml:4:1: tools.postgresql: arrays of tables are not supported in [tools]; use a single table [tools.postgresql]
+valise.toml:8:1: tools.postgresql: arrays of tables are not supported in [tools]; use a single table [tools.postgresql]

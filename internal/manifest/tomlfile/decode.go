@@ -106,8 +106,9 @@ func schemaOf(doc map[string]any) (int64, bool) {
 // decodeSections decodes the file into the DTOs. go-toml stops at the first
 // type error and leaves no usable result, so when the whole file does not
 // decode, each section is decoded on its own (re-encoded from the generic
-// document) and only the sections with type errors are left out. Every type
-// error is reported; the first one at the exact position given by go-toml,
+// document) and only the sections with type errors are left out. The first
+// type error of each broken section is reported (go-toml stops at the first
+// one in a fragment); the very first at the exact position given by go-toml,
 // the others at the position of their value in the index.
 func (d *decoding) decodeSections(doc map[string]any) fileDTO {
 	var dto fileDTO

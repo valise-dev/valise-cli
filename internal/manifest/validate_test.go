@@ -260,6 +260,8 @@ func TestValidateDotfiles(t *testing.T) {
 		{"empty source", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr(" ")} }, []string{"dotfiles.source: must not be empty"}},
 		{"option-like source", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("--upload-pack=touch /tmp/x")} },
 			[]string{`dotfiles.source: source must not start with "-"`}},
+		{"git transport source", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("ext::sh -c x")} },
+			[]string{`dotfiles.source: unsupported source "ext::sh -c x"; git transport syntax ("::") is not allowed`}},
 		{"http source", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("http://example.com/d.git")} },
 			[]string{`dotfiles.source: unsupported URL "http://example.com/d.git"; use a path, an https:// URL or a git@ address`}},
 		{"bad mode", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("d"), Mode: ptr(DotfilesMode("hardlink"))} },

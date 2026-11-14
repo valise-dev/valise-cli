@@ -1,0 +1,4 @@
+tools = { pg.version = "16" }
+
+[valise]
+schema = 1

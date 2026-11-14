@@ -60,6 +60,13 @@ func isDottedToolKey(e entry) bool {
 	return e.isDotted() && len(e.segments) >= 3 && e.segments[0] == "tools" && e.keyStart <= 1
 }
 
+// isToolArrayTable reports whether e is a [[tools.<id>]] header. go-toml hands
+// each occurrence to the tool decoder separately and the last one wins, so
+// they are rejected instead of silently dropping data.
+func isToolArrayTable(e entry) bool {
+	return e.kind == arrayHeader && len(e.segments) == 2 && e.segments[0] == "tools"
+}
+
 // checkKeys reports dotted keys in [tools] and every key or section that is
 // not part of schema v1, using only the position index so that it works even
 // when the file has type errors. An unknown key is reported once, trimmed to
@@ -74,6 +81,12 @@ func (d *decoding) checkKeys() {
 			tool := strings.Join(e.segments[:2], ".")
 			d.suppress(tool)
 			d.add(d.diagnostic(e.pos, tool, dottedToolKeyMessage(tool)))
+			continue
+		}
+		if isToolArrayTable(e) {
+			tool := "tools." + unindexed(e.segments[1])
+			d.suppress(tool)
+			d.add(d.diagnostic(e.pos, tool, "arrays of tables are not supported in [tools]; use a single table ["+tool+"]"))
 			continue
 		}
 		n, ok := firstUnknown(e.segments)

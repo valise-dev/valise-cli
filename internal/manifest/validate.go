@@ -215,6 +215,8 @@ func (v *validator) dotfiles(d Dotfiles) {
 			v.errorf("dotfiles.source", "must not be empty")
 		case strings.HasPrefix(strings.TrimSpace(src), "-"):
 			v.errorf("dotfiles.source", "source must not start with \"-\"")
+		case strings.Contains(src, "::"):
+			v.errorf("dotfiles.source", "unsupported source %q; git transport syntax (\"::\") is not allowed", src)
 		case strings.Contains(src, "://") && !strings.HasPrefix(src, "https://"):
 			v.errorf("dotfiles.source", "unsupported URL %q; use a path, an https:// URL or a git@ address", src)
 		}
