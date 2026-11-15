@@ -1,0 +1,3 @@
+valise.toml:6:1: env_vars.GREETING: value must not contain line breaks or control characters
+valise.toml:7:1: env_vars.MULTILINE: value must not contain line breaks or control characters
+valise.toml:10:1: env_vars.COLOR: value must not contain line breaks or control characters

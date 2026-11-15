@@ -1,0 +1,9 @@
+[valise]
+schema = 1
+
+[ports]
+listen = [
+  { port = 5432, service = "postgresql" },
+  { port = 5432, protocol = "udp" },
+  { port = 5432, protocol = "tcp", service = "again" },
+]

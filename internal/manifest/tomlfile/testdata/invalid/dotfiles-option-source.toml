@@ -1,0 +1,5 @@
+[valise]
+schema = 1
+
+[dotfiles]
+source = "--upload-pack=touch /tmp/pwned"

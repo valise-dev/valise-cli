@@ -1,0 +1,50 @@
+[valise]
+schema = 1
+type = "laptop"
+nme = "typo"
+
+[envs]
+include = ["node", "Node", "node"]
+
+[tools]
+Node = "22"
+go = { version = "1.27", platforms = ["linux", "windows"] }
+
+[shell]
+default = "powershell"
+
+[git]
+email = "not-an-email"
+default_branch = "-main"
+
+[dotfiles]
+mode = "hardlink"
+
+[ports]
+listen = [
+  { port = 0, proto = "tcp" },
+  { port = 8080, bind = "localhost" },
+]
+
+[firewall]
+tool = "iptables"
+default_incoming = "allow"
+
+[[firewall.rules]]
+action = "permit"
+port = 22
+from = "everywhere"
+
+[[firewall.rules]]
+port = 443
+
+[network]
+dns = ["1.1.1.1", "8.8.8.8", "9.9.9.9", "dns.example.com"]
+hostname = "-bad-"
+hosts = [
+  { ip = "203.0.113.300", names = [] },
+  { names = ["db.example.com"] },
+]
+
+[hooks]
+post_unpack = ["  "]

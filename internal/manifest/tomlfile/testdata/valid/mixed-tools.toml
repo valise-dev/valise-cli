@@ -1,0 +1,49 @@
+# Short and long tool forms mixed, plus the sections not covered by the
+# spec examples.
+[valise]
+schema = 1
+type = "dev"
+
+[tools]
+node = "22"
+python = "3.12.4"
+go = { version = "1.27", platforms = ["linux", "darwin"] }
+
+[tools.postgresql]
+version = "16"
+service = true
+
+[tools.redis]
+platforms = ["linux"]
+
+[folders]
+projects = "~/code"
+cache = "{{ user.home }}/.cache/valise"
+
+[env_vars]
+API_TOKEN = "${secret:API_TOKEN}"
+GOPATH = "{{ user.home }}/go"
+
+[dotfiles]
+source = "https://example.com/jane/dotfiles.git"
+mode = "copy"
+
+[firewall]
+tool = "ufw"
+
+[[firewall.rules]]
+action = "allow"
+port = 22
+
+[[firewall.rules]]
+action = "allow"
+port = 5432
+from = "198.51.100.0/24"
+comment = "postgres internal"
+
+[network]
+hosts = [{ ip = "203.0.113.10", names = ["db.example.com", "db"] }]
+
+[hooks]
+# Hooks are literal: {{ }} is not a template here.
+post_unpack = ["echo done", "docker ps --format '{{.Names}}'"]

@@ -1,0 +1,6 @@
+# A broken [valise] is not reported as missing.
+[valise]
+schema = "1"
+
+[shell]
+default = "zsh"

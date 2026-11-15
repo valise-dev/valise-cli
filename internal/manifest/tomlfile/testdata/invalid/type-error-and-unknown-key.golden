@@ -1,0 +1,7 @@
+valise.toml:5:1: valise: unknown key nme; did you mean name?
+valise.toml:8:1: shell.default: invalid value "powershell"; use "bash", "zsh" or "fish"
+valise.toml:13:12: ports.listen[1].port: expected an integer, got string
+valise.toml:17:9: git.email: expected a string, got integer
+warning: valise.toml:19:1: firewall: incoming traffic is denied and port 22/tcp is not allowed; you may lose SSH access
+valise.toml:21:10: firewall.rules[0]: missing required key action
+valise.toml:21:12: firewall.rules[0]: unknown key acton; did you mean action?

@@ -1,0 +1,9 @@
+# A newer schema may add keys: only the schema problem is reported.
+[valise]
+schema = 2
+
+[tools]
+node = "22.x"
+
+[new_section]
+key = "value"

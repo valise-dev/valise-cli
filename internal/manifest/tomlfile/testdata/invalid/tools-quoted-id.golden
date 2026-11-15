@@ -1,0 +1,2 @@
+valise.toml:4:1: tools."a.b": invalid tool id "a.b"; use lowercase letters, digits and single hyphens
+valise.toml:6:1: tools."a.b": unknown key servce; did you mean service?

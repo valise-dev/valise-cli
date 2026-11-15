@@ -1,0 +1,21 @@
+# A type error leaves only its own section out: the other problems are still
+# reported.
+[valise]
+schema = 1
+nme = "typo"
+
+[shell]
+default = "powershell"
+
+[ports]
+listen = [
+  { port = 5432 },
+  { port = "abc" },
+]
+
+[git]
+email = 42
+
+[firewall]
+tool = "ufw"
+rules = [{ acton = "allow", port = 22 }]

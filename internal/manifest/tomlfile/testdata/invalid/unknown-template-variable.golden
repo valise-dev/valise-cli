@@ -1,0 +1,4 @@
+valise.toml:3:1: valise.name: templates are not allowed here; use them only in folders, env_vars and network.hostname
+valise.toml:6:1: folders.projects: unknown template variable "user.homedir"; use host.name, user.name, user.home, os or arch
+valise.toml:9:1: env_vars.WORKSPACE: unknown template variable "project"; use host.name, user.name, user.home, os or arch
+valise.toml:12:1: network.hostname: unterminated template; close it with "}}"

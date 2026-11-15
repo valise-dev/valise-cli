@@ -1,0 +1,3 @@
+valise.toml:5:1: tools.node: expected a version string or a table, got integer
+valise.toml:6:11: tools.redis.service: expected a boolean, got string
+valise.toml:10:1: tools.postgresql.service: expected a boolean, got string

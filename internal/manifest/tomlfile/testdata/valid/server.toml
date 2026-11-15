@@ -1,0 +1,30 @@
+[valise]
+schema = 1
+type = "server"
+name = "api-prod"
+
+[tools]
+git = "system"
+nginx = "system"
+
+[tools.postgresql]
+version = "16"
+service = true
+
+[ports]
+listen = [
+  { port = 443, service = "nginx" },
+  { port = 5432, service = "postgresql", bind = "127.0.0.1" },
+]
+
+[firewall]
+tool = "ufw"
+default_incoming = "deny"
+rules = [
+  { action = "allow", port = 22, comment = "ssh" },
+  { action = "allow", port = 443, comment = "https" },
+]
+
+[network]
+hostname = "{{ host.name }}"
+dns = ["1.1.1.1", "9.9.9.9"]

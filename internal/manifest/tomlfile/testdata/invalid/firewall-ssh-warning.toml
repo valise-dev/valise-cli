@@ -1,0 +1,11 @@
+[valise]
+schema = 1
+type = "server"
+
+[firewall]
+tool = "ufw"
+default_incoming = "deny"
+rules = [
+  { action = "allow", port = 22, protocol = "udp" },
+  { action = "allow", port = 443, comment = "https" },
+]

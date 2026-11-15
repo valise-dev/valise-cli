@@ -1,0 +1,10 @@
+[valise]
+schema = 1
+
+[tools]
+node = 22
+redis = { service = "yes" }
+
+[tools.postgresql]
+version = "16"
+service = "yes"

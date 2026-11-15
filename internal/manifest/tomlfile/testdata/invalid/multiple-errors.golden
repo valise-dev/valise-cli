@@ -1,0 +1,25 @@
+valise.toml:3:1: valise.type: invalid value "laptop"; use "dev" or "server"
+valise.toml:4:1: valise: unknown key nme; did you mean name?
+valise.toml:7:20: envs.include[1]: invalid environment id "Node"; use lowercase letters, digits and single hyphens
+valise.toml:7:28: envs.include[2]: duplicate environment id "node" (already at envs.include[0])
+valise.toml:10:1: tools.Node: invalid tool id "Node"; use lowercase letters, digits and single hyphens
+valise.toml:11:48: tools.go.platforms[1]: invalid value "windows"; use "linux" or "darwin"
+valise.toml:14:1: shell.default: invalid value "powershell"; use "bash", "zsh" or "fish"
+valise.toml:17:1: git.email: invalid email "not-an-email"
+valise.toml:18:1: git.default_branch: invalid branch name "-main"
+valise.toml:20:1: dotfiles: missing required key source
+valise.toml:21:1: dotfiles.mode: invalid value "hardlink"; use "symlink" or "copy"
+valise.toml:25:5: ports.listen[0].port: 0 is out of range (1-65535)
+valise.toml:25:15: ports.listen[0]: unknown key proto
+valise.toml:26:18: ports.listen[1].bind: invalid IP address "localhost"
+valise.toml:30:1: firewall.tool: unsupported firewall tool "iptables"; valise supports only "ufw"
+valise.toml:34:1: firewall.rules[0].action: invalid value "permit"; use "allow" or "deny"
+valise.toml:36:1: firewall.rules[0].from: invalid source "everywhere"; use "any", an IP address or a CIDR range
+valise.toml:38:1: firewall.rules[1]: missing required key action
+valise.toml:42:1: network.dns: at most 3 DNS servers are allowed, got 4
+valise.toml:42:41: network.dns[3]: invalid IP address "dns.example.com"
+valise.toml:43:1: network.hostname: invalid host name "-bad-"
+valise.toml:45:5: network.hosts[0].ip: invalid IP address "203.0.113.300"
+valise.toml:45:27: network.hosts[0].names: must list at least one host name
+valise.toml:46:3: network.hosts[1]: missing required key ip
+valise.toml:50:16: hooks.post_unpack[0]: command must not be empty

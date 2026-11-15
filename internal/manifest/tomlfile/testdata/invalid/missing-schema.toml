@@ -1,0 +1,7 @@
+# valise.toml without a schema version.
+
+[valise]
+name = "my-laptop"
+
+[tools]
+git = "latest"

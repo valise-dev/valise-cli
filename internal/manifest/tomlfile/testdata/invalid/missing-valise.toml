@@ -1,0 +1,3 @@
+[tools]
+git = "latest"
+node = "22.x"

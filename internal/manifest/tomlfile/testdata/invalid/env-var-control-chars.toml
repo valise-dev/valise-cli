@@ -1,0 +1,11 @@
+[valise]
+schema = 1
+
+[env_vars]
+EDITOR = "vim"
+GREETING = "hello\nrm -rf ~"
+MULTILINE = """
+first
+second"""
+COLOR = "\u001b[31m"
+SEP = "a\tb"

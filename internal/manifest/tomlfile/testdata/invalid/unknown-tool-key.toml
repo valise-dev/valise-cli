@@ -1,0 +1,13 @@
+[valise]
+schema = 1
+
+[tools]
+git = "latest"
+redis = { version = "7", platfroms = ["linux"] }
+
+[tools.postgresql]
+version = "16"
+servce = true
+
+[tools.postgresql.config]
+max_connections = 100

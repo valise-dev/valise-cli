@@ -1,0 +1,22 @@
+[valise]
+schema = 1
+foo.bar = 1
+foo.baz = 2
+
+[tols]
+git = "latest"
+
+[gti]
+name = "Jane Doe"
+
+[git.extra]
+key = "value"
+
+[git.extra.deep]
+key = "value"
+
+[git.other.deep]
+key = "value"
+
+[[ports.listn]]
+port = 22
