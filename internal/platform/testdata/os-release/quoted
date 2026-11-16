@@ -1,0 +1,6 @@
+ID="Custom"
+NAME='Single Quoted Name'
+PRETTY_NAME="Say \"hi\", pay \$5, run \`cmd\` \\ keep \n as is"
+VERSION_ID=1.0
+VERSION_CODENAME=""
+ID_LIKE="  RHEL   fedora  "
