@@ -1,0 +1,10 @@
+ID=good
+this line has no equals sign
+=novalue
+1BAD=value
+NAME="Unterminated
+NAME="Trailing"text
+NAME='it''s'
+NAME="Good Name"
+VERSION_ID=2
+VERSION_ID="3
