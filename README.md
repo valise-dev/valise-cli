@@ -4,16 +4,37 @@
 
 `valise-cli` is an environment setup CLI. It captures, recreates and checks development or server environments from a single `valise.toml` file. The command you type is `valise`.
 
-> **Status:** early development. Nothing is usable yet.
+> **Status:** early development. Today `valise check` validates a `valise.toml` file; the other commands are planned and answer "not implemented yet".
 
-## Planned commands
+## Commands
 
 | Command | What it does |
 |---|---|
-| `valise init` | Interactive wizard to create a `valise.toml` |
-| `valise pack` | Scan the current machine and write `valise.toml` (never captures secrets) |
-| `valise unpack` | Install and configure everything in `valise.toml`, after confirmation |
-| `valise check` | Report what is missing or different on this machine |
+| `valise init` | Interactive wizard to create a `valise.toml` (planned) |
+| `valise pack` | Scan the current machine and write `valise.toml`, never capturing secrets (planned) |
+| `valise unpack` | Install and configure everything in `valise.toml`, after confirmation (planned) |
+| `valise check` | Report what is missing or different on this machine. Today it validates `valise.toml` |
+
+Run `valise --help` for the full list, including the advanced commands.
+
+## Usage
+
+```bash
+valise check                      # validates ./valise.toml
+valise check -f path/to/other.toml
+```
+
+Each problem is printed as `file:line:column: path: message`. Warnings start with `warning: ` and do not make the file invalid. The `path: ` part is left out when the problem is not tied to a field, such as an unknown section:
+
+```text
+$ valise check
+warning: valise.toml:5:1: firewall: incoming traffic is denied and port 22/tcp is not allowed; you may lose SSH access
+valise.toml:14:1: tools.node: invalid version "22.x"; use "latest", "lts", "system" or a number like "22" or "22.11"
+valise.toml:17:1: unknown section [tols]; did you mean [tools]?
+valise.toml is invalid: 2 errors, 1 warning
+```
+
+Exit status: `0` valid (warnings allowed), `2` invalid file, `1` any other error (for example, the file cannot be read).
 
 ## Build from source
 

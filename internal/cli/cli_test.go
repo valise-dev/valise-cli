@@ -1,0 +1,455 @@
+package cli
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/valise-dev/valise-cli/internal/version"
+)
+
+// result is the outcome of one Run call.
+type result struct {
+	code   int
+	stdout string
+	stderr string
+}
+
+func run(t *testing.T, args ...string) result {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := Run(args, &stdout, &stderr)
+	return result{code: code, stdout: stdout.String(), stderr: stderr.String()}
+}
+
+// writeManifest writes content to name inside a temporary directory and
+// returns its path.
+func writeManifest(t *testing.T, name, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func assertContains(t *testing.T, stream, got string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("%s does not contain %q:\n%s", stream, w, got)
+		}
+	}
+}
+
+func TestVersion(t *testing.T) {
+	t.Parallel()
+	r := run(t, "--version")
+	if r.code != ExitOK {
+		t.Fatalf("exit code = %d, want %d; stderr:\n%s", r.code, ExitOK, r.stderr)
+	}
+	if want := version.String() + "\n"; r.stdout != want {
+		t.Errorf("stdout = %q, want %q", r.stdout, want)
+	}
+}
+
+func TestHelp(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"no args", nil},
+		{"--help", []string{"--help"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := run(t, tt.args...)
+			if r.code != ExitOK {
+				t.Fatalf("exit code = %d, want %d; stderr:\n%s", r.code, ExitOK, r.stderr)
+			}
+			assertContains(t, "stdout", r.stdout,
+				"environment setup CLI",
+				"Core Commands:", "init", "pack", "unpack", "check",
+				"Advanced Commands:", "plan", "add", "remove", "search", "envs", "diff",
+				"--file", "--env", "--version",
+			)
+			if strings.Index(r.stdout, "Core Commands:") > strings.Index(r.stdout, "Advanced Commands:") {
+				t.Errorf("Core group should come before Advanced:\n%s", r.stdout)
+			}
+		})
+	}
+}
+
+func TestNotImplemented(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"init"}, "init is not implemented yet"},
+		{[]string{"init", "--env=node,python"}, "init is not implemented yet"},
+		{[]string{"pack", "--redact"}, "pack is not implemented yet"},
+		{[]string{"unpack", "--yes", "--security=manual"}, "unpack is not implemented yet"},
+		{[]string{"plan"}, "plan is not implemented yet"},
+		{[]string{"add", "fake-tool"}, "add is not implemented yet"},
+		{[]string{"remove", "fake-tool"}, "remove is not implemented yet"},
+		{[]string{"search", "fake"}, "search is not implemented yet"},
+		{[]string{"envs"}, "envs is not implemented yet"},
+		{[]string{"diff"}, "diff is not implemented yet"},
+		{[]string{"--env", "node"}, "init is not implemented yet"},
+		{[]string{"--env=node,python"}, "init is not implemented yet"},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			t.Parallel()
+			r := run(t, tt.args...)
+			if r.code != ExitError {
+				t.Errorf("exit code = %d, want %d", r.code, ExitError)
+			}
+			if want := "valise: " + tt.want + "\n"; r.stderr != want {
+				t.Errorf("stderr = %q, want %q", r.stderr, want)
+			}
+			if r.stdout != "" {
+				t.Errorf("stdout = %q, want empty", r.stdout)
+			}
+		})
+	}
+}
+
+func TestUsageErrors(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		args     []string
+		wantHint string
+	}{
+		{[]string{"add"}, "run 'valise add --help' for usage"},
+		{[]string{"remove", "a", "b"}, "run 'valise remove --help' for usage"},
+		{[]string{"search"}, "run 'valise search --help' for usage"},
+		{[]string{"check", "extra"}, "run 'valise check --help' for usage"},
+		{[]string{"frobnicate"}, "run 'valise --help' for usage"},
+		{[]string{"check", "--no-such-flag"}, "run 'valise check --help' for usage"},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			t.Parallel()
+			r := run(t, tt.args...)
+			if r.code != ExitError {
+				t.Errorf("exit code = %d, want %d", r.code, ExitError)
+			}
+			if !strings.HasPrefix(r.stderr, "valise: ") {
+				t.Errorf("stderr should start with %q:\n%s", "valise: ", r.stderr)
+			}
+			assertContains(t, "stderr", r.stderr, "hint: "+tt.wantHint)
+			if strings.Contains(r.stderr, "Usage:") {
+				t.Errorf("usage should not be printed on errors:\n%s", r.stderr)
+			}
+		})
+	}
+}
+
+const (
+	validManifest = `[valise]
+schema = 1
+`
+	warningManifest = `[valise]
+schema = 1
+type = "server"
+
+[firewall]
+tool = "ufw"
+default_incoming = "deny"
+rules = [
+  { action = "allow", port = 443, comment = "https" },
+]
+`
+	invalidManifest = `[valise]
+schema = 1
+
+[tools]
+node = "22.x"
+
+[tols]
+fake = "1"
+`
+)
+
+func TestCheck(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		file       string // file name inside the temporary directory
+		content    string
+		wantCode   int
+		wantStdout []string // each line, {file} replaced by the path
+		wantStderr []string
+	}{
+		{
+			name:     "valid",
+			file:     "valise.toml",
+			content:  validManifest,
+			wantCode: ExitOK,
+			wantStdout: []string{
+				"{file} is valid",
+				"Comparing this machine with the file arrives in a later version.",
+			},
+		},
+		{
+			name:     "warnings only",
+			file:     "valise.toml",
+			content:  warningManifest,
+			wantCode: ExitOK,
+			wantStdout: []string{
+				"{file} is valid (1 warning)",
+				"Comparing this machine with the file arrives in a later version.",
+			},
+			wantStderr: []string{
+				"warning: {file}:5:1: firewall: incoming traffic is denied and port 22/tcp is not allowed; you may lose SSH access",
+			},
+		},
+		{
+			name:     "invalid",
+			file:     "valise.toml",
+			content:  invalidManifest,
+			wantCode: ExitInvalidManifest,
+			wantStderr: []string{
+				`{file}:5:1: tools.node: invalid version "22.x"; use "latest", "lts", "system" or a number like "22" or "22.11"`,
+				"{file}:7:1: unknown section [tols]; did you mean [tools]?",
+				"{file} is invalid: 2 errors, 0 warnings",
+			},
+		},
+		{
+			name:     "custom file name",
+			file:     "fake-server.toml",
+			content:  warningManifest + "\n[tools]\nnode = \"22.x\"\n",
+			wantCode: ExitInvalidManifest,
+			wantStderr: []string{
+				"warning: {file}:5:1: firewall: incoming traffic is denied and port 22/tcp is not allowed; you may lose SSH access",
+				`{file}:13:1: tools.node: invalid version "22.x"; use "latest", "lts", "system" or a number like "22" or "22.11"`,
+				"{file} is invalid: 1 error, 1 warning",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeManifest(t, tt.file, tt.content)
+			r := run(t, "check", "--file", path)
+			if r.code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d", r.code, tt.wantCode)
+			}
+			if want := lines(tt.wantStdout, path); r.stdout != want {
+				t.Errorf("stdout:\n%s\nwant:\n%s", r.stdout, want)
+			}
+			if want := lines(tt.wantStderr, path); r.stderr != want {
+				t.Errorf("stderr:\n%s\nwant:\n%s", r.stderr, want)
+			}
+		})
+	}
+}
+
+// lines joins want into newline-terminated lines, replacing {file} by path.
+func lines(want []string, path string) string {
+	var b strings.Builder
+	for _, l := range want {
+		b.WriteString(strings.ReplaceAll(l, "{file}", path))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func TestCheckShortFileFlag(t *testing.T) {
+	t.Parallel()
+	path := writeManifest(t, "other.toml", validManifest)
+	r := run(t, "check", "-f", path)
+	if r.code != ExitOK {
+		t.Fatalf("exit code = %d, want %d; stderr:\n%s", r.code, ExitOK, r.stderr)
+	}
+	assertContains(t, "stdout", r.stdout, path+" is valid\n")
+}
+
+func TestCheckDefaultFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, DefaultManifestFile), []byte(validManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+
+	r := run(t, "check")
+	if r.code != ExitOK {
+		t.Fatalf("exit code = %d, want %d; stderr:\n%s", r.code, ExitOK, r.stderr)
+	}
+	assertContains(t, "stdout", r.stdout, "valise.toml is valid\n")
+}
+
+func TestCheckReadErrors(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	tests := []struct {
+		name     string
+		path     string
+		wantHint bool
+	}{
+		{name: "missing file", path: filepath.Join(dir, "missing.toml"), wantHint: true},
+		{name: "directory", path: dir},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			want := "valise: cannot read " + tt.path + ": " + readReason(t, tt.path) + "\n"
+			if tt.wantHint {
+				want += "hint: run 'valise init' to create one\n"
+			}
+
+			r := run(t, "check", "-f", tt.path)
+			if r.code != ExitError {
+				t.Errorf("exit code = %d, want %d", r.code, ExitError)
+			}
+			if r.stderr != want {
+				t.Errorf("stderr = %q, want %q", r.stderr, want)
+			}
+			if r.stdout != "" {
+				t.Errorf("stdout = %q, want empty", r.stdout)
+			}
+		})
+	}
+}
+
+// readReason returns the reason the operating system gives for failing to
+// read path, so that tests do not depend on its wording.
+func readReason(t *testing.T, path string) string {
+	t.Helper()
+	_, err := os.ReadFile(filepath.Clean(path))
+	if err == nil {
+		t.Fatalf("reading %s should fail", path)
+	}
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		return pathErr.Err.Error()
+	}
+	return err.Error()
+}
+
+// failingWriter fails every write, like a closed pipe.
+type failingWriter struct{}
+
+var errFakeWrite = errors.New("fake broken pipe")
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errFakeWrite }
+
+func TestCheckWriteErrors(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name          string
+		content       string
+		failStdout    bool
+		failStderr    bool
+		wantCode      int
+		wantStderrHas string // checked only when stderr works
+	}{
+		{
+			name:       "invalid file, stderr fails",
+			content:    invalidManifest,
+			failStderr: true,
+			wantCode:   ExitInvalidManifest,
+		},
+		{
+			name:          "valid file, stdout fails",
+			content:       validManifest,
+			failStdout:    true,
+			wantCode:      ExitError,
+			wantStderrHas: "valise: write output: " + errFakeWrite.Error() + "\n",
+		},
+		{
+			name:       "warnings only, stderr fails",
+			content:    warningManifest,
+			failStderr: true,
+			wantCode:   ExitError,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeManifest(t, "valise.toml", tt.content)
+			var stdout, stderr bytes.Buffer
+			var out, errOut io.Writer = &stdout, &stderr
+			if tt.failStdout {
+				out = failingWriter{}
+			}
+			if tt.failStderr {
+				errOut = failingWriter{}
+			}
+
+			if code := Run([]string{"check", "-f", path}, out, errOut); code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
+			}
+			if tt.wantStderrHas != "" {
+				assertContains(t, "stderr", stderr.String(), tt.wantStderrHas)
+			}
+		})
+	}
+}
+
+func TestUnknownCommand(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		arg  string
+		want string
+	}{
+		{"chek", `valise: unknown command "chek"; did you mean check?`},
+		{"frobnicate", `valise: unknown command "frobnicate"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.arg, func(t *testing.T) {
+			t.Parallel()
+			r := run(t, tt.arg)
+			if r.code != ExitError {
+				t.Errorf("exit code = %d, want %d", r.code, ExitError)
+			}
+			want := tt.want + "\nhint: run 'valise --help' for usage\n"
+			if r.stderr != want {
+				t.Errorf("stderr = %q, want %q", r.stderr, want)
+			}
+		})
+	}
+}
+
+func TestHelpCommand(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		args       []string
+		wantCode   int
+		wantStdout string
+		wantStderr string
+	}{
+		{name: "root", args: []string{"help"}, wantCode: ExitOK, wantStdout: "Core Commands:"},
+		{name: "command", args: []string{"help", "check"}, wantCode: ExitOK, wantStdout: "valise check [flags]"},
+		{
+			name:       "unknown topic",
+			args:       []string{"help", "frobnicate"},
+			wantCode:   ExitError,
+			wantStderr: `valise: unknown help topic "frobnicate"` + "\nhint: run 'valise --help' for usage\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := run(t, tt.args...)
+			if r.code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d", r.code, tt.wantCode)
+			}
+			if tt.wantStdout != "" {
+				assertContains(t, "stdout", r.stdout, tt.wantStdout)
+			}
+			if r.stderr != tt.wantStderr {
+				t.Errorf("stderr = %q, want %q", r.stderr, tt.wantStderr)
+			}
+		})
+	}
+}

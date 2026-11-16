@@ -34,6 +34,7 @@ CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint` and `build` on every pul
 |---|---|
 | `cmd/valise/` | Entry point of the `valise` binary |
 | `internal/` | Application code, not importable by other modules |
+| `internal/cli/` | Cobra commands; adapter between the terminal and the domain. Exit codes: 0 ok, 1 runtime or usage error, 2 invalid `valise.toml` |
 | `internal/manifest/` | Domain model of `valise.toml` (schema v1) and its validation. No TOML or filesystem dependencies |
 | `internal/manifest/tomlfile/` | Reads `valise.toml` with go-toml v2 and reports `file:line:column` diagnostics. Golden tests in `testdata/` (`go test ./internal/manifest/tomlfile -update` regenerates them) |
 | `internal/version/` | Build version injected with `-ldflags` |
