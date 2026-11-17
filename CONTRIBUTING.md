@@ -32,8 +32,11 @@ CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint` and `build` on every pul
 
 | Path | Content |
 |---|---|
+| `catalog/` | Tool catalog data embedded in the binary with `go:embed`: `catalog.toml` (catalog release), `tools/<id>.toml`, `repos/<id>.toml` |
 | `cmd/valise/` | Entry point of the `valise` binary |
 | `internal/` | Application code, not importable by other modules |
+| `internal/catalog/` | Domain model of the tool catalog and its validation (`Build`). No TOML or filesystem dependencies. Errors read `file: key: message` |
+| `internal/catalog/catalogfile/` | Reads the catalog files from an `fs.FS` with go-toml v2 (`Load`, unknown keys are errors); tests run against `fstest.MapFS` and the embedded catalog |
 | `internal/cli/` | Cobra commands; adapter between the terminal and the domain. Exit codes: 0 ok, 1 runtime or usage error, 2 invalid `valise.toml` |
 | `internal/manifest/` | Domain model of `valise.toml` (schema v1) and its validation. No TOML or filesystem dependencies |
 | `internal/manifest/tomlfile/` | Reads `valise.toml` with go-toml v2 and reports `file:line:column` diagnostics. Golden tests in `testdata/` (`go test ./internal/manifest/tomlfile -update` regenerates them) |
@@ -65,6 +68,51 @@ This adds a `Signed-off-by: Your Name <you@example.com>` line. To fix the last c
 ## Security-sensitive areas
 
 valise touches firewall rules, network settings and secret detection. Changes in these areas need tests and a clear explanation of the risk in the pull request. Never include real secrets, private IPs or real hostnames in code, tests or fixtures: use obviously fake values.
+
+## Adding a tool to the catalog
+
+Each tool is one file, `catalog/tools/<id>.toml`, where `<id>` matches `[tool].id`:
+
+```toml
+[tool]
+id = "postgresql"
+name = "PostgreSQL"                    # ≤ 80 characters
+description = "Relational database"    # ≤ 80 characters
+homepage = "https://www.postgresql.org/"
+category = "database"   # runtime | database | editor | container | vcs | shell | utility | build | web-server
+
+[versions]
+default = "latest"      # latest | system
+majors = true           # accepts "16"; needs a versioned package
+lts = ""                # current LTS major, e.g. "22"; needs versioned in every manager section
+
+[service]               # only if the tool runs as a service
+systemd = "postgresql"  # never starts with "-"
+brew = "{formula}"      # a fixed name, or exactly {formula}: the formula installed (postgresql@18)
+
+[apt]
+package = "postgresql"
+latest = "distro"       # distro (default) | repo: where "latest" comes from; "repo" needs repo
+versioned = "postgresql-{major}"
+repo = "pgdg"           # third-party apt repository, catalog/repos/pgdg.toml
+
+[brew]
+formula = "postgresql@18"
+versioned = "postgresql@{major}"
+# cask = true           # brew install --cask; requires platforms = ["darwin"]
+# platforms = ["darwin"]
+```
+
+Names are passed to the package managers as arguments, so the format is strict. apt packages follow the Debian policy, `^[a-z0-9][a-z0-9+.-]*[a-z0-9+]$`, and **never end in `-`** (`apt-get install pkg-` removes `pkg`). Brew formulae, casks and services match `^[a-z0-9][a-z0-9+._@-]*[a-z0-9]$`. Templated names are checked after expanding `{major}`. Use `latest = "repo"` when the distribution does not ship the package (`docker-ce`, `code`, `gh`).
+
+Third-party apt repositories go in `catalog/repos/<id>.toml` (`[repo]`, `[key]` with `url` and `fingerprint`, `[source]` with `uris`, `suite`, `components`, `architectures`, `codenames`). Only `https://` URLs are accepted. `{codename}` may appear in the suite; `{distro}` (`debian`/`ubuntu`) and `{major}` may appear in the URIs. Only the key with the pinned fingerprint is trusted: when the downloaded file holds several keys, `unpack` exports only that one to the keyring and discards the rest.
+
+Verification is required in the pull request and as comments in the file:
+
+- **Package names checked**: apt packages with `apt-cache policy` on a supported release (or the repository's `Packages` index for third-party packages); brew formulae and casks with `https://formulae.brew.sh/api/formula/<name>.json` or `/api/cask/<name>.json`.
+- **Fingerprints cross-checked and cited**: download the key from the vendor's https URL, compute the fingerprint with `gpg --show-keys --with-colons`, compare it with a value published independently (vendor docs, or Debian extrepo-data when the vendor publishes none) and cite the URL and date in a comment. Never copy a fingerprint you have not checked.
+- **Codenames**: list only releases whose `dists/<suite>/Release` exists.
+- `go test ./internal/catalog/...` must pass; it validates the embedded catalog.
 
 ## Adding an environment package
 
