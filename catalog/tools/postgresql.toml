@@ -1,0 +1,37 @@
+# apt: "postgresql" is the distribution meta-package; postgresql-<major>
+# comes from PGDG (https://www.postgresql.org/download/linux/debian/, "apt
+# install postgresql-18"). Verified 2026-11-16 with apt-cache policy on
+# Debian 13 (trixie) and the trixie-pgdg and noble-pgdg Packages indexes
+# (postgresql-10 to postgresql-18).
+# systemd unit postgresql.service ships in postgresql-common (file lists on
+# packages.debian.org trixie and packages.ubuntu.com noble).
+#
+# brew: verified 2026-11-16 with the formulae.brew.sh API. postgresql@18 is
+# the newest formula (aliases postgres and postgresql); postgresql@15 to
+# postgresql@17 exist, postgresql@14 is deprecated and postgresql@13 disabled.
+# Each has a brew service named like the formula, hence service.brew =
+# "{formula}" (the formula actually installed).
+
+[tool]
+id = "postgresql"
+name = "PostgreSQL"
+description = "Relational database"
+homepage = "https://www.postgresql.org/"
+category = "database"
+
+[versions]
+default = "latest"
+majors = true
+
+[service]
+systemd = "postgresql"
+brew = "{formula}"
+
+[apt]
+package = "postgresql"
+versioned = "postgresql-{major}"
+repo = "pgdg"
+
+[brew]
+formula = "postgresql@18"
+versioned = "postgresql@{major}"

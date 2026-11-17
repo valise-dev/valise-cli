@@ -1,0 +1,18 @@
+# Verified 2026-11-16: apt package with apt-cache policy on Debian 13
+# (trixie); brew formula with the formulae.brew.sh API (HTTP 200).
+
+[tool]
+id = "jq"
+name = "jq"
+description = "Command-line JSON processor"
+homepage = "https://jqlang.github.io/jq/"
+category = "utility"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "jq"
+
+[brew]
+formula = "jq"

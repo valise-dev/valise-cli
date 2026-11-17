@@ -1,0 +1,18 @@
+# Verified 2026-11-16: apt package with apt-cache policy on Debian 13
+# (trixie); brew formula with the formulae.brew.sh API (HTTP 200).
+
+[tool]
+id = "wget"
+name = "Wget"
+description = "Retrieves files over HTTP, HTTPS and FTP"
+homepage = "https://www.gnu.org/software/wget/"
+category = "utility"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "wget"
+
+[brew]
+formula = "wget"

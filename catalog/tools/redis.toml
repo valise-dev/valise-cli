@@ -1,0 +1,24 @@
+# Verified 2026-11-16: apt package with apt-cache policy on Debian 13
+# (trixie); systemd unit redis-server.service from the redis-server file lists
+# on packages.debian.org (trixie) and packages.ubuntu.com (noble). brew
+# formula with the formulae.brew.sh API (HTTP 200, declares a service).
+
+[tool]
+id = "redis"
+name = "Redis"
+description = "In-memory key-value database"
+homepage = "https://redis.io/"
+category = "database"
+
+[versions]
+default = "latest"
+
+[service]
+systemd = "redis-server"
+brew = "redis"
+
+[apt]
+package = "redis-server"
+
+[brew]
+formula = "redis"

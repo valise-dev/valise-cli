@@ -1,0 +1,30 @@
+# Docker apt repository (Docker Engine, docker-ce). Debian and Ubuntu have
+# separate trees: {distro} is "debian" or "ubuntu" depending on the codename.
+#
+# Source format from https://docs.docker.com/engine/install/debian/ and
+# https://docs.docker.com/engine/install/ubuntu/ (checked 2026-11-16).
+# Codenames: linux/debian/dists/{bookworm,trixie}/Release and
+# linux/ubuntu/dists/{jammy,noble}/Release returned 200. Architectures: the
+# Release files also list s390x and ppc64el, which valise does not support.
+# The key is the same at linux/debian/gpg and linux/ubuntu/gpg (both
+# downloaded, same fingerprint).
+#
+# fingerprint verified against https://salsa.debian.org/extrepo-team/extrepo-data/-/raw/master/repos/debian/docker.yaml on 2026-11-16
+# The Docker install pages above no longer print the fingerprint; gpgv
+# verified linux/debian/dists/trixie/InRelease with this key.
+
+[repo]
+id = "docker"
+name = "Docker"
+homepage = "https://docs.docker.com/engine/install/"
+
+[key]
+url = "https://download.docker.com/linux/debian/gpg"
+fingerprint = "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+
+[source]
+uris = ["https://download.docker.com/linux/{distro}"]
+suite = "{codename}"
+components = ["stable"]
+architectures = ["amd64", "arm64", "armhf"]
+codenames = ["bookworm", "trixie", "jammy", "noble"]

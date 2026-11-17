@@ -1,0 +1,31 @@
+# GitHub CLI apt repository (gh). Distribution-agnostic suite "stable".
+#
+# Source format from https://raw.githubusercontent.com/cli/cli/trunk/docs/install_linux.md
+# (checked 2026-11-16).
+#
+# fingerprint verified against https://raw.githubusercontent.com/cli/cli/trunk/docs/install_linux.md on 2026-11-16
+# (also matches the key in Debian extrepo-data). The keyring file at key.url
+# holds two primary keys, both listed in that doc: this one (created
+# 2026-04-07) and 2C6106201985B60E6C7AC87323F3D4EA75716059, which expired on
+# 2026-09-05. Per the RepoKey contract, unpack exports to the keyring only the
+# key with the fingerprint below; the other key is discarded.
+#
+# TODO(verify): dists/stable/Release and InRelease timed out on 2026-11-16,
+# so the key that signs the current metadata and the published architectures
+# were not checked against the repository itself. Architectures come from
+# https://salsa.debian.org/extrepo-team/extrepo-data/-/raw/master/repos/debian/github-cli.yaml
+
+[repo]
+id = "github-cli"
+name = "GitHub CLI"
+homepage = "https://cli.github.com"
+
+[key]
+url = "https://cli.github.com/packages/githubcli-archive-keyring.gpg"
+fingerprint = "7F38BBB59D064DBCB3D84D725612B36462313325"
+
+[source]
+uris = ["https://cli.github.com/packages"]
+suite = "stable"
+components = ["main"]
+architectures = ["amd64", "arm64", "armhf", "i386"]

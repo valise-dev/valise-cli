@@ -1,0 +1,22 @@
+# apt: gh from the GitHub CLI repository (repos/github-cli.toml), as in
+# https://raw.githubusercontent.com/cli/cli/trunk/docs/install_linux.md.
+# Debian 13 also ships an older gh (2.46.0, apt-cache policy on 2026-11-16).
+# brew: formula verified 2026-11-16 with the formulae.brew.sh API (HTTP 200).
+
+[tool]
+id = "gh"
+name = "GitHub CLI"
+description = "GitHub on the command line"
+homepage = "https://cli.github.com"
+category = "vcs"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "gh"
+latest = "repo"
+repo = "github-cli"
+
+[brew]
+formula = "gh"

@@ -1,0 +1,33 @@
+# apt: "nodejs" from the distribution, or from NodeSource for a given major:
+# NodeSource has one repository per major (see repos/nodesource.toml) and
+# the package is always "nodejs", so apt.versioned has no {major}.
+# Verified 2026-11-16 with apt-cache policy on Debian 13 (trixie) and the
+# Packages index of deb.nodesource.com/node_{24,26}.x.
+#
+# brew: verified 2026-11-16 with the formulae.brew.sh API. "node" is 26.x and
+# has the alias node@26 (no separate formula); node@24 exists; node@22 is
+# deprecated and node@20 disabled.
+#
+# lts: newest major with "lts" set in https://nodejs.org/dist/index.json on
+# 2026-11-16 (v26.13.1, "Lithium").
+
+[tool]
+id = "node"
+name = "Node.js"
+description = "JavaScript runtime"
+homepage = "https://nodejs.org/"
+category = "runtime"
+
+[versions]
+default = "latest"
+majors = true
+lts = "26"
+
+[apt]
+package = "nodejs"
+versioned = "nodejs"
+repo = "nodesource"
+
+[brew]
+formula = "node"
+versioned = "node@{major}"

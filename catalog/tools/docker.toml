@@ -1,0 +1,37 @@
+# apt: docker-ce from the Docker repository (repos/docker.toml), as in
+# https://docs.docker.com/engine/install/debian/; listed in the trixie and
+# noble Packages indexes on 2026-11-16. Docker's guide also installs
+# docker-ce-cli and containerd.io (dependencies of docker-ce) and the
+# buildx and compose plugins (not installed here). The systemd unit is
+# "docker" (the guide runs "systemctl start docker").
+#
+# brew: cask docker-desktop, verified 2026-11-16 with the formulae.brew.sh API.
+# The old cask name "docker" returns 404 (old_tokens of docker-desktop).
+# Docker Desktop is a GUI app with its own license: free for personal use,
+# education, non-commercial open source and small businesses (fewer than 250
+# employees and less than $10 million in annual revenue); larger companies
+# need a paid subscription (https://docs.docker.com/subscription/desktop-license/,
+# checked 2026-11-16). It runs its engine itself, so there is no brew service.
+
+[tool]
+id = "docker"
+name = "Docker"
+description = "Container engine; on macOS, Docker Desktop (paid plan for large companies)"
+homepage = "https://www.docker.com/"
+category = "container"
+
+[versions]
+default = "latest"
+
+[service]
+systemd = "docker"
+
+[apt]
+package = "docker-ce"
+latest = "repo"
+repo = "docker"
+
+[brew]
+formula = "docker-desktop"
+cask = true
+platforms = ["darwin"]

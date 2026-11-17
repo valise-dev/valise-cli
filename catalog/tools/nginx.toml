@@ -1,0 +1,24 @@
+# Verified 2026-11-16: apt package with apt-cache policy on Debian 13
+# (trixie); systemd unit nginx.service ships in nginx-common (file lists on
+# packages.debian.org trixie and packages.ubuntu.com noble). brew formula with
+# the formulae.brew.sh API (HTTP 200, declares a service).
+
+[tool]
+id = "nginx"
+name = "nginx"
+description = "HTTP server and reverse proxy"
+homepage = "https://nginx.org/"
+category = "web-server"
+
+[versions]
+default = "latest"
+
+[service]
+systemd = "nginx"
+brew = "nginx"
+
+[apt]
+package = "nginx"
+
+[brew]
+formula = "nginx"

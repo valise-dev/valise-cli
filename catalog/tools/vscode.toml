@@ -1,0 +1,25 @@
+# apt: "code" from the Microsoft repository (repos/microsoft.toml), as in
+# https://code.visualstudio.com/docs/setup/linux; listed in its Packages
+# index on 2026-11-16.
+# brew: cask visual-studio-code, verified 2026-11-16 with the
+# formulae.brew.sh API (HTTP 200).
+
+[tool]
+id = "vscode"
+name = "Visual Studio Code"
+description = "Source code editor"
+homepage = "https://code.visualstudio.com/"
+category = "editor"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "code"
+latest = "repo"
+repo = "microsoft"
+
+[brew]
+formula = "visual-studio-code"
+cask = true
+platforms = ["darwin"]
