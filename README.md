@@ -4,7 +4,7 @@
 
 `valise-cli` is an environment setup CLI. It captures, recreates and checks development or server environments from a single `valise.toml` file. The command you type is `valise`.
 
-> **Status:** early development. Today `valise check` validates a `valise.toml` file; the other commands are planned and answer "not implemented yet".
+> **Status:** early development. Today `valise check` validates a `valise.toml` file and `valise search` looks up the tool catalog; the other commands are planned and answer "not implemented yet".
 
 ## Commands
 
@@ -18,6 +18,8 @@
 Run `valise --help` for the full list, including the advanced commands.
 
 ## Usage
+
+### Check a `valise.toml`
 
 ```bash
 valise check                      # validates ./valise.toml
@@ -35,6 +37,27 @@ valise.toml is invalid: 2 errors, 1 warning
 ```
 
 Exit status: `0` valid (warnings allowed), `2` invalid file, `1` any other error (for example, the file cannot be read).
+
+### Search the tool catalog
+
+`valise search` looks for a text in the id, name, description and category of the tools in the built-in catalog, ignoring case. `--category` keeps only one category (`runtime`, `database`, `editor`, `container`, `vcs`, `shell`, `utility`, `build`, `web-server`); on its own it lists the whole category.
+
+```bash
+valise search node
+valise search --category database
+valise search --category runtime python
+```
+
+```text
+$ valise search --category database
+ID          CATEGORY  DESCRIPTION
+postgresql  database  Relational database
+redis       database  In-memory key-value database
+```
+
+When nothing matches, stdout stays empty and a note such as `no tools match "xyz"` goes to stderr.
+
+Exit status: `0` the search ran (even with no matches), `1` usage error (no text and no `--category`, unknown category, more than one text) or the catalog cannot be loaded.
 
 ## Build from source
 

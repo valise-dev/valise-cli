@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/valise-dev/valise-cli/internal/catalog"
 	"github.com/valise-dev/valise-cli/internal/version"
 )
 
@@ -100,7 +101,6 @@ func TestNotImplemented(t *testing.T) {
 		{[]string{"plan"}, "plan is not implemented yet"},
 		{[]string{"add", "fake-tool"}, "add is not implemented yet"},
 		{[]string{"remove", "fake-tool"}, "remove is not implemented yet"},
-		{[]string{"search", "fake"}, "search is not implemented yet"},
 		{[]string{"envs"}, "envs is not implemented yet"},
 		{[]string{"diff"}, "diff is not implemented yet"},
 		{[]string{"--env", "node"}, "init is not implemented yet"},
@@ -390,6 +390,146 @@ func TestCheckWriteErrors(t *testing.T) {
 			}
 			if tt.wantStderrHas != "" {
 				assertContains(t, "stderr", stderr.String(), tt.wantStderrHas)
+			}
+		})
+	}
+}
+
+func TestSearch(t *testing.T) {
+	t.Parallel()
+	const (
+		nodeTable = "ID    CATEGORY  DESCRIPTION\n" +
+			"node  runtime   JavaScript runtime\n"
+		databaseTable = "ID          CATEGORY  DESCRIPTION\n" +
+			"postgresql  database  Relational database\n" +
+			"redis       database  In-memory key-value database\n"
+		usageHint = "hint: run 'valise search --help' for usage\n"
+	)
+	tests := []struct {
+		name       string
+		args       []string
+		wantCode   int
+		wantStdout string
+		wantStderr string
+	}{
+		{name: "text", args: []string{"search", "node"}, wantCode: ExitOK, wantStdout: nodeTable},
+		{name: "ignores case", args: []string{"search", "NODE"}, wantCode: ExitOK, wantStdout: nodeTable},
+		{name: "trims spaces", args: []string{"search", " node "}, wantCode: ExitOK, wantStdout: nodeTable},
+		{name: "category", args: []string{"search", "--category", "database"}, wantCode: ExitOK, wantStdout: databaseTable},
+		{name: "category and text", args: []string{"search", "--category", "runtime", "node"}, wantCode: ExitOK, wantStdout: nodeTable},
+		{
+			name:       "no match",
+			args:       []string{"search", "xyz"},
+			wantCode:   ExitOK,
+			wantStderr: "no tools match \"xyz\"\n",
+		},
+		{
+			name:       "no match in category",
+			args:       []string{"search", "--category=database", "node"},
+			wantCode:   ExitOK,
+			wantStderr: "no tools match \"node\" in category database\n",
+		},
+		{
+			name:     "unknown category",
+			args:     []string{"search", "--category", "nope"},
+			wantCode: ExitError,
+			wantStderr: `valise: unknown category "nope"; use one of: ` +
+				"runtime, database, editor, container, vcs, shell, utility, build, web-server\n" + usageHint,
+		},
+		{
+			name:       "blank text",
+			args:       []string{"search", "  "},
+			wantCode:   ExitError,
+			wantStderr: "valise: give a text to search for or --category\n" + usageHint,
+		},
+		{
+			name:       "two texts",
+			args:       []string{"search", "a", "b"},
+			wantCode:   ExitError,
+			wantStderr: "valise: accepts at most 1 arg(s), received 2\n" + usageHint,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := run(t, tt.args...)
+			if r.code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d", r.code, tt.wantCode)
+			}
+			if r.stdout != tt.wantStdout {
+				t.Errorf("stdout:\n%s\nwant:\n%s", r.stdout, tt.wantStdout)
+			}
+			if r.stderr != tt.wantStderr {
+				t.Errorf("stderr = %q, want %q", r.stderr, tt.wantStderr)
+			}
+		})
+	}
+}
+
+// fakeSearcher returns the same tools for every query.
+type fakeSearcher []catalog.Tool
+
+func (f fakeSearcher) Search(catalog.Query) []catalog.Tool { return f }
+
+func TestRunSearch(t *testing.T) {
+	t.Parallel()
+	node := catalog.Tool{ID: "node", Category: catalog.CategoryRuntime, Description: "JavaScript runtime"}
+	tests := []struct {
+		name       string
+		found      fakeSearcher
+		query      catalog.Query
+		failStdout bool
+		failStderr bool
+		wantStdout string
+		wantStderr string
+		wantErr    error
+	}{
+		{
+			name:       "empty category",
+			query:      catalog.Query{Category: catalog.CategoryEditor},
+			wantStderr: "no tools in category editor\n",
+		},
+		{
+			name:       "no match, stderr fails",
+			query:      catalog.Query{Text: "xyz"},
+			failStderr: true,
+			wantErr:    errFakeWrite,
+		},
+		{
+			name:       "matches, stdout fails",
+			found:      fakeSearcher{node},
+			query:      catalog.Query{Text: "node"},
+			failStdout: true,
+			wantErr:    errFakeWrite,
+		},
+		{
+			name:       "matches",
+			found:      fakeSearcher{node},
+			query:      catalog.Query{Text: "node"},
+			wantStdout: "ID    CATEGORY  DESCRIPTION\nnode  runtime   JavaScript runtime\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			var out, errOut io.Writer = &stdout, &stderr
+			if tt.failStdout {
+				out = failingWriter{}
+			}
+			if tt.failStderr {
+				errOut = failingWriter{}
+			}
+
+			err := runSearch(tt.found, tt.query, out, errOut)
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("runSearch() error = %v, want %v", err, tt.wantErr)
+			}
+			if stdout.String() != tt.wantStdout {
+				t.Errorf("stdout:\n%s\nwant:\n%s", stdout.String(), tt.wantStdout)
+			}
+			if stderr.String() != tt.wantStderr {
+				t.Errorf("stderr = %q, want %q", stderr.String(), tt.wantStderr)
 			}
 		})
 	}
