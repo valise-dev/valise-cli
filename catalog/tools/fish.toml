@@ -1,0 +1,18 @@
+# Verified 2026-11-16: apt package with apt-cache policy on Debian 13
+# (trixie); brew formula with the formulae.brew.sh API (HTTP 200).
+
+[tool]
+id = "fish"
+name = "fish"
+description = "User-friendly command-line shell"
+homepage = "https://fishshell.com"
+category = "shell"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "fish"
+
+[brew]
+formula = "fish"

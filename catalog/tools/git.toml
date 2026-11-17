@@ -1,0 +1,18 @@
+# Verified 2026-11-16: apt package with apt-cache policy on Debian 13
+# (trixie); brew formula with the formulae.brew.sh API (HTTP 200).
+
+[tool]
+id = "git"
+name = "Git"
+description = "Distributed version control system"
+homepage = "https://git-scm.com"
+category = "vcs"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "git"
+
+[brew]
+formula = "git"

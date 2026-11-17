@@ -1,0 +1,15 @@
+# Debian/Ubuntu meta-package with gcc, g++, make and libc headers. No brew
+# equivalent: on macOS the toolchain comes from the Xcode Command Line Tools.
+# Verified 2026-11-16 with apt-cache policy on Debian 13 (trixie).
+
+[tool]
+id = "build-essential"
+name = "build-essential"
+description = "C/C++ compilers, make and headers to build software from source"
+category = "build"
+
+[versions]
+default = "system"
+
+[apt]
+package = "build-essential"

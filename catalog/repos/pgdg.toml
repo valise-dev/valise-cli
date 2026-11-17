@@ -1,0 +1,28 @@
+# PostgreSQL Global Development Group (PGDG) apt repository: every
+# PostgreSQL major as postgresql-<major>.
+#
+# Source format from https://www.postgresql.org/download/linux/debian/ and
+# https://www.postgresql.org/download/linux/ubuntu/ (checked 2026-11-16).
+# Codenames: dists/<codename>-pgdg/Release returned 200 for each one listed.
+# Architectures: the Release files also list ppc64el (and loong64 on
+# trixie), which valise does not support.
+#
+# fingerprint verified against https://www.postgresql.org/download/linux/debian/ on 2026-11-16
+# (also matches the key in Debian extrepo-data, and gpgv verified
+# dists/trixie-pgdg/InRelease with it)
+
+[repo]
+id = "pgdg"
+name = "PostgreSQL Global Development Group"
+homepage = "https://wiki.postgresql.org/wiki/Apt"
+
+[key]
+url = "https://www.postgresql.org/media/keys/ACCC4CF8.asc"
+fingerprint = "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8"
+
+[source]
+uris = ["https://apt.postgresql.org/pub/repos/apt"]
+suite = "{codename}-pgdg"
+components = ["main"]
+architectures = ["amd64", "arm64"]
+codenames = ["bookworm", "trixie", "jammy", "noble"]

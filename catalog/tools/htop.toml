@@ -1,0 +1,18 @@
+# Verified 2026-11-16: apt package with apt-cache policy on Debian 13
+# (trixie); brew formula with the formulae.brew.sh API (HTTP 200).
+
+[tool]
+id = "htop"
+name = "htop"
+description = "Interactive process viewer"
+homepage = "https://htop.dev/"
+category = "utility"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "htop"
+
+[brew]
+formula = "htop"

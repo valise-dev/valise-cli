@@ -1,0 +1,18 @@
+# Verified 2026-11-16: apt package with apt-cache policy on Debian 13
+# (trixie); brew formula with the formulae.brew.sh API (HTTP 200).
+
+[tool]
+id = "zsh"
+name = "Zsh"
+description = "Z shell, an extended Bourne-compatible shell"
+homepage = "https://www.zsh.org/"
+category = "shell"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "zsh"
+
+[brew]
+formula = "zsh"

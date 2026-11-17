@@ -1,0 +1,21 @@
+// Package catalog embeds the tool catalog data: catalog.toml with the
+// catalog release, tools/<id>.toml with one tool per file and
+// repos/<id>.toml with the third-party apt repositories.
+//
+// The files are plain data; internal/catalog decodes and validates them.
+// This package lives at the repository root because go:embed cannot reach
+// files in parent directories.
+package catalog
+
+import (
+	"embed"
+	"io/fs"
+)
+
+//go:embed catalog.toml tools/*.toml repos/*.toml
+var files embed.FS
+
+// FS returns the embedded catalog files, rooted at the catalog directory.
+func FS() fs.FS {
+	return files
+}

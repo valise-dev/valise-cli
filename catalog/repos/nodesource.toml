@@ -1,0 +1,29 @@
+# NodeSource apt repository: one repository per Node.js major
+# (node_<major>.x), all with the package "nodejs". Distribution-agnostic
+# suite "nodistro", so no codenames.
+#
+# Source format from the official setup script
+# https://deb.nodesource.com/setup_lts.x (checked 2026-11-16), which only
+# accepts amd64 and arm64 (the Release files also list armhf).
+# dists/nodistro/Release returned 200 for node_20.x, node_22.x, node_24.x and
+# node_26.x; their Packages index lists "nodejs".
+#
+# fingerprint verified against https://salsa.debian.org/extrepo-team/extrepo-data/-/raw/master/repos/debian/nodesource.yaml on 2026-11-16
+# NodeSource does not publish the fingerprint in its docs
+# (https://nodesource.com/products/distributions and the setup script were
+# checked); gpgv verified node_26.x/dists/nodistro/InRelease with this key.
+
+[repo]
+id = "nodesource"
+name = "NodeSource Node.js"
+homepage = "https://nodesource.com/products/distributions"
+
+[key]
+url = "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key"
+fingerprint = "6F71F525282841EEDAF851B42F59B5F99B1BE0B4"
+
+[source]
+uris = ["https://deb.nodesource.com/node_{major}.x"]
+suite = "nodistro"
+components = ["main"]
+architectures = ["amd64", "arm64"]

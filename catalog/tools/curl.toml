@@ -1,0 +1,19 @@
+# Verified 2026-11-16: apt package with apt-cache policy on Debian 13
+# (trixie); brew formula with the formulae.brew.sh API (HTTP 200). The brew
+# formula is keg-only: macOS ships its own curl, which stays first in PATH.
+
+[tool]
+id = "curl"
+name = "curl"
+description = "Command-line tool for transferring data with URLs"
+homepage = "https://curl.se"
+category = "utility"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "curl"
+
+[brew]
+formula = "curl"

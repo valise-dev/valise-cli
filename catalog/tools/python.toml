@@ -1,0 +1,20 @@
+# Verified 2026-11-16: apt package python3 (3.13 on Debian 13 trixie) with
+# apt-cache policy; brew formula python@3.13 with the formulae.brew.sh API
+# (HTTP 200). python@3.14 also exists in brew; python@3.13 is kept to match
+# the spec and the Debian 13 system version.
+
+[tool]
+id = "python"
+name = "Python"
+description = "Python 3 interpreter"
+homepage = "https://www.python.org/"
+category = "runtime"
+
+[versions]
+default = "system"
+
+[apt]
+package = "python3"
+
+[brew]
+formula = "python@3.13"
