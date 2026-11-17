@@ -250,3 +250,92 @@ func TestRepoURIs(t *testing.T) {
 		t.Error("MajorSpecific() should be true only for URIs with {major}")
 	}
 }
+
+// searchCatalog is a small catalog for the search tests.
+func searchCatalog() *Catalog {
+	tools := []Tool{
+		{ID: "node", Name: "Node.js", Description: "JavaScript runtime", Category: CategoryRuntime},
+		{ID: "python", Name: "Python", Description: "Python 3 interpreter", Category: CategoryRuntime},
+		{ID: "postgresql", Name: "PostgreSQL", Description: "Relational database", Category: CategoryDatabase},
+		{ID: "redis", Name: "Redis", Description: "In-memory key-value database", Category: CategoryDatabase},
+		{ID: "git", Name: "Git", Description: "Distributed version control system", Category: CategoryVCS},
+	}
+	c := &Catalog{Tools: map[string]Tool{}}
+	for _, t := range tools {
+		c.Tools[t.ID] = t
+	}
+	return c
+}
+
+func TestCatalogSearch(t *testing.T) {
+	t.Parallel()
+	all := []string{"git", "node", "postgresql", "python", "redis"}
+	tests := []struct {
+		name  string
+		query Query
+		want  []string
+	}{
+		{"text in id", Query{Text: "postgres"}, []string{"postgresql"}},
+		{"text in name", Query{Text: "node.js"}, []string{"node"}},
+		{"text in description", Query{Text: "interpreter"}, []string{"python"}},
+		{"text in category", Query{Text: "vcs"}, []string{"git"}},
+		{"ignores case", Query{Text: "PyThOn"}, []string{"python"}},
+		{"trims spaces", Query{Text: "  redis\t"}, []string{"redis"}},
+		{"empty text", Query{}, all},
+		{"blank text", Query{Text: "   "}, all},
+		{"category", Query{Category: CategoryDatabase}, []string{"postgresql", "redis"}},
+		{"text and category", Query{Text: "key", Category: CategoryDatabase}, []string{"redis"}},
+		{"text outside the category", Query{Text: "python", Category: CategoryDatabase}, nil},
+		{"category without tools", Query{Category: CategoryEditor}, nil},
+		{"no match", Query{Text: "xyz"}, nil},
+		{"sorted by id", Query{Text: "on"}, []string{"git", "postgresql", "python"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := searchCatalog().Search(tt.query)
+			ids := make([]string, len(got))
+			for i, tool := range got {
+				ids[i] = tool.ID
+			}
+			if !slices.Equal(ids, tt.want) {
+				t.Errorf("Search(%+v) = %q, want %q", tt.query, ids, tt.want)
+			}
+		})
+	}
+}
+
+func TestCategories(t *testing.T) {
+	t.Parallel()
+	want := []Category{
+		CategoryRuntime, CategoryDatabase, CategoryEditor, CategoryContainer, CategoryVCS,
+		CategoryShell, CategoryUtility, CategoryBuild, CategoryWebServer,
+	}
+	got := Categories()
+	if !slices.Equal(got, want) {
+		t.Fatalf("Categories() = %q, want %q", got, want)
+	}
+	got[0] = "changed"
+	if Categories()[0] != CategoryRuntime {
+		t.Error("changing the result of Categories() changed the catalog categories")
+	}
+}
+
+func TestCategoryValid(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		category Category
+		want     bool
+	}{
+		{CategoryDatabase, true},
+		{CategoryWebServer, true},
+		{"Database", false},
+		{"nope", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		if got := tt.category.Valid(); got != tt.want {
+			t.Errorf("Category(%q).Valid() = %v, want %v", tt.category, got, tt.want)
+		}
+	}
+}
