@@ -35,7 +35,7 @@ CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint` and `build` on every pul
 | `catalog/` | Tool catalog data embedded in the binary with `go:embed`: `catalog.toml` (catalog release), `tools/<id>.toml`, `repos/<id>.toml` |
 | `cmd/valise/` | Entry point of the `valise` binary |
 | `internal/` | Application code, not importable by other modules |
-| `internal/catalog/` | Domain model of the tool catalog and its validation (`Build`). No TOML or filesystem dependencies. Errors read `file: key: message` |
+| `internal/catalog/` | Domain model of the tool catalog and its validation (`Build`) and search (`Search`, `Query`, `Categories`). No TOML or filesystem dependencies. Errors read `file: key: message` |
 | `internal/catalog/catalogfile/` | Reads the catalog files from an `fs.FS` with go-toml v2 (`Load`, unknown keys are errors); tests run against `fstest.MapFS` and the embedded catalog |
 | `internal/cli/` | Cobra commands; adapter between the terminal and the domain. Exit codes: 0 ok, 1 runtime or usage error, 2 invalid `valise.toml` |
 | `internal/manifest/` | Domain model of `valise.toml` (schema v1) and its validation. No TOML or filesystem dependencies |
