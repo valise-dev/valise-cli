@@ -1,0 +1,466 @@
+package catalog
+
+import (
+	"fmt"
+	"maps"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/valise-dev/valise-cli/internal/platform"
+)
+
+// Name formats. Package managers receive these names as command arguments,
+// so they must never start with "-" (an option) and apt names must never end
+// with "-" (apt-get install pkg- removes pkg).
+var (
+	// idPattern is the format of tool and repository ids.
+	idPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	// aptNamePattern follows the Debian policy for package names.
+	aptNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]*[a-z0-9+]$`)
+	// brewNamePattern is the format of brew formulae, casks and services.
+	brewNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9+._@-]*[a-z0-9]$`)
+	// unitPattern is the format of systemd unit names.
+	unitPattern        = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9@._:-]*$`)
+	fingerprintPattern = regexp.MustCompile(`^[0-9A-F]{40}$`)
+	codenamePattern    = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	// debTokenPattern is the format of suites and components.
+	debTokenPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+	// catalogVersionPattern is the format of the catalog release.
+	catalogVersionPattern = regexp.MustCompile(`^[0-9]{4}\.[0-9]{1,2}\.[0-9]+$`)
+	// variablePattern finds template variables such as {major}.
+	variablePattern = regexp.MustCompile(`\{[^{}]*\}`)
+)
+
+const (
+	// maxTextLen is the maximum length of names and descriptions, in
+	// characters.
+	maxTextLen   = 80
+	aptNameRule  = "use lowercase letters, digits and + . -, starting with a letter or digit and ending with a letter, digit or +"
+	brewNameRule = "use lowercase letters, digits and + . _ @ -, starting and ending with a letter or digit"
+)
+
+var (
+	categories = []Category{
+		CategoryRuntime, CategoryDatabase, CategoryEditor, CategoryContainer, CategoryVCS,
+		CategoryShell, CategoryUtility, CategoryBuild, CategoryWebServer,
+	}
+	operatingSystems = []string{platform.OSLinux, platform.OSDarwin}
+	architectures    = []string{"amd64", "arm64", "armhf", "i386"}
+	// variableSamples gives each template variable a value used to check the
+	// format of a templated field.
+	variableSamples = map[string]string{MajorVar: "16", CodenameVar: "trixie", DistroVar: "debian"}
+)
+
+// ToolFile is a tool decoded from a catalog file, such as
+// "tools/node.toml".
+type ToolFile struct {
+	File string
+	Tool Tool
+}
+
+// RepoFile is a repository decoded from a catalog file, such as
+// "repos/pgdg.toml".
+type RepoFile struct {
+	File string
+	Repo Repo
+}
+
+// Files is the decoded content of a catalog.
+type Files struct {
+	// VersionFile is the file that declared Version; empty when it could
+	// not be decoded, which skips the version check.
+	VersionFile string
+	Version     string
+	Repos       []RepoFile
+	Tools       []ToolFile
+}
+
+// Build validates the decoded catalog files and returns the catalog, or
+// every problem found (and a nil catalog). Each tool and repository must
+// declare the id of its file name; one that does not is reported and left
+// out, so that references to it fail too.
+func Build(f Files) (*Catalog, Problems) {
+	var problems Problems
+	c := &Catalog{Version: f.Version, Tools: map[string]Tool{}, Repos: map[string]Repo{}}
+	if f.VersionFile != "" {
+		problems = append(problems, validateCatalogVersion(f.VersionFile, f.Version)...)
+	}
+	for _, rf := range f.Repos {
+		stem := fileStem(rf.File)
+		problems = append(problems, validateRepo(rf.File, stem, rf.Repo)...)
+		if rf.Repo.ID == stem {
+			c.Repos[stem] = rf.Repo
+		}
+	}
+	for _, tf := range f.Tools {
+		stem := fileStem(tf.File)
+		problems = append(problems, validateTool(tf.File, stem, tf.Tool, c.Repos)...)
+		if tf.Tool.ID == stem {
+			c.Tools[stem] = tf.Tool
+		}
+	}
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	return c, nil
+}
+
+// fileStem returns the file name without directory and extension.
+func fileStem(file string) string {
+	base := path.Base(file)
+	return strings.TrimSuffix(base, path.Ext(base))
+}
+
+// validator collects the problems of one file.
+type validator struct {
+	file     string
+	problems Problems
+}
+
+func (v *validator) errorf(path, format string, args ...any) {
+	v.problems = append(v.problems, Problem{File: v.file, Path: path, Message: fmt.Sprintf(format, args...)})
+}
+
+// validateCatalogVersion checks the release in catalog.toml.
+func validateCatalogVersion(file, version string) Problems {
+	v := &validator{file: file}
+	switch {
+	case version == "":
+		v.errorf("version", "is required")
+	case !catalogVersionPattern.MatchString(version):
+		v.errorf("version", "invalid version %q; use YEAR.MONTH.PATCH such as \"2026.11.0\"", version)
+	}
+	return v.problems
+}
+
+// validateTool checks a tool read from file, whose name without extension is
+// stem. repos holds the repositories of the catalog, to check references.
+func validateTool(file, stem string, t Tool, repos map[string]Repo) Problems {
+	v := &validator{file: file}
+	v.id("tool.id", t.ID, stem)
+	v.text("tool.name", t.Name)
+	v.text("tool.description", t.Description)
+	v.homepage("tool.homepage", t.Homepage)
+	if t.Category == "" {
+		v.errorf("tool.category", "is required")
+	} else {
+		oneOf(v, "tool.category", t.Category, categories...)
+	}
+	v.versions(t)
+	if t.Service != nil {
+		v.service(*t.Service)
+	}
+	if t.APT == nil && t.Brew == nil {
+		v.errorf("", "missing sections [apt] and [brew]; declare at least one")
+	}
+	if t.APT != nil {
+		v.apt(*t.APT, repos)
+	}
+	if t.Brew != nil {
+		v.brew(*t.Brew)
+	}
+	return v.problems
+}
+
+func (v *validator) versions(t Tool) {
+	vs := t.Versions
+	oneOf(v, "versions.default", vs.Default, DefaultLatest, DefaultSystem)
+	aptVersioned := t.APT != nil && t.APT.Versioned != ""
+	brewVersioned := t.Brew != nil && t.Brew.Versioned != ""
+	if vs.Majors && !aptVersioned && !brewVersioned {
+		v.errorf("versions.majors", "requires apt.versioned or brew.versioned")
+	}
+	if vs.LTS == "" {
+		return
+	}
+	if !majorPattern.MatchString(vs.LTS) {
+		v.errorf("versions.lts", "invalid value %q; use a major version such as \"22\"", vs.LTS)
+	}
+	if t.APT != nil && !aptVersioned {
+		v.errorf("versions.lts", "requires apt.versioned")
+	}
+	if t.Brew != nil && !brewVersioned {
+		v.errorf("versions.lts", "requires brew.versioned")
+	}
+}
+
+func (v *validator) service(s Service) {
+	if s.Systemd == "" && s.Brew == "" {
+		v.errorf("service", "set systemd, brew or both")
+	}
+	if s.Systemd != "" && !unitPattern.MatchString(s.Systemd) {
+		v.errorf("service.systemd", "invalid unit name %q; use letters, digits and @ . _ : -, starting with a letter or digit", s.Systemd)
+	}
+	if s.Brew == "" || s.Brew == FormulaVar {
+		return
+	}
+	if strings.ContainsAny(s.Brew, "{}") {
+		v.errorf("service.brew", "invalid value %q; use a fixed name or exactly %s", s.Brew, FormulaVar)
+		return
+	}
+	v.name("service.brew", s.Brew, s.Brew, brewNamePattern, brewNameRule)
+}
+
+func (v *validator) apt(a APTPackage, repos map[string]Repo) {
+	v.required("apt.package", a.Package, aptNamePattern, aptNameRule)
+	oneOf(v, "apt.latest", a.Latest, LatestFromDistro, LatestFromRepo)
+	if a.Latest == LatestFromRepo && a.Repo == "" {
+		v.errorf("apt.latest", `"repo" requires apt.repo`)
+	}
+	// The name must carry {major} unless the repository selects the major;
+	// with an unknown repository that cannot be decided, so it is not
+	// reported twice.
+	requireMajor := true
+	if a.Repo != "" {
+		repo, ok := repos[a.Repo]
+		switch {
+		case !ok:
+			requireMajor = false
+			msg := fmt.Sprintf("unknown repository %q; add repos/%s.toml", a.Repo, a.Repo)
+			if len(repos) > 0 {
+				msg += " or use one of: " + strings.Join(slices.Sorted(maps.Keys(repos)), ", ")
+			}
+			v.errorf("apt.repo", "%s", msg)
+		case repo.MajorSpecific():
+			requireMajor = false
+			if a.Versioned == "" {
+				v.errorf("apt.versioned", "is required: repository %q selects the major version in its URIs", a.Repo)
+			}
+		}
+	}
+	if a.Versioned != "" {
+		v.versioned("apt.versioned", a.Versioned, requireMajor, aptNamePattern, aptNameRule)
+	}
+	v.platforms("apt.platforms", a.Platforms)
+}
+
+func (v *validator) brew(b BrewPackage) {
+	v.required("brew.formula", b.Formula, brewNamePattern, brewNameRule)
+	if b.Versioned != "" {
+		v.versioned("brew.versioned", b.Versioned, true, brewNamePattern, brewNameRule)
+	}
+	v.platforms("brew.platforms", b.Platforms)
+	if b.Cask && !slices.Equal(b.Platforms, []string{platform.OSDarwin}) {
+		v.errorf("brew.cask", `casks are macOS only; set brew.platforms = ["darwin"]`)
+	}
+}
+
+// versioned checks a versioned package template. requireMajor is false only
+// when the repository selects the major, so the package name may have none.
+// The name format is checked with {major} replaced by a sample.
+func (v *validator) versioned(path, s string, requireMajor bool, pattern *regexp.Regexp, rule string) {
+	if requireMajor && !strings.Contains(s, MajorVar) {
+		v.errorf(path, "must contain %s", MajorVar)
+		return
+	}
+	if expanded, ok := v.template(path, s, MajorVar); ok {
+		v.name(path, s, expanded, pattern, rule)
+	}
+}
+
+func (v *validator) required(path, s string, pattern *regexp.Regexp, rule string) {
+	if s == "" {
+		v.errorf(path, "is required")
+		return
+	}
+	v.name(path, s, s, pattern, rule)
+}
+
+// name checks a package, formula or service name; expanded is s with its
+// template variables replaced by sample values.
+func (v *validator) name(path, s, expanded string, pattern *regexp.Regexp, rule string) {
+	if !pattern.MatchString(expanded) {
+		v.errorf(path, "invalid name %q; %s", s, rule)
+	}
+}
+
+// template checks that s only uses the allowed template variables and
+// returns it with them replaced by sample values. Braces left after the
+// replacement (such as in {{major}}) are an error.
+func (v *validator) template(path, s string, allowed ...string) (string, bool) {
+	ok := true
+	for _, name := range variablePattern.FindAllString(s, -1) {
+		if !slices.Contains(allowed, name) {
+			if len(allowed) == 0 {
+				v.errorf(path, "unknown variable %s; variables are not allowed here", name)
+			} else {
+				v.errorf(path, "unknown variable %s; use %s", name, strings.Join(allowed, " or "))
+			}
+			ok = false
+		}
+	}
+	if !ok {
+		return "", false
+	}
+	for _, name := range allowed {
+		s = strings.ReplaceAll(s, name, variableSamples[name])
+	}
+	if strings.ContainsAny(s, "{}") {
+		v.errorf(path, "unexpected brace; write variables as {name}")
+		return "", false
+	}
+	return s, true
+}
+
+func (v *validator) platforms(path string, list []string) {
+	if list == nil {
+		return
+	}
+	if len(list) == 0 {
+		v.errorf(path, "must not be empty; remove it to allow every platform")
+	}
+	v.items(path, list, func(p, os string) { oneOf(v, p, os, operatingSystems...) })
+}
+
+// items checks each item of list and reports duplicates.
+func (v *validator) items(path string, list []string, check func(path, item string)) {
+	for i, item := range list {
+		p := index(path, i)
+		if slices.Index(list, item) < i {
+			v.errorf(p, "duplicate value %q", item)
+			continue
+		}
+		check(p, item)
+	}
+}
+
+func (v *validator) id(path, id, stem string) {
+	switch {
+	case id == "":
+		v.errorf(path, "is required")
+	case !idPattern.MatchString(id):
+		v.errorf(path, "invalid id %q; use lowercase letters and digits separated by single hyphens", id)
+	case id != stem:
+		v.errorf(path, "must match the file name %q, got %q", stem, id)
+	}
+}
+
+func (v *validator) text(path, s string) {
+	switch n := utf8.RuneCountInString(s); {
+	case n == 0:
+		v.errorf(path, "is required")
+	case n > maxTextLen:
+		v.errorf(path, "must be at most %d characters long, got %d", maxTextLen, n)
+	case strings.ContainsFunc(s, unicode.IsControl):
+		v.errorf(path, "must not contain control characters")
+	}
+}
+
+func (v *validator) homepage(path, s string) {
+	if s == "" {
+		return
+	}
+	if expanded, ok := v.template(path, s); ok {
+		v.httpsURL(path, s, expanded)
+	}
+}
+
+// httpsURL checks that expanded (s with its template variables replaced) is
+// an https URL with a host and without credentials, query or fragment.
+func (v *validator) httpsURL(path, s, expanded string) {
+	u, err := url.Parse(expanded)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		strings.ContainsFunc(expanded, unicode.IsSpace) {
+		v.errorf(path, "invalid URL %q; use an https:// URL without credentials, query or fragment", s)
+	}
+}
+
+// validateRepo checks a repository read from file, whose name without
+// extension is stem.
+func validateRepo(file, stem string, r Repo) Problems {
+	v := &validator{file: file}
+	v.id("repo.id", r.ID, stem)
+	v.text("repo.name", r.Name)
+	v.homepage("repo.homepage", r.Homepage)
+
+	if r.Key.URL == "" {
+		v.errorf("key.url", "is required")
+	} else if expanded, ok := v.template("key.url", r.Key.URL); ok {
+		v.httpsURL("key.url", r.Key.URL, expanded)
+	}
+	switch {
+	case r.Key.Fingerprint == "":
+		v.errorf("key.fingerprint", "is required")
+	case !fingerprintPattern.MatchString(r.Key.Fingerprint):
+		v.errorf("key.fingerprint", "invalid fingerprint %q; use the full 40 uppercase hexadecimal digits, without spaces", r.Key.Fingerprint)
+	}
+	v.source(r)
+	return v.problems
+}
+
+func (v *validator) source(r Repo) {
+	s := r.Source
+	if len(s.URIs) == 0 {
+		v.errorf("source.uris", "must not be empty")
+	}
+	v.items("source.uris", s.URIs, func(p, u string) {
+		if expanded, ok := v.template(p, u, MajorVar, DistroVar); ok {
+			v.httpsURL(p, u, expanded)
+		}
+	})
+	if s.Suite == "" {
+		v.errorf("source.suite", "is required")
+	} else if expanded, ok := v.template("source.suite", s.Suite, CodenameVar); ok && !debTokenPattern.MatchString(expanded) {
+		v.errorf("source.suite", "invalid suite %q; use lowercase letters, digits and . _ -", s.Suite)
+	}
+	v.nonEmpty("source.components", s.Components, func(p, c string) {
+		if !debTokenPattern.MatchString(c) {
+			v.errorf(p, "invalid component %q; use lowercase letters, digits and . _ -", c)
+		}
+	})
+	v.nonEmpty("source.architectures", s.Architectures, func(p, a string) {
+		oneOf(v, p, a, architectures...)
+	})
+	v.codenames(r)
+}
+
+// nonEmpty checks that list is not empty, then checks each item.
+func (v *validator) nonEmpty(path string, list []string, check func(path, item string)) {
+	if len(list) == 0 {
+		v.errorf(path, "must not be empty")
+	}
+	v.items(path, list, check)
+}
+
+func (v *validator) codenames(r Repo) {
+	s := r.Source
+	if len(s.Codenames) == 0 && r.dependsOnCodename() {
+		v.errorf("source.codenames", "is required when the suite uses %s or the URIs use %s", CodenameVar, DistroVar)
+	}
+	usesDistro := slices.ContainsFunc(s.URIs, func(u string) bool { return strings.Contains(u, DistroVar) })
+	v.items("source.codenames", s.Codenames, func(p, c string) {
+		switch _, known := distroOfCodename[c]; {
+		case !codenamePattern.MatchString(c):
+			v.errorf(p, "invalid codename %q; use lowercase letters, digits and -", c)
+		case usesDistro && !known:
+			v.errorf(p, "unknown codename %q for %s; use %s", c, DistroVar, strings.Join(slices.Sorted(maps.Keys(distroOfCodename)), ", "))
+		}
+	})
+}
+
+// oneOf checks that value is one of the allowed values.
+func oneOf[T ~string](v *validator, path string, value T, allowed ...T) {
+	if slices.Contains(allowed, value) {
+		return
+	}
+	quoted := make([]string, len(allowed))
+	for i, a := range allowed {
+		quoted[i] = fmt.Sprintf("%q", string(a))
+	}
+	last := len(quoted) - 1
+	choices := quoted[last]
+	if last > 0 {
+		choices = strings.Join(quoted[:last], ", ") + " or " + quoted[last]
+	}
+	v.errorf(path, "invalid value %q; use %s", string(value), choices)
+}
+
+// index returns the path of element i of the list at path.
+func index(path string, i int) string {
+	return fmt.Sprintf("%s[%d]", path, i)
+}

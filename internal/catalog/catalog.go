@@ -1,0 +1,233 @@
+// Package catalog is the domain model of the tool catalog: how each tool id
+// of valise.toml is installed with apt or brew, which services it runs and
+// which third-party apt repositories it needs.
+//
+// The catalog data lives in the catalog/ directory at the repository root and
+// is embedded in the binary. This package has no TOML or filesystem
+// dependencies: catalogfile decodes the files and Build validates them.
+package catalog
+
+import (
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/valise-dev/valise-cli/internal/platform"
+)
+
+// Catalog is the validated content of the tool catalog.
+type Catalog struct {
+	// Version is the catalog release, such as "2026.11.0".
+	Version string
+	// Tools by id.
+	Tools map[string]Tool
+	// Repos holds the third-party apt repositories by id.
+	Repos map[string]Repo
+}
+
+// Tool returns the tool with the given id.
+func (c *Catalog) Tool(id string) (Tool, bool) {
+	t, ok := c.Tools[id]
+	return t, ok
+}
+
+// ToolIDs returns the ids of every tool, sorted.
+func (c *Catalog) ToolIDs() []string {
+	return slices.Sorted(maps.Keys(c.Tools))
+}
+
+// Repo returns the apt repository with the given id.
+func (c *Catalog) Repo(id string) (Repo, bool) {
+	r, ok := c.Repos[id]
+	return r, ok
+}
+
+// Category groups tools for display.
+type Category string
+
+// Tool categories.
+const (
+	CategoryRuntime   Category = "runtime"
+	CategoryDatabase  Category = "database"
+	CategoryEditor    Category = "editor"
+	CategoryContainer Category = "container"
+	CategoryVCS       Category = "vcs"
+	CategoryShell     Category = "shell"
+	CategoryUtility   Category = "utility"
+	CategoryBuild     Category = "build"
+	CategoryWebServer Category = "web-server"
+)
+
+// DefaultVersion is the version a tool resolves to when valise.toml does not
+// ask for one.
+type DefaultVersion string
+
+// Default versions.
+const (
+	DefaultLatest DefaultVersion = "latest"
+	DefaultSystem DefaultVersion = "system"
+)
+
+// LatestSource tells where apt installs "latest" from.
+type LatestSource string
+
+// Sources of "latest" with apt.
+const (
+	// LatestFromDistro installs Package from the distribution repositories.
+	LatestFromDistro LatestSource = "distro"
+	// LatestFromRepo installs Package from the tool's third-party
+	// repository; required when the distribution does not ship the package.
+	LatestFromRepo LatestSource = "repo"
+)
+
+// Template variables of tool fields.
+const (
+	// MajorVar is replaced by a major version in versioned package names
+	// and repository URIs.
+	MajorVar = "{major}"
+	// FormulaVar, as the whole brew service name, stands for the formula
+	// actually installed, such as "postgresql@18".
+	FormulaVar = "{formula}"
+)
+
+// Tool describes how a tool is installed on each package manager.
+type Tool struct {
+	ID          string
+	Name        string
+	Description string
+	// Homepage is an https URL, or empty.
+	Homepage string
+	Category Category
+	Versions Versions
+	// Service is nil when the tool does not run as a service.
+	Service *Service
+	// APT is nil when the tool cannot be installed with apt.
+	APT *APTPackage
+	// Brew is nil when the tool cannot be installed with brew.
+	Brew *BrewPackage
+}
+
+// Versions describes which versions of a tool can be asked for.
+type Versions struct {
+	// Default is the version used when none is asked for.
+	Default DefaultVersion
+	// Majors is true when a numeric prefix such as "16" can be asked for.
+	Majors bool
+	// LTS is the current long-term support major, such as "22", or empty
+	// when the tool has no LTS.
+	LTS string
+}
+
+// Service names the service a tool runs on each platform.
+type Service struct {
+	// Systemd is the systemd unit on Linux, or empty.
+	Systemd string
+	// Brew is the name for brew services on macOS: a fixed name, exactly
+	// {formula}, or empty.
+	Brew string
+}
+
+// APTPackage is how a tool installs with apt.
+type APTPackage struct {
+	// Package is the package installed for "system" and "latest".
+	Package string
+	// Latest tells where "latest" comes from.
+	Latest LatestSource
+	// Versioned is the package for one major version, with {major} in its
+	// name, or empty. It has no {major} only when Repo selects the major in
+	// its URIs (see Repo.MajorSpecific).
+	Versioned string
+	// Repo is the id of the third-party repository that provides the
+	// package, or empty.
+	Repo string
+	// Platforms restricts the section to these operating systems; empty
+	// means any.
+	Platforms []string
+}
+
+// BrewPackage is how a tool installs with Homebrew.
+type BrewPackage struct {
+	// Formula is the formula, or the cask when Cask is true, installed for
+	// "system" and "latest".
+	Formula string
+	// Versioned is the formula for one major version, with {major} in its
+	// name, or empty.
+	Versioned string
+	// Cask is true when Formula is a cask (brew install --cask). Casks are
+	// restricted to darwin.
+	Cask bool
+	// Platforms restricts the section to these operating systems; empty
+	// means any.
+	Platforms []string
+}
+
+// Supports reports whether the tool can be installed with the package
+// manager on the operating system os ("linux", "darwin"), honouring the
+// platforms restriction of the section.
+func (t Tool) Supports(manager platform.ManagerName, os string) bool {
+	var platforms []string
+	switch {
+	case manager == platform.ManagerAPT && t.APT != nil:
+		platforms = t.APT.Platforms
+	case manager == platform.ManagerBrew && t.Brew != nil:
+		platforms = t.Brew.Platforms
+	default:
+		return false
+	}
+	return len(platforms) == 0 || slices.Contains(platforms, os)
+}
+
+// HasService reports whether the tool can run as a service.
+func (t Tool) HasService() bool {
+	return t.Service != nil
+}
+
+// ServiceName returns the service name for the package manager: the systemd
+// unit for apt, or the brew services name for brew, with {formula} replaced
+// by formula, the formula that was installed. It returns false when the tool
+// has no service for the manager, or formula is needed and is not a valid
+// formula name.
+func (t Tool) ServiceName(manager platform.ManagerName, formula string) (string, bool) {
+	if t.Service == nil {
+		return "", false
+	}
+	switch manager {
+	case platform.ManagerAPT:
+		return t.Service.Systemd, t.Service.Systemd != ""
+	case platform.ManagerBrew:
+		if t.Service.Brew == FormulaVar {
+			if !brewNamePattern.MatchString(formula) {
+				return "", false
+			}
+			return formula, true
+		}
+		return t.Service.Brew, t.Service.Brew != ""
+	default:
+		return "", false
+	}
+}
+
+// majorPattern is the format of a major version.
+var majorPattern = regexp.MustCompile(`^[0-9]+$`)
+
+// VersionedPackage returns the package (apt) or formula (brew) that installs
+// the given major version, such as "postgresql-16". It returns false when
+// the tool has no versioned package for the manager or major is not a
+// number.
+func (t Tool) VersionedPackage(manager platform.ManagerName, major string) (string, bool) {
+	if !majorPattern.MatchString(major) {
+		return "", false
+	}
+	var template string
+	switch {
+	case manager == platform.ManagerAPT && t.APT != nil:
+		template = t.APT.Versioned
+	case manager == platform.ManagerBrew && t.Brew != nil:
+		template = t.Brew.Versioned
+	}
+	if template == "" {
+		return "", false
+	}
+	return strings.ReplaceAll(template, MajorVar, major), true
+}
