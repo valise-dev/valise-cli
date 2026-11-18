@@ -1,10 +1,10 @@
 // Package catalogfile reads the tool catalog files (catalog.toml,
-// tools/*.toml, repos/*.toml) from an fs.FS with go-toml v2 and hands them to
-// catalog.Build for validation.
+// repos/*.toml, tools/*.toml, envs/*.toml) from an fs.FS with go-toml v2 and
+// hands them to catalog.Build for validation.
 //
 // Decoding is strict: unknown keys are errors. Problems are reported as
 // catalog.Problems in the form "file: key: message", grouped by file in the
-// order catalog.toml, repos, tools.
+// order catalog.toml, repos, tools, envs.
 package catalogfile
 
 import (
@@ -25,11 +25,13 @@ const (
 	versionFile = "catalog.toml"
 	reposDir    = "repos"
 	toolsDir    = "tools"
+	envsDir     = "envs"
 	tomlExt     = ".toml"
 )
 
-// Load reads and validates the catalog in fsys. Other files and directories,
-// such as envs/, are ignored.
+// Load reads and validates the catalog in fsys: catalog.toml and the .toml
+// files of repos/, tools/ and envs/. Other files and directories are
+// ignored.
 //
 // When anything is wrong the catalog is nil and the error is
 // catalog.Problems with every problem found.
@@ -51,6 +53,11 @@ func Load(fsys fs.FS) (*catalog.Catalog, error) {
 			files.Tools = append(files.Tools, catalog.ToolFile{File: file, Tool: t})
 		}
 	}
+	for _, file := range l.glob(envsDir) {
+		if e, ok := l.env(file); ok {
+			files.Envs = append(files.Envs, catalog.EnvFile{File: file, Env: e})
+		}
+	}
 
 	c, problems := catalog.Build(files)
 	problems = append(l.problems, problems...)
@@ -66,15 +73,18 @@ func Load(fsys fs.FS) (*catalog.Catalog, error) {
 	return c, nil
 }
 
-// fileRank orders problems: catalog.toml, then repos, then tools.
+// fileRank orders problems: catalog.toml, then repos, then tools, then
+// envs.
 func fileRank(file string) int {
 	switch {
 	case file == versionFile:
 		return 0
 	case strings.HasPrefix(file, reposDir):
 		return 1
-	default:
+	case strings.HasPrefix(file, toolsDir):
 		return 2
+	default:
+		return 3
 	}
 }
 
@@ -161,6 +171,14 @@ func (l *loader) repo(file string) (catalog.Repo, bool) {
 	ok = l.section(file, "source", dto.Source != nil) && ok
 	if !ok {
 		return catalog.Repo{}, false
+	}
+	return dto.toDomain(), true
+}
+
+func (l *loader) env(file string) (catalog.Env, bool) {
+	var dto envFileDTO
+	if !l.decode(file, &dto) || !l.section(file, "env", dto.Env != nil) {
+		return catalog.Env{}, false
 	}
 	return dto.toDomain(), true
 }
@@ -291,4 +309,39 @@ func (d repoFileDTO) toDomain() catalog.Repo {
 			Codenames:     d.Source.Codenames,
 		},
 	}
+}
+
+type envFileDTO struct {
+	Env    *envDTO    `toml:"env"`
+	Groups []groupDTO `toml:"group"`
+}
+
+type envDTO struct {
+	ID          string `toml:"id"`
+	Title       string `toml:"title"`
+	Description string `toml:"description"`
+}
+
+type groupDTO struct {
+	Name  string       `toml:"name"`
+	Pick  string       `toml:"pick"`
+	Items []envItemDTO `toml:"items"`
+}
+
+type envItemDTO struct {
+	ID      string `toml:"id"`
+	Default bool   `toml:"default"`
+	Note    string `toml:"note"`
+}
+
+func (d envFileDTO) toDomain() catalog.Env {
+	e := catalog.Env{ID: d.Env.ID, Title: d.Env.Title, Description: d.Env.Description}
+	for _, g := range d.Groups {
+		group := catalog.Group{Name: g.Name, Pick: catalog.Pick(g.Pick)}
+		for _, item := range g.Items {
+			group.Items = append(group.Items, catalog.EnvItem{ID: item.ID, Default: item.Default, Note: item.Note})
+		}
+		e.Groups = append(e.Groups, group)
+	}
+	return e
 }

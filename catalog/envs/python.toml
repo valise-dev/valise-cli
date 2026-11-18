@@ -1,0 +1,33 @@
+[env]
+id = "python"
+title = "Python"
+description = "Python applications, scripts and data work"
+
+[[group]]
+name = "Runtime"
+pick = "one"
+items = [
+  { id = "python", default = true },
+]
+
+[[group]]
+name = "Build tools"
+pick = "any"
+items = [
+  { id = "build-essential", default = true, note = "compiles native extensions" },
+]
+
+[[group]]
+name = "Databases"
+pick = "any"
+items = [
+  { id = "postgresql" },
+  { id = "redis" },
+]
+
+[[group]]
+name = "Containers"
+pick = "any"
+items = [
+  { id = "docker" },
+]

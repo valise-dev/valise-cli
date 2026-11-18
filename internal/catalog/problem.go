@@ -23,7 +23,8 @@ func (p Problem) Error() string {
 }
 
 // Problems is every problem found while loading a catalog, in a
-// deterministic order: catalog.toml, then repos and tools by file name.
+// deterministic order: catalog.toml, then repos, tools and environment
+// packages by file name.
 type Problems []Problem
 
 // Error lists the problems, one per line.

@@ -2,6 +2,7 @@ package catalogfile
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -123,6 +124,26 @@ formula = "docker-desktop"
 cask = true
 platforms = ["darwin"]
 `
+
+	validNodeEnv = `[env]
+id = "node"
+title = "Node.js"
+description = "JavaScript on the server"
+
+[[group]]
+name = "Runtime"
+pick = "one"
+items = [
+  { id = "node", default = true },
+]
+
+[[group]]
+name = "Containers"
+pick = "any"
+items = [
+  { id = "docker", note = "for local services" },
+]
+`
 )
 
 // validFS returns a small valid catalog.
@@ -135,6 +156,7 @@ func validFS() fstest.MapFS {
 		"tools/postgresql.toml": {Data: []byte(validPostgresql)},
 		"tools/node.toml":       {Data: []byte(validNode)},
 		"tools/docker.toml":     {Data: []byte(validDocker)},
+		"envs/node.toml":        {Data: []byte(validNodeEnv)},
 	}
 }
 
@@ -230,6 +252,10 @@ func dockerTool(replace ...string) []edit {
 	return []edit{{file: "tools/docker.toml", replace: replace}}
 }
 
+func nodeEnv(replace ...string) []edit {
+	return []edit{{file: "envs/node.toml", replace: replace}}
+}
+
 func pgdg(replace ...string) []edit {
 	return []edit{{file: "repos/pgdg.toml", replace: replace}}
 }
@@ -265,6 +291,19 @@ func TestLoadValid(t *testing.T) {
 	}
 	if d, _ := c.Tool("docker"); d.APT.Latest != catalog.LatestFromRepo {
 		t.Errorf("docker apt.latest = %q, want %q", d.APT.Latest, catalog.LatestFromRepo)
+	}
+	if got, want := c.EnvIDs(), []string{"node"}; !slices.Equal(got, want) {
+		t.Errorf("EnvIDs() = %q, want %q", got, want)
+	}
+	wantEnv := catalog.Env{
+		ID: "node", Title: "Node.js", Description: "JavaScript on the server",
+		Groups: []catalog.Group{
+			{Name: "Runtime", Pick: catalog.PickOne, Items: []catalog.EnvItem{{ID: "node", Default: true}}},
+			{Name: "Containers", Pick: catalog.PickAny, Items: []catalog.EnvItem{{ID: "docker", Note: "for local services"}}},
+		},
+	}
+	if env, _ := c.Env("node"); !reflect.DeepEqual(env, wantEnv) {
+		t.Errorf("Env(node) = %+v, want %+v", env, wantEnv)
 	}
 }
 
@@ -513,7 +552,13 @@ func TestLoadCatalogFile(t *testing.T) {
 		{"unknown key", []edit{{file: "catalog.toml", content: "version = \"2026.11.0\"\nchannel = \"stable\"\n"}},
 			[]string{`catalog.toml: channel: unknown key`}},
 		{"no tools", []edit{{file: "tools/node.toml", remove: true}, {file: "tools/postgresql.toml", remove: true}, {file: "tools/docker.toml", remove: true}},
-			[]string{`tools: no .toml files found`}},
+			[]string{
+				`tools: no .toml files found`,
+				`envs/node.toml: group[0].items[0].id: unknown tool "node"; add tools/node.toml`,
+				`envs/node.toml: group[1].items[0].id: unknown tool "docker"; add tools/docker.toml`,
+			}},
+		{"no envs", []edit{{file: "envs/node.toml", remove: true}},
+			[]string{`envs: no .toml files found`}},
 		{"no repos", []edit{{file: "repos/pgdg.toml", remove: true}, {file: "repos/nodesource.toml", remove: true}, {file: "repos/docker.toml", remove: true}},
 			[]string{
 				`repos: no .toml files found`,
@@ -521,8 +566,46 @@ func TestLoadCatalogFile(t *testing.T) {
 				`tools/node.toml: apt.repo: unknown repository "nodesource"; add repos/nodesource.toml`,
 				`tools/postgresql.toml: apt.repo: unknown repository "pgdg"; add repos/pgdg.toml`,
 			}},
-		{"environment packages are ignored", []edit{{file: "envs/node.toml", content: "not = [valid"}}, nil},
-		{"other files are ignored", []edit{{file: "tools/README.md", content: "# Tools"}}, nil},
+		{"other files are ignored", []edit{{file: "tools/README.md", content: "# Tools"}, {file: "envs/README.md", content: "# Envs"}}, nil},
+	})
+}
+
+func TestLoadEnvRules(t *testing.T) {
+	t.Parallel()
+	const file = "envs/node.toml: "
+	runLoadCases(t, []loadCase{
+		{"id differs from file name", nodeEnv(`id = "node"`, `id = "nodejs"`),
+			[]string{file + `env.id: must match the file name "node", got "nodejs"`}},
+		{"missing title", nodeEnv(`title = "Node.js"`, ``),
+			[]string{file + `env.title: is required`}},
+		{"missing description", nodeEnv(`description = "JavaScript on the server"`, ``),
+			[]string{file + `env.description: is required`}},
+		{"missing env section", []edit{{file: "envs/node.toml", content: "[[group]]\nname = \"Runtime\"\npick = \"one\"\nitems = [{ id = \"node\", default = true }]\n"}},
+			[]string{file + `missing section [env]`}},
+		{"no groups", []edit{{file: "envs/node.toml", content: "[env]\nid = \"node\"\ntitle = \"Node.js\"\ndescription = \"JavaScript\"\n"}},
+			[]string{file + `missing section [[group]]; declare at least one`}},
+		{"unknown pick", nodeEnv(`pick = "any"`, `pick = "some"`),
+			[]string{file + `group[1].pick: invalid value "some"; use "one" or "any"`}},
+		{"unknown tool", nodeEnv(`{ id = "docker", note`, `{ id = "pnpm", note`),
+			[]string{file + `group[1].items[0].id: unknown tool "pnpm"; add tools/pnpm.toml`}},
+		{"pick one without default", nodeEnv(`{ id = "node", default = true }`, `{ id = "node" }`),
+			[]string{file + `group[0].items: pick "one" needs exactly one item with default = true, got 0`}},
+		{"unknown key in env", nodeEnv(`title = "Node.js"`, "title = \"Node.js\"\nicon = \"node\""),
+			[]string{file + `env.icon: unknown key`}},
+		{"unknown key in group", nodeEnv(`name = "Runtime"`, "name = \"Runtime\"\nmin = 1"),
+			[]string{file + `group.min: unknown key`}},
+		// go-toml leaves the array of inline tables out of the key path.
+		{"unknown key in item", nodeEnv(`{ id = "node", default = true }`, `{ id = "node", default = true, version = "22" }`),
+			[]string{file + `group.version: unknown key`}},
+		{"unknown section", nodeEnv(`[env]`, "[envs]\nid = \"node\"\n\n[env]"),
+			[]string{file + `envs: unknown key`}},
+		{"type error", nodeEnv(`default = true`, `default = "yes"`),
+			[]string{file + `group.items: line 10, column 28: cannot decode TOML string into struct field catalogfile.envItemDTO.Default of type bool`}},
+		{"tool left out", node(`id = "node"`, `id = "nodejs"`),
+			[]string{
+				`tools/node.toml: tool.id: must match the file name "node", got "nodejs"`,
+				file + `group[0].items[0].id: unknown tool "node"; add tools/node.toml`,
+			}},
 	})
 }
 
@@ -546,6 +629,8 @@ func TestLoadAggregatesProblems(t *testing.T) {
 		{file: "repos/pgdg.toml", replace: []string{`B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8`, `ACCC4CF8`}},
 		{file: "tools/node.toml", replace: []string{`lts = "26"`, `lts = "lts"`, `formula = "node"`, `formula = "Node"`}},
 		{file: "tools/postgresql.toml", replace: []string{`versioned = "postgresql-{major}"`, `versioned = "postgresql"`, `category = "database"`, "category = \"database\"\nlicense = \"x\""}},
+		{file: "envs/node.toml", replace: []string{`pick = "any"`, `pick = "all"`}},
+		{file: "envs/a-first.toml", content: "[env]\nid = \"a-first\"\n"},
 	})
 	_, err := Load(fsys)
 	want := []string{
@@ -555,6 +640,10 @@ func TestLoadAggregatesProblems(t *testing.T) {
 		`tools/node.toml: brew.formula: invalid name "Node"; ` + brewRule,
 		`tools/postgresql.toml: tool.license: unknown key`,
 		`tools/postgresql.toml: apt.versioned: must contain {major}`,
+		`envs/a-first.toml: env.title: is required`,
+		`envs/a-first.toml: env.description: is required`,
+		`envs/a-first.toml: missing section [[group]]; declare at least one`,
+		`envs/node.toml: group[1].pick: invalid value "all"; use "one" or "any"`,
 	}
 	if err == nil {
 		t.Fatal("Load() error = nil, want problems")
