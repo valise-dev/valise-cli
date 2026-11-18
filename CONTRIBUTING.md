@@ -6,16 +6,16 @@ By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). 
 
 ## Development setup
 
-Tool versions are pinned in [`mise.toml`](mise.toml) (Go and golangci-lint).
+Tool versions are pinned in [`mise.toml`](mise.toml) (Go, golangci-lint, gitleaks and govulncheck).
 
 ```bash
 git clone git@github.com:valise-dev/valise-cli.git
 cd valise-cli
-mise install        # installs the pinned Go and golangci-lint
+mise install        # installs the pinned Go, golangci-lint, gitleaks and govulncheck
 make help           # list available targets
 ```
 
-Without mise, install the Go and golangci-lint versions listed in `mise.toml` manually.
+Without mise, install the Go, golangci-lint, gitleaks and govulncheck versions listed in `mise.toml` manually.
 
 | Command | What it does |
 |---|---|
@@ -24,9 +24,11 @@ Without mise, install the Go and golangci-lint versions listed in `mise.toml` ma
 | `make test-race` | Unit tests with the race detector (needs a C compiler; used in CI) |
 | `make vet` | `go vet` |
 | `make lint` | `golangci-lint` (config in `.golangci.yml`) |
+| `make vuln` | `govulncheck`: known vulnerabilities in dependencies and the Go toolchain (needs `mise install`) |
+| `make secrets` | `gitleaks`: scans the git history for committed secrets (needs `mise install`) |
 | `make fmt` | Format the code |
 
-CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint` and `build` on every pull request.
+CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint`, `secrets`, `vuln` and `build` on every pull request.
 
 ## Project layout
 
@@ -41,6 +43,8 @@ CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint` and `build` on every pul
 | `internal/manifest/` | Domain model of `valise.toml` (schema v1) and its validation. No TOML or filesystem dependencies |
 | `internal/manifest/tomlfile/` | Reads `valise.toml` with go-toml v2 and reports `file:line:column` diagnostics. Golden tests in `testdata/` (`go test ./internal/manifest/tomlfile -update` regenerates them) |
 | `internal/platform/` | Detects OS, architecture, Linux distribution, WSL and package manager; system access behind an interface for tests |
+| `internal/shellquote/` | Quotes a string as one shell word: `Quote` for sh, bash and zsh, `QuoteFish` for fish; `ErrNUL` for strings with a NUL. Any code that writes `env_vars` values into a shell rc file must use it |
+| `internal/termsafe/` | Makes file names safe to print: printable names are returned unchanged, others are Go-quoted |
 | `internal/version/` | Build version injected with `-ldflags` |
 
 Keep the domain (`internal/manifest`) free of infrastructure: parsers, the filesystem and package managers live in their own packages that depend on it, never the other way around.
@@ -52,7 +56,7 @@ Keep the domain (`internal/manifest`) free of infrastructure: parsers, the files
    Types: `feat fix docs refactor test chore ci build perf`.
 3. Write commits as `<type>(<scope>): <description>`, imperative mood, first line ≤ 72 characters.
 4. Add or update tests next to the code you change.
-5. Run `make vet test lint build` before opening the pull request.
+5. Run `make vet test lint vuln secrets build` before opening the pull request.
 6. Open the pull request against `main` and fill in the template.
 
 ### Developer Certificate of Origin (DCO)

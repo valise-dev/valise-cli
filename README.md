@@ -36,6 +36,8 @@ valise.toml:17:1: unknown section [tols]; did you mean [tools]?
 valise.toml is invalid: 2 errors, 1 warning
 ```
 
+A file name with non-printable characters is printed Go-quoted; normal paths are printed unchanged.
+
 Exit status: `0` valid (warnings allowed), `2` invalid file, `1` any other error (for example, the file cannot be read).
 
 ### Search the tool catalog
