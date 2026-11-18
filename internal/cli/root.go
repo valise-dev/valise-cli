@@ -22,7 +22,7 @@ type globalOptions struct {
 	file string
 }
 
-func newRootCommand() *cobra.Command {
+func newRootCommand(deps dependencies) *cobra.Command {
 	var (
 		global globalOptions
 		// shortcut holds the root --env flag, which runs init.
@@ -69,12 +69,12 @@ development or server environments from a single valise.toml file.`,
 		newInitCommand(),
 		newPackCommand(),
 		newUnpackCommand(),
-		newCheckCommand(&global),
+		newCheckCommand(&global, deps),
 		newPlanCommand(),
 		newAddCommand(),
 		newRemoveCommand(),
-		newSearchCommand(),
-		newEnvsCommand(),
+		newSearchCommand(deps),
+		newEnvsCommand(deps),
 		newDiffCommand(),
 	)
 	return root

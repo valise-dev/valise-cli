@@ -12,7 +12,7 @@ import (
 	"github.com/valise-dev/valise-cli/internal/catalog"
 )
 
-func newSearchCommand() *cobra.Command {
+func newSearchCommand(deps dependencies) *cobra.Command {
 	var category string
 	cmd := &cobra.Command{
 		Use:   "search [text]",
@@ -37,7 +37,7 @@ loaded.`,
 			if err != nil {
 				return usageError(cmd, err)
 			}
-			c, err := loadCatalog()
+			c, err := deps.catalog()
 			if err != nil {
 				return err
 			}

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
+	"github.com/valise-dev/valise-cli/internal/platform"
 	"github.com/valise-dev/valise-cli/internal/version"
 )
 
@@ -24,11 +25,35 @@ type result struct {
 	stderr string
 }
 
+// run executes the command line with testDependencies.
 func run(t *testing.T, args ...string) result {
 	t.Helper()
+	return runWith(t, testDependencies(), args...)
+}
+
+func runWith(t *testing.T, deps dependencies, args ...string) result {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := Run(args, &stdout, &stderr)
+	code := execute(args, &stdout, &stderr, deps)
 	return result{code: code, stdout: stdout.String(), stderr: stderr.String()}
+}
+
+// testDependencies are the embedded catalog and a Debian trixie machine
+// with apt, whatever machine runs the tests.
+func testDependencies() dependencies {
+	return dependencies{catalog: loadCatalog, platform: fixedPlatform(debianTrixie)}
+}
+
+// debianTrixie is a supported Linux machine.
+var debianTrixie = platform.Platform{
+	OS: platform.OSLinux, Arch: "amd64",
+	Distro:         platform.Distro{ID: "debian", Name: "Debian GNU/Linux", VersionID: "13", VersionCodename: "trixie"},
+	PackageManager: platform.PackageManager{Name: platform.ManagerAPT, Path: "/usr/bin/apt-get", Supported: true},
+}
+
+// fixedPlatform returns a detection that always finds p.
+func fixedPlatform(p platform.Platform) func() (platform.Platform, error) {
+	return func() (platform.Platform, error) { return p, nil }
 }
 
 // writeManifest writes content to name inside a temporary directory and
@@ -522,7 +547,7 @@ func TestCheckWriteErrors(t *testing.T) {
 				errOut = failingWriter{}
 			}
 
-			if code := Run([]string{"check", "-f", path}, out, errOut); code != tt.wantCode {
+			if code := execute([]string{"check", "-f", path}, out, errOut, testDependencies()); code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
 			}
 			if tt.wantStderrHas != "" {

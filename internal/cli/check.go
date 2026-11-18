@@ -9,12 +9,15 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/valise-dev/valise-cli/internal/catalog"
+	"github.com/valise-dev/valise-cli/internal/catalogcheck"
 	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/manifest/tomlfile"
+	"github.com/valise-dev/valise-cli/internal/platform"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
 )
 
-func newCheckCommand(global *globalOptions) *cobra.Command {
+func newCheckCommand(global *globalOptions, deps dependencies) *cobra.Command {
 	return &cobra.Command{
 		Use:   "check",
 		Short: "Report what is missing or different on this machine",
@@ -24,21 +27,43 @@ For now check validates valise.toml and prints every problem as
 "file:line:column: path: message". Comparing this machine with the file
 arrives in a later version.
 
+The tools are checked against the tool catalog: an unknown tool, "lts" on
+a tool without LTS, a version prefix on a tool without versions or a
+service on a tool without one are errors. A tool that cannot be installed
+on this machine (not available with its package manager, a minor version
+with brew, a repository without packages for this release) is only a
+warning, since the file may be meant for another machine. If this machine
+cannot be detected or is not supported, one warning says so (when the
+file has tools) and those checks are skipped.
+
 Exit status is 0 when the file is valid (warnings allowed), 2 when it is
-invalid and 1 when it cannot be read.`,
+invalid and 1 when it cannot be read or the catalog cannot be loaded.`,
 		GroupID: groupCore,
 		Args:    usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runCheck(global.file, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return runCheck(global.file, deps, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 }
 
-// runCheck validates the manifest at path. Diagnostics go to stderr in the
-// order the parser reports them; the verdict goes to stdout when the file is
-// valid and to stderr when it is not.
-func runCheck(path string, stdout, stderr io.Writer) error {
-	_, diags, err := tomlfile.Load(path)
+// runCheck validates the manifest at path, with its tools checked against
+// the catalog and the platform of deps. Diagnostics go to stderr in the
+// order the parser reports them, followed by a warning when the file has
+// tools and the platform checks were skipped; the verdict goes to stdout when the file is valid and
+// to stderr when it is not.
+func runCheck(path string, deps dependencies, stdout, stderr io.Writer) error {
+	c, err := deps.catalog()
+	if err != nil {
+		return err
+	}
+	target, platformErr := detectTarget(deps.platform)
+	checker := catalogcheck.Checker{Catalog: c, Target: target}
+	hasTools := false
+	checkTools := func(m *manifest.Manifest) manifest.Issues {
+		hasTools = len(m.Tools) > 0
+		return checker.Check(m)
+	}
+	_, diags, err := tomlfile.Load(path, checkTools)
 	if err != nil {
 		return readFailure(path, err)
 	}
@@ -46,6 +71,9 @@ func runCheck(path string, stdout, stderr io.Writer) error {
 	out, errOut := &lineWriter{w: stdout}, &lineWriter{w: stderr}
 	for _, d := range diags {
 		errOut.printf("%s\n", d)
+	}
+	if platformErr != nil && hasTools {
+		errOut.printf("warning: cannot check tools against this platform: %s\n", termsafe.Escape(platformErr.Error()))
 	}
 
 	shown := termsafe.String(path)
@@ -63,6 +91,21 @@ func runCheck(path string, stdout, stderr io.Writer) error {
 	}
 	out.printf("Comparing this machine with the file arrives in a later version.\n")
 	return errors.Join(errOut.err, out.err)
+}
+
+// detectTarget returns the platform to resolve tools for, or an error
+// saying why there is none: detection failed or valise does not support the
+// machine.
+func detectTarget(detect func() (platform.Platform, error)) (*catalog.Target, error) {
+	p, err := detect()
+	if err != nil {
+		return nil, err
+	}
+	if ok, reason := p.Supported(); !ok {
+		return nil, errors.New(reason)
+	}
+	t := catalog.TargetOf(p)
+	return &t, nil
 }
 
 // readFailure describes an I/O error reading the manifest at path.

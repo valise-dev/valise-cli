@@ -90,6 +90,65 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+// TestDecodeChecks checks that the issues of extra checks are located like
+// those of the domain rules, and left out under a path that already has an
+// error.
+func TestDecodeChecks(t *testing.T) {
+	const content = "[valise]\nschema = 1\n\n[tools]\nNode = \"lts\"\n\n[tools.git]\nversion = \"lts\"\n"
+	calls := 0
+	check := func(m *manifest.Manifest) manifest.Issues {
+		calls++
+		if _, ok := m.Tools["git"]; !ok {
+			t.Errorf("the check got a manifest without tools.git: %+v", m.Tools)
+		}
+		return manifest.Issues{
+			{Severity: manifest.Error, Path: "tools.git.version", Message: "no LTS"},
+			{Severity: manifest.Warning, Path: "tools.git.service", Message: "located at its tool"},
+			{Severity: manifest.Error, Path: "tools.Node", Message: "already invalid"},
+			{Severity: manifest.Warning, Path: "tools.Node.version", Message: "under an invalid tool"},
+		}
+	}
+	m, diags := Decode(fileName, []byte(content), check)
+	want := `valise.toml:5:1: tools.Node: invalid tool id "Node"; use lowercase letters, digits and single hyphens
+warning: valise.toml:7:1: tools.git.service: located at its tool
+valise.toml:8:1: tools.git.version: no LTS
+`
+	if got := render(diags); got != want {
+		t.Errorf("diagnostics mismatch\n--- got\n%s--- want\n%s", got, want)
+	}
+	if m != nil || calls != 1 {
+		t.Errorf("manifest = %v, check calls = %d; want nil and 1", m, calls)
+	}
+
+	// An unknown key in the tool table is a parser problem: it does not
+	// hide the issues of the checks about the tool.
+	unknownTool := func(*manifest.Manifest) manifest.Issues {
+		return manifest.Issues{{Severity: manifest.Error, Path: "tools.nodejs", Message: "unknown tool"}}
+	}
+	_, diags = Decode(fileName, []byte("[valise]\nschema = 1\n\n[tools.nodejs]\nverson = \"22\"\n"), unknownTool)
+	want = `valise.toml:4:1: tools.nodejs: unknown tool
+valise.toml:5:1: tools.nodejs: unknown key verson; did you mean version?
+`
+	if got := render(diags); got != want {
+		t.Errorf("diagnostics with an unknown key mismatch\n--- got\n%s--- want\n%s", got, want)
+	}
+
+	calls = 0
+	if _, diags := Decode(fileName, []byte("[valise\n"), check); calls != 0 || !diags.HasErrors() {
+		t.Errorf("after a syntax error: check calls = %d, diagnostics:\n%s; want no call and an error", calls, render(diags))
+	}
+}
+
+func TestLoadChecks(t *testing.T) {
+	warn := func(*manifest.Manifest) manifest.Issues {
+		return manifest.Issues{{Severity: manifest.Warning, Path: "valise", Message: "checked"}}
+	}
+	m, diags, err := Load(filepath.Join("testdata", "valid", "minimal.toml"), warn)
+	if err != nil || m == nil || len(diags) != 1 || diags[0].Message != "checked" || diags[0].Line != 1 {
+		t.Fatalf("Load() = %v, %v, %v; want a manifest and the warning of the check at line 1", m, render(diags), err)
+	}
+}
+
 func TestDiagnosticString(t *testing.T) {
 	tests := []struct {
 		d    Diagnostic
@@ -145,26 +204,6 @@ listen = [
 	for path, want := range tests {
 		if got := idx.lookup(path); got != want {
 			t.Errorf("lookup(%q) = %v, want %v", path, got, want)
-		}
-	}
-}
-
-func TestClosest(t *testing.T) {
-	tests := []struct {
-		name string
-		want string
-		ok   bool
-	}{
-		{"tols", "tools", true},
-		{"servce", "service", true},
-		{"defalt_branch", "default_branch", true},
-		{"zzzzzz", "", false},
-	}
-	candidates := []string{"tools", "service", "default_branch"}
-	for _, tt := range tests {
-		got, ok := closest(tt.name, candidates)
-		if got != tt.want || ok != tt.ok {
-			t.Errorf("closest(%q) = %q, %v; want %q, %v", tt.name, got, ok, tt.want, tt.ok)
 		}
 	}
 }

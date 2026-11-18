@@ -10,6 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/valise-dev/valise-cli/internal/catalog"
+	"github.com/valise-dev/valise-cli/internal/platform"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
 )
 
@@ -29,11 +31,35 @@ const DefaultManifestFile = "valise.toml"
 // Run executes the valise command line with args (without the program name),
 // writing to stdout and stderr, and returns the process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
-	root := newRootCommand()
+	return execute(args, stdout, stderr, systemDependencies())
+}
+
+// execute is Run with the given dependencies.
+func execute(args []string, stdout, stderr io.Writer, deps dependencies) int {
+	root := newRootCommand(deps)
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 	return report(root.Execute(), stderr)
+}
+
+// dependencies are what commands read from the machine rather than from the
+// command line. Run uses the real ones; tests replace them so that results
+// do not depend on the machine the tests run on.
+type dependencies struct {
+	// catalog loads the tool catalog.
+	catalog func() (*catalog.Catalog, error)
+	// platform detects the machine valise runs on.
+	platform func() (platform.Platform, error)
+}
+
+// systemDependencies returns the embedded catalog and the detection of this
+// machine.
+func systemDependencies() dependencies {
+	return dependencies{
+		catalog:  loadCatalog,
+		platform: func() (platform.Platform, error) { return platform.Detect(platform.OSSystem{}) },
+	}
 }
 
 // failure is an error that knows the exit code of the process.

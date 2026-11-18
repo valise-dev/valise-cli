@@ -3,7 +3,8 @@
 //
 // Decoding runs in stages: TOML syntax, schema version, unknown keys and
 // sections (with "did you mean" suggestions), types, and finally the domain
-// rules of manifest.Validate. Problems are accumulated and sorted by
+// rules of manifest.Validate, followed by the extra checks the caller passes
+// (such as the tool catalog checks). Problems are accumulated and sorted by
 // position. A syntax error or a schema newer than supported stops decoding;
 // a type error only leaves its section out of the domain validation.
 //
@@ -26,24 +27,37 @@ import (
 	"github.com/valise-dev/valise-cli/internal/manifest"
 )
 
-// Load reads and decodes the manifest at path. The error is only for I/O
-// problems; problems in the content are returned as diagnostics, see Decode.
-func Load(path string) (*manifest.Manifest, Diagnostics, error) {
+// Check is an extra validation of a decoded manifest, such as the checks of
+// its tools against the catalog. Its issues are located in the file like
+// those of manifest.Validate. It must not change the manifest.
+type Check func(*manifest.Manifest) manifest.Issues
+
+// Load reads and decodes the manifest at path, running checks after the
+// domain rules. The error is only for I/O problems; problems in the content
+// are returned as diagnostics, see Decode.
+func Load(path string, checks ...Check) (*manifest.Manifest, Diagnostics, error) {
 	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return nil, nil, fmt.Errorf("read manifest: %w", err)
 	}
-	m, diags := Decode(path, data)
+	m, diags := Decode(path, data, checks...)
 	return m, diags, nil
 }
 
 // Decode decodes and validates the content of a valise.toml file. filename
 // is only used in diagnostics.
 //
+// checks run, in order, after manifest.Validate whenever the file could be
+// decoded (no syntax error, a supported schema), even if earlier stages
+// found errors, so that every problem is reported at once. An issue of a
+// check is left out when manifest.Validate reported an error at its path or
+// a parent of it (an invalid tool id is not also reported as an unknown
+// tool), or when it is under a section that failed to decode.
+//
 // The manifest is nil when the diagnostics contain errors; warnings alone do
 // not prevent loading it.
-func Decode(filename string, data []byte) (*manifest.Manifest, Diagnostics) {
-	d := &decoding{file: filename, data: data}
+func Decode(filename string, data []byte, checks ...Check) (*manifest.Manifest, Diagnostics) {
+	d := &decoding{file: filename, data: data, checks: checks}
 	m := d.run()
 	d.diags.sort()
 	if d.diags.HasErrors() {
@@ -54,10 +68,11 @@ func Decode(filename string, data []byte) (*manifest.Manifest, Diagnostics) {
 
 // decoding holds the state of one Decode call.
 type decoding struct {
-	file  string
-	data  []byte
-	index *positionIndex
-	diags Diagnostics
+	file   string
+	data   []byte
+	checks []Check
+	index  *positionIndex
+	diags  Diagnostics
 	// suppressed paths already have an error that makes their decoded value
 	// unreliable (a broken section, a tool written with dotted keys); other
 	// problems under them are not reported.
@@ -85,8 +100,28 @@ func (d *decoding) run() *manifest.Manifest {
 	d.toolProblems(dto.Tools)
 
 	m := dto.toDomain()
-	d.addIssues(m.Validate())
+	validated := m.Validate()
+	d.addIssues(validated)
+	for _, check := range d.checks {
+		d.addIssues(withoutErrorsAbove(check(&m), validated))
+	}
 	return &m
+}
+
+// withoutErrorsAbove leaves out the issues whose path, or a parent of it,
+// has an error in validated, the issues of manifest.Validate. Diagnostics of
+// the parser, such as an unknown key in a tool table, do not hide them: the
+// key says nothing about whether the tool exists.
+func withoutErrorsAbove(issues, validated manifest.Issues) manifest.Issues {
+	kept := make(manifest.Issues, 0, len(issues))
+	for _, is := range issues {
+		if !slices.ContainsFunc(validated, func(v manifest.Issue) bool {
+			return v.Severity == manifest.Error && v.Path != "" && within(is.Path, v.Path)
+		}) {
+			kept = append(kept, is)
+		}
+	}
+	return kept
 }
 
 func newDecoder(data []byte) *toml.Decoder {

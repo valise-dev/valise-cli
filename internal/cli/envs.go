@@ -10,7 +10,7 @@ import (
 	"github.com/valise-dev/valise-cli/internal/catalog"
 )
 
-func newEnvsCommand() *cobra.Command {
+func newEnvsCommand(deps dependencies) *cobra.Command {
 	return &cobra.Command{
 		Use:   "envs",
 		Short: "List the available environment packages (node, python, ...)",
@@ -30,7 +30,7 @@ when the catalog cannot be loaded.`,
 		GroupID: groupAdvanced,
 		Args:    usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			c, err := loadCatalog()
+			c, err := deps.catalog()
 			if err != nil {
 				return err
 			}
