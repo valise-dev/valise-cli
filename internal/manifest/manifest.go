@@ -88,12 +88,17 @@ const FirewallUFW = "ufw"
 // Manifest is the content of a valise.toml file.
 type Manifest struct {
 	// Valise is nil when the mandatory [valise] section is missing.
-	Valise   *Valise
-	Envs     *Envs
-	Tools    map[string]Tool
-	Shell    *Shell
-	Git      *Git
-	Folders  map[string]string
+	Valise  *Valise
+	Envs    *Envs
+	Tools   map[string]Tool
+	Shell   *Shell
+	Git     *Git
+	Folders map[string]string
+	// EnvVars maps variable names to raw values, which may contain shell
+	// metacharacters ("code --wait", "$HOME"). A shell rc writer MUST quote
+	// each value for the target shell (Shell.Default) and never interpolate
+	// it unquoted: export NAME=<shellquote.Quote(value)> for bash and zsh,
+	// set -gx NAME <shellquote.QuoteFish(value)> for fish.
 	EnvVars  map[string]string
 	Dotfiles *Dotfiles
 	Ports    *Ports

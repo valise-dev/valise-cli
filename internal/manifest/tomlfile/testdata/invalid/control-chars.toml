@@ -1,0 +1,28 @@
+[valise]
+schema = 1
+name = "prod\u001b]0;pwned\u0007"
+
+[git]
+name = "x\n[core]\nsshCommand = evil"
+email = "a\u001b[2J\u0000@b"
+
+[env_vars]
+EDITOR = "code --wait"
+EVIL = "x\nexport PATH=/tmp"
+SEP = "a\tb"
+
+[firewall]
+tool = "ufw"
+rules = [
+  { action = "allow", port = 22, from = "fe80::1%x\n6.6.6.6 github.com", comment = "ssh\u001b[8m" },
+  { action = "allow", port = 443, from = "fe80::1%eth0" },
+]
+
+[network]
+dns = ["fe80::1%x\n6.6.6.6 github.com", "fe80::1%eth0"]
+hosts = [
+  { ip = "fe80::1%x\n6.6.6.6 github.com", names = ["github.com"] },
+]
+
+[hooks]
+post_unpack = ["echo ok\u001b[2K\r\u001b[1A"]

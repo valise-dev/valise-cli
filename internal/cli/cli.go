@@ -9,6 +9,8 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
+
+	"github.com/valise-dev/valise-cli/internal/termsafe"
 )
 
 // Exit codes returned by Run.
@@ -91,7 +93,8 @@ func (lw *lineWriter) printf(format string, a ...any) {
 
 // report prints err to stderr, once, and returns the matching exit code.
 // A failure to write to stderr cannot be reported anywhere, so it is ignored;
-// the exit code still tells what happened.
+// the exit code still tells what happened. Errors may echo user input
+// (arguments, paths, file content), so non-printable characters are escaped.
 func report(err error, stderr io.Writer) int {
 	if err == nil {
 		return ExitOK
@@ -99,15 +102,15 @@ func report(err error, stderr io.Writer) int {
 	errOut := &lineWriter{w: stderr}
 	f, ok := errors.AsType[*failure](err)
 	if !ok {
-		errOut.printf("valise: %v\n", err)
+		errOut.printf("valise: %s\n", termsafe.Escape(err.Error()))
 		return ExitError
 	}
 	if f.err == nil {
 		return f.code
 	}
-	errOut.printf("valise: %v\n", f.err)
+	errOut.printf("valise: %s\n", termsafe.Escape(f.err.Error()))
 	if f.hint != "" {
-		errOut.printf("hint: %s\n", f.hint)
+		errOut.printf("hint: %s\n", termsafe.Escape(f.hint))
 	}
 	return f.code
 }

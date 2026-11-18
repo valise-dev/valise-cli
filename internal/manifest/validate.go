@@ -15,8 +15,9 @@ import (
 // idPattern is the format of tool and environment package ids.
 var idPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
-// emailPattern is a deliberately basic "x@y" check.
-var emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+$`)
+// emailPattern is a deliberately basic "x@y" check. Control characters are
+// excluded too, although noControl already rejects them.
+var emailPattern = regexp.MustCompile(`^[^@\s\p{Cc}]+@[^@\s\p{Cc}]+$`)
 
 const (
 	minPort        = 1
@@ -28,6 +29,7 @@ const (
 	sshPort        = 22
 	anySource      = "any"
 	sshLockoutText = "incoming traffic is denied and port 22/tcp is not allowed; you may lose SSH access"
+	noZoneText     = `zones like "%eth0" are not allowed`
 )
 
 // Validate checks the semantic rules of schema v1 and returns every issue
@@ -111,6 +113,9 @@ func (v *validator) envs(e Envs) {
 	seen := map[string]int{}
 	for i, id := range e.Include {
 		p := index("envs.include", i)
+		if !v.noControl(p, "value", id) {
+			continue
+		}
 		if !idPattern.MatchString(id) {
 			v.errorf(p, "invalid environment id %q; use lowercase letters, digits and single hyphens", id)
 			continue
@@ -127,15 +132,17 @@ func (v *validator) tools(tools map[string]Tool) {
 	for _, id := range slices.Sorted(maps.Keys(tools)) {
 		t := tools[id]
 		p := child("tools", id)
-		if !idPattern.MatchString(id) {
+		if v.noControl(p, "name", id) && !idPattern.MatchString(id) {
 			v.errorf(p, "invalid tool id %q; use lowercase letters, digits and single hyphens", id)
 		}
-		if _, err := t.ResolvedVersion(); err != nil {
-			vp := p
-			if t.LongForm {
-				vp = child(p, "version")
+		vp := p
+		if t.LongForm {
+			vp = child(p, "version")
+		}
+		if t.Version == nil || v.noControl(vp, "value", *t.Version) {
+			if _, err := t.ResolvedVersion(); err != nil {
+				v.errorf(vp, "%s", err)
 			}
-			v.errorf(vp, "%s", err)
 		}
 		seen := map[Platform]bool{}
 		for i, pl := range t.Platforms {
@@ -155,22 +162,26 @@ func (v *validator) git(g Git) {
 	if g.Name != nil {
 		v.freeText("git.name", *g.Name, 1, maxGitNameLen)
 	}
-	if g.Email != nil && v.checkMarkers("git.email", *g.Email, plainText) && !emailPattern.MatchString(*g.Email) {
-		v.errorf("git.email", "invalid email %q", *g.Email)
+	if e := g.Email; e != nil && v.noControl("git.email", "value", *e) &&
+		v.checkMarkers("git.email", *e, plainText) && !emailPattern.MatchString(*e) {
+		v.errorf("git.email", "invalid email %q", *e)
 	}
-	if b := g.DefaultBranch; b != nil && v.checkMarkers("git.default_branch", *b, plainText) && !isBranchName(*b) {
+	if b := g.DefaultBranch; b != nil && v.noControl("git.default_branch", "value", *b) &&
+		v.checkMarkers("git.default_branch", *b, plainText) && !isBranchName(*b) {
 		v.errorf("git.default_branch", "invalid branch name %q", *b)
 	}
 }
 
 func (v *validator) folders(folders map[string]string) {
 	for _, name := range slices.Sorted(maps.Keys(folders)) {
-		v.folder(child("folders", name), folders[name])
+		p := child("folders", name)
+		v.noControl(p, "name", name)
+		v.folder(p, folders[name])
 	}
 }
 
 func (v *validator) folder(p, raw string) {
-	if !v.checkMarkers(p, raw, templatedText) {
+	if !v.noControl(p, "value", raw) || !v.checkMarkers(p, raw, templatedText) {
 		return
 	}
 	dir := expandSamples(raw)
@@ -191,15 +202,20 @@ func (v *validator) folder(p, raw string) {
 	}
 }
 
+// envVars checks [env_vars]. Values may hold shell metacharacters on purpose
+// (EDITOR = "code --wait"), so they are not restricted beyond the characters
+// of isUnsafe: whatever writes them to a shell rc file MUST quote each value
+// as one literal word, with shellquote.Quote for bash and zsh (export
+// NAME='value') and shellquote.QuoteFish for fish (set -gx NAME 'value'),
+// and never interpolate it raw.
 func (v *validator) envVars(vars map[string]string) {
 	for _, name := range slices.Sorted(maps.Keys(vars)) {
 		p := child("env_vars", name)
-		if !envNamePattern.MatchString(name) {
+		if v.noControl(p, "name", name) && !envNamePattern.MatchString(name) {
 			v.errorf(p, "invalid variable name %q; use uppercase letters, digits and underscores, not starting with a digit", name)
 		}
 		value := vars[name]
-		if strings.ContainsFunc(value, isForbiddenControl) {
-			v.errorf(p, "value must not contain line breaks or control characters")
+		if !v.noControlFunc(p, "value", value, isEnvValueControl) {
 			continue
 		}
 		v.checkMarkers(p, value, envVarValue)
@@ -209,7 +225,7 @@ func (v *validator) envVars(vars map[string]string) {
 func (v *validator) dotfiles(d Dotfiles) {
 	if d.Source == nil {
 		v.errorf("dotfiles", "missing required key source")
-	} else if src := *d.Source; v.checkMarkers("dotfiles.source", src, plainText) {
+	} else if src := *d.Source; v.noControl("dotfiles.source", "value", src) && v.checkMarkers("dotfiles.source", src, plainText) {
 		switch {
 		case strings.TrimSpace(src) == "":
 			v.errorf("dotfiles.source", "must not be empty")
@@ -240,8 +256,8 @@ func (v *validator) ports(ps Ports) {
 		if l.Service != nil {
 			v.freeText(child(p, "service"), *l.Service, 1, maxServiceLen)
 		}
-		if l.Bind != nil && !isIP(*l.Bind) {
-			v.errorf(child(p, "bind"), "invalid IP address %q", *l.Bind)
+		if l.Bind != nil {
+			v.ipAddress(child(p, "bind"), *l.Bind)
 		}
 		if !portOK || !protoOK {
 			continue
@@ -281,11 +297,11 @@ func (v *validator) firewall(f Firewall) {
 		if r.Protocol != nil {
 			oneOf(v, child(p, "protocol"), *r.Protocol, ProtocolTCP, ProtocolUDP)
 		}
-		if r.From != nil && *r.From != anySource && !isIP(*r.From) && !isCIDR(*r.From) {
-			v.errorf(child(p, "from"), "invalid source %q; use \"any\", an IP address or a CIDR range", *r.From)
+		if r.From != nil {
+			v.source(child(p, "from"), *r.From)
 		}
-		if r.Comment != nil {
-			v.checkMarkers(child(p, "comment"), *r.Comment, plainText)
+		if c := r.Comment; c != nil && v.noControl(child(p, "comment"), "value", *c) {
+			v.checkMarkers(child(p, "comment"), *c, plainText)
 		}
 		if r.Action != nil && *r.Action == ActionAllow && r.Port != nil && *r.Port == sshPort && r.EffectiveProtocol() == ProtocolTCP {
 			sshAllowed = true
@@ -301,26 +317,26 @@ func (v *validator) network(n Network) {
 		v.errorf("network.dns", "at most %d DNS servers are allowed, got %d", maxDNSServers, len(n.DNS))
 	}
 	for i, ip := range n.DNS {
-		if !isIP(ip) {
-			v.errorf(index("network.dns", i), "invalid IP address %q", ip)
-		}
+		v.ipAddress(index("network.dns", i), ip)
 	}
-	if h := n.Hostname; h != nil && v.checkMarkers("network.hostname", *h, templatedText) && !isHostname(expandSamples(*h)) {
+	if h := n.Hostname; h != nil && v.noControl("network.hostname", "value", *h) &&
+		v.checkMarkers("network.hostname", *h, templatedText) && !isHostname(expandSamples(*h)) {
 		v.errorf("network.hostname", "invalid host name %q", *h)
 	}
 	for i, e := range n.Hosts {
 		p := index("network.hosts", i)
 		if e.IP == nil {
 			v.errorf(p, "missing required key ip")
-		} else if !isIP(*e.IP) {
-			v.errorf(child(p, "ip"), "invalid IP address %q", *e.IP)
+		} else {
+			v.ipAddress(child(p, "ip"), *e.IP)
 		}
 		if len(e.Names) == 0 {
 			v.errorf(child(p, "names"), "must list at least one host name")
 		}
 		for j, name := range e.Names {
-			if !isHostname(name) {
-				v.errorf(index(child(p, "names"), j), "invalid host name %q", name)
+			np := index(child(p, "names"), j)
+			if v.noControl(np, "value", name) && !isHostname(name) {
+				v.errorf(np, "invalid host name %q", name)
 			}
 		}
 	}
@@ -329,6 +345,12 @@ func (v *validator) network(n Network) {
 func (v *validator) hooks(h Hooks) {
 	for i, cmd := range h.PostUnpack {
 		p := index("hooks.post_unpack", i)
+		// Hooks are shown literally before the user approves them: a control
+		// or invisible character could hide or rewrite the command on the
+		// terminal.
+		if !v.noControlFunc(p, "value", cmd, isHookUnsafe) {
+			continue
+		}
 		if strings.TrimSpace(cmd) == "" {
 			v.errorf(p, "command must not be empty")
 			continue
@@ -349,8 +371,11 @@ func (v *validator) port(p string, n int64) bool {
 }
 
 // freeText checks a display-only string: its length in characters and the
-// absence of templates and secret markers.
+// absence of control characters, templates and secret markers.
 func (v *validator) freeText(p, s string, minLen, maxLen int) {
+	if !v.noControl(p, "value", s) {
+		return
+	}
 	if n := utf8.RuneCountInString(s); n < minLen || n > maxLen {
 		v.errorf(p, "must be between %d and %d characters long, got %d", minLen, maxLen, n)
 		return
@@ -376,17 +401,100 @@ func oneOf[T ~string](v *validator, p string, value T, allowed ...T) bool {
 	return false
 }
 
-// isForbiddenControl reports line breaks and control characters other than
-// tab, which could inject commands into the shell rc file.
-func isForbiddenControl(r rune) bool {
-	return r != '\t' && unicode.IsControl(r)
+// noControl reports the first unsafe character of s (see isUnsafe), the
+// value or the name (what) of the field at p, and returns false if there is
+// one. Every user-provided string goes through it: such characters could
+// rewrite or reorder the text on the terminal when the manifest is shown
+// (check, plan, the hooks confirmation) or break the files valise writes
+// (shell rc, git config, /etc/hosts, firewall rules). The message names the
+// character without echoing it.
+func (v *validator) noControl(p, what, s string) bool {
+	return v.noControlFunc(p, what, s, isUnsafe)
 }
 
+// noControlFunc is noControl with the forbidden characters given by
+// forbidden.
+func (v *validator) noControlFunc(p, what, s string, forbidden func(rune) bool) bool {
+	i := strings.IndexFunc(s, forbidden)
+	if i < 0 {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(s[i:])
+	v.errorf(p, "%s must not contain line breaks, control, bidirectional or invisible characters (found %U)", what, r)
+	return false
+}
+
+// zeroWidthJoiner (U+200D) joins emoji sequences such as a technologist
+// (woman + ZWJ + laptop), so free text may use it; hooks may not.
+const zeroWidthJoiner = 0x200d
+
+// isUnsafe reports the characters no manifest string may contain, because
+// they make the text shown differ from the text stored: control characters
+// (C0, DEL, C1), the Unicode line and paragraph separators (U+2028, U+2029),
+// the bidirectional controls (U+061C, U+200E, U+200F, U+202A-U+202E,
+// U+2066-U+2069) and the other invisible format characters (category Cf:
+// zero-width space, BOM, soft hyphen, tag characters...), except the
+// zero-width joiner.
+func isUnsafe(r rune) bool {
+	return unicode.IsControl(r) ||
+		unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control) ||
+		(unicode.Is(unicode.Cf, r) && r != zeroWidthJoiner)
+}
+
+// isHookUnsafe is isUnsafe for hook commands, which also reject the
+// zero-width joiner: what the user approves must be exactly what runs.
+func isHookUnsafe(r rune) bool {
+	return isUnsafe(r) || unicode.Is(unicode.Cf, r)
+}
+
+// isEnvValueControl reports the characters forbidden in env_vars values:
+// those of isUnsafe but tab (schema section 3.7), so that a value cannot add
+// lines to the shell rc file.
+func isEnvValueControl(r rune) bool {
+	return r != '\t' && isUnsafe(r)
+}
+
+// ipAddress checks that s, the field at p, is an IP address without zone.
+func (v *validator) ipAddress(p, s string) {
+	if !v.noControl(p, "value", s) {
+		return
+	}
+	switch {
+	case hasZone(s):
+		v.errorf(p, "invalid IP address %q; %s", s, noZoneText)
+	case !isIP(s):
+		v.errorf(p, "invalid IP address %q", s)
+	}
+}
+
+// source checks a firewall rule source: "any", an IP address or a CIDR range.
+func (v *validator) source(p, s string) {
+	if !v.noControl(p, "value", s) || s == anySource {
+		return
+	}
+	switch {
+	case hasZone(s):
+		v.errorf(p, "invalid source %q; %s", s, noZoneText)
+	case !isIP(s) && !isCIDR(s):
+		v.errorf(p, "invalid source %q; use \"any\", an IP address or a CIDR range", s)
+	}
+}
+
+// hasZone reports an IPv6 zone ("fe80::1%eth0"). Zones are rejected: an
+// interface name means nothing on another machine, and netip accepts any
+// text after "%", which would otherwise reach /etc/hosts or the firewall
+// rules as written.
+func hasZone(s string) bool {
+	return strings.Contains(s, "%")
+}
+
+// isIP reports an IP address without zone.
 func isIP(s string) bool {
-	_, err := netip.ParseAddr(s)
-	return err == nil
+	addr, err := netip.ParseAddr(s)
+	return err == nil && addr.Zone() == ""
 }
 
+// isCIDR reports a CIDR range; netip already rejects zones in prefixes.
 func isCIDR(s string) bool {
 	_, err := netip.ParsePrefix(s)
 	return err == nil

@@ -1,0 +1,11 @@
+valise.toml:3:1: valise.name: value must not contain line breaks, control, bidirectional or invisible characters (found U+001B)
+valise.toml:6:1: git.name: value must not contain line breaks, control, bidirectional or invisible characters (found U+000A)
+valise.toml:7:1: git.email: value must not contain line breaks, control, bidirectional or invisible characters (found U+001B)
+valise.toml:11:1: env_vars.EVIL: value must not contain line breaks, control, bidirectional or invisible characters (found U+000A)
+valise.toml:17:34: firewall.rules[0].from: value must not contain line breaks, control, bidirectional or invisible characters (found U+000A)
+valise.toml:17:74: firewall.rules[0].comment: value must not contain line breaks, control, bidirectional or invisible characters (found U+001B)
+valise.toml:18:35: firewall.rules[1].from: invalid source "fe80::1%eth0"; zones like "%eth0" are not allowed
+valise.toml:22:8: network.dns[0]: value must not contain line breaks, control, bidirectional or invisible characters (found U+000A)
+valise.toml:22:41: network.dns[1]: invalid IP address "fe80::1%eth0"; zones like "%eth0" are not allowed
+valise.toml:24:5: network.hosts[0].ip: value must not contain line breaks, control, bidirectional or invisible characters (found U+000A)
+valise.toml:28:16: hooks.post_unpack[0]: value must not contain line breaks, control, bidirectional or invisible characters (found U+001B)

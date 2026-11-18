@@ -22,6 +22,9 @@ go.work.sum
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+mise.local.toml
 
 # Local valise files generated while testing
 /valise.toml.local

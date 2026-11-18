@@ -6,7 +6,7 @@ LDFLAGS  := -s -w -X $(PKG)/internal/version.Version=$(VERSION) -X $(PKG)/intern
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build test test-race lint vet fmt tidy clean
+.PHONY: help build test test-race lint vet vuln secrets fmt tidy clean
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'
@@ -26,6 +26,14 @@ vet: ## Run go vet
 lint: ## Run golangci-lint (install: https://golangci-lint.run/welcome/install/)
 	@command -v golangci-lint >/dev/null || { echo "golangci-lint not found. See https://golangci-lint.run/welcome/install/"; exit 1; }
 	golangci-lint run
+
+vuln: ## Check dependencies and the Go toolchain for known vulnerabilities (govulncheck)
+	@command -v govulncheck >/dev/null || { echo "govulncheck not found. Run 'mise install' (see mise.toml)"; exit 1; }
+	govulncheck ./...
+
+secrets: ## Scan the git history for committed secrets (gitleaks)
+	@command -v gitleaks >/dev/null || { echo "gitleaks not found. Run 'mise install' (see mise.toml)"; exit 1; }
+	gitleaks git --redact --no-banner --exit-code 1
 
 fmt: ## Format code
 	gofmt -s -w .
