@@ -17,6 +17,8 @@ func TestParseVersion(t *testing.T) {
 		{"22.11", Version{Kind: VersionPrefix, Prefix: "22.11"}},
 		{"22.11.0", Version{Kind: VersionPrefix, Prefix: "22.11.0"}},
 		{"0", Version{Kind: VersionPrefix, Prefix: "0"}},
+		{"16.0", Version{Kind: VersionPrefix, Prefix: "16.0"}},
+		{"16.0.10", Version{Kind: VersionPrefix, Prefix: "16.0.10"}},
 	}
 	for _, tt := range tests {
 		got, err := ParseVersion(tt.in)
@@ -37,6 +39,7 @@ func TestParseVersionInvalid(t *testing.T) {
 	for _, in := range []string{
 		"", "22.x", "22.*", ">=22", "^22", "~22", "22 - 23", "v22", "22.", ".22",
 		"22..1", "22.11.0.1", "LATEST", " 22", "22-beta", "lts-iron",
+		"016", "16.04", "16.4.01", "00",
 	} {
 		_, err := ParseVersion(in)
 		var ive *InvalidVersionError
