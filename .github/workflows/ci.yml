@@ -17,10 +17,23 @@ jobs:
     name: vet, test, lint, build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history for the secret scan; no token left in .git/config.
+          fetch-depth: 0
+          persist-credentials: false
 
-      # Same Go and golangci-lint versions as local development (mise.toml).
-      - uses: jdx/mise-action@v4
+      # Same tool versions as local development (mise.toml).
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          # mise itself is pinned and verified. sha256 is the checksum of the
+          # mise-v<version>-linux-x64 binary (release SHASUMS256.txt; runs-on
+          # is ubuntu x64): update both together.
+          version: 2026.11.10
+          sha256: b603a4f48563fc379a794d9ea2cf9f709ed276c9141068604cb0c59fa3e674a9
+
+      - name: Secret scan
+        run: make secrets
 
       - name: Verify go.mod is tidy
         run: go mod tidy -diff
@@ -33,6 +46,9 @@ jobs:
 
       - name: Lint
         run: make lint
+
+      - name: Vulnerabilities
+        run: make vuln
 
       - name: Build
         run: make build
