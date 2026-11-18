@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -101,7 +103,6 @@ func TestNotImplemented(t *testing.T) {
 		{[]string{"plan"}, "plan is not implemented yet"},
 		{[]string{"add", "fake-tool"}, "add is not implemented yet"},
 		{[]string{"remove", "fake-tool"}, "remove is not implemented yet"},
-		{[]string{"envs"}, "envs is not implemented yet"},
 		{[]string{"diff"}, "diff is not implemented yet"},
 		{[]string{"--env", "node"}, "init is not implemented yet"},
 		{[]string{"--env=node,python"}, "init is not implemented yet"},
@@ -524,6 +525,122 @@ func TestRunSearch(t *testing.T) {
 			err := runSearch(tt.found, tt.query, out, errOut)
 			if !errors.Is(err, tt.wantErr) {
 				t.Errorf("runSearch() error = %v, want %v", err, tt.wantErr)
+			}
+			if stdout.String() != tt.wantStdout {
+				t.Errorf("stdout:\n%s\nwant:\n%s", stdout.String(), tt.wantStdout)
+			}
+			if stderr.String() != tt.wantStderr {
+				t.Errorf("stderr = %q, want %q", stderr.String(), tt.wantStderr)
+			}
+		})
+	}
+}
+
+func TestEnvs(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		args       []string
+		wantCode   int
+		wantStdout string
+		wantStderr string
+	}{
+		{
+			name:     "list",
+			args:     []string{"envs"},
+			wantCode: ExitOK,
+			wantStdout: "ID      TITLE    DESCRIPTION\n" +
+				"node    Node.js  JavaScript and TypeScript on the server\n" +
+				"python  Python   Python applications, scripts and data work\n",
+		},
+		{
+			name:     "extra argument",
+			args:     []string{"envs", "extra"},
+			wantCode: ExitError,
+			wantStderr: `valise: unknown command "extra" for "valise envs"` + "\n" +
+				"hint: run 'valise envs --help' for usage\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := run(t, tt.args...)
+			if r.code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d", r.code, tt.wantCode)
+			}
+			if r.stdout != tt.wantStdout {
+				t.Errorf("stdout:\n%s\nwant:\n%s", r.stdout, tt.wantStdout)
+			}
+			if r.stderr != tt.wantStderr {
+				t.Errorf("stderr = %q, want %q", r.stderr, tt.wantStderr)
+			}
+		})
+	}
+}
+
+// fakeEnvs lists the environment packages it holds.
+type fakeEnvs map[string]catalog.Env
+
+func (f fakeEnvs) EnvIDs() []string { return slices.Sorted(maps.Keys(f)) }
+
+func (f fakeEnvs) Env(id string) (catalog.Env, bool) {
+	e, ok := f[id]
+	return e, ok
+}
+
+func TestRunEnvs(t *testing.T) {
+	t.Parallel()
+	envs := fakeEnvs{
+		"python": {ID: "python", Title: "Python", Description: "Python applications"},
+		"go":     {ID: "go", Title: "Go", Description: "Go services"},
+	}
+	tests := []struct {
+		name       string
+		envs       fakeEnvs
+		failStdout bool
+		failStderr bool
+		wantStdout string
+		wantStderr string
+		wantErr    error
+	}{
+		{
+			name:       "no environment packages",
+			wantStderr: "no environment packages in the catalog\n",
+		},
+		{
+			name:       "no environment packages, stderr fails",
+			failStderr: true,
+			wantErr:    errFakeWrite,
+		},
+		{
+			name:       "environment packages, stdout fails",
+			envs:       envs,
+			failStdout: true,
+			wantErr:    errFakeWrite,
+		},
+		{
+			name: "environment packages sorted by id",
+			envs: envs,
+			wantStdout: "ID      TITLE   DESCRIPTION\n" +
+				"go      Go      Go services\n" +
+				"python  Python  Python applications\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			var out, errOut io.Writer = &stdout, &stderr
+			if tt.failStdout {
+				out = failingWriter{}
+			}
+			if tt.failStderr {
+				errOut = failingWriter{}
+			}
+
+			err := runEnvs(tt.envs, out, errOut)
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("runEnvs() error = %v, want %v", err, tt.wantErr)
 			}
 			if stdout.String() != tt.wantStdout {
 				t.Errorf("stdout:\n%s\nwant:\n%s", stdout.String(), tt.wantStdout)

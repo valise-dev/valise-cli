@@ -114,16 +114,6 @@ func newRemoveCommand() *cobra.Command {
 	}
 }
 
-func newEnvsCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:     "envs",
-		Short:   "List the available environment packages (node, python, ...)",
-		GroupID: groupAdvanced,
-		Args:    usageArgs(cobra.NoArgs),
-		RunE:    notImplemented,
-	}
-}
-
 func newDiffCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:     "diff",

@@ -4,7 +4,7 @@
 
 `valise-cli` is an environment setup CLI. It captures, recreates and checks development or server environments from a single `valise.toml` file. The command you type is `valise`.
 
-> **Status:** early development. Today `valise check` validates a `valise.toml` file and `valise search` looks up the tool catalog; the other commands are planned and answer "not implemented yet".
+> **Status:** early development. Today `valise check` validates a `valise.toml` file, `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
 
 ## Commands
 
@@ -58,6 +58,19 @@ redis       database  In-memory key-value database
 When nothing matches, stdout stays empty and a note such as `no tools match "xyz"` goes to stderr.
 
 Exit status: `0` the search ran (even with no matches), `1` usage error (no text and no `--category`, unknown category, more than one text) or the catalog cannot be loaded.
+
+### List environment packages
+
+`valise envs` lists the environment packages of the built-in catalog, sorted by id. Each one suggests the tools for a kind of project, and `valise init --env=<id>` will start from them.
+
+```text
+$ valise envs
+ID      TITLE    DESCRIPTION
+node    Node.js  JavaScript and TypeScript on the server
+python  Python   Python applications, scripts and data work
+```
+
+Exit status: `0` the list was printed, `1` usage error (any argument) or the catalog cannot be loaded.
 
 ## Build from source
 
