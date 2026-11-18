@@ -1,0 +1,33 @@
+[env]
+id = "node"
+title = "Node.js"
+description = "JavaScript and TypeScript on the server"
+
+[[group]]
+name = "Runtime"
+pick = "one"
+items = [
+  { id = "node", default = true },
+]
+
+[[group]]
+name = "Databases"
+pick = "any"
+items = [
+  { id = "postgresql" },
+  { id = "redis" },
+]
+
+[[group]]
+name = "Web server"
+pick = "any"
+items = [
+  { id = "nginx" },
+]
+
+[[group]]
+name = "Containers"
+pick = "any"
+items = [
+  { id = "docker" },
+]

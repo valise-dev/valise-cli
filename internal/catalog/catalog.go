@@ -1,6 +1,7 @@
 // Package catalog is the domain model of the tool catalog: how each tool id
-// of valise.toml is installed with apt or brew, which services it runs and
-// which third-party apt repositories it needs.
+// of valise.toml is installed with apt or brew, which services it runs,
+// which third-party apt repositories it needs and which environment packages
+// suggest it.
 //
 // The catalog data lives in the catalog/ directory at the repository root and
 // is embedded in the binary. This package has no TOML or filesystem
@@ -24,6 +25,8 @@ type Catalog struct {
 	Tools map[string]Tool
 	// Repos holds the third-party apt repositories by id.
 	Repos map[string]Repo
+	// Envs holds the environment packages by id.
+	Envs map[string]Env
 }
 
 // Tool returns the tool with the given id.

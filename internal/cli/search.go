@@ -9,9 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	catalogdata "github.com/valise-dev/valise-cli/catalog"
 	"github.com/valise-dev/valise-cli/internal/catalog"
-	"github.com/valise-dev/valise-cli/internal/catalog/catalogfile"
 )
 
 func newSearchCommand() *cobra.Command {
@@ -39,9 +37,9 @@ loaded.`,
 			if err != nil {
 				return usageError(cmd, err)
 			}
-			c, err := catalogfile.Load(catalogdata.FS())
+			c, err := loadCatalog()
 			if err != nil {
-				return fmt.Errorf("load the tool catalog: %w", err)
+				return err
 			}
 			return runSearch(c, q, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},

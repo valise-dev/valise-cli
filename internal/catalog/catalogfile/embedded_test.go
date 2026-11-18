@@ -2,6 +2,7 @@ package catalogfile
 
 import (
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,6 +44,9 @@ func TestEmbeddedCatalog(t *testing.T) {
 		if _, ok := c.Repo(id); !ok {
 			t.Errorf("repository %q is missing", id)
 		}
+	}
+	if got, want := c.EnvIDs(), []string{"go", "node", "python"}; !slices.Equal(got, want) {
+		t.Errorf("EnvIDs() = %q, want %q", got, want)
 	}
 }
 

@@ -40,6 +40,7 @@ const (
 	// maxTextLen is the maximum length of names and descriptions, in
 	// characters.
 	maxTextLen   = 80
+	idRule       = "use lowercase letters and digits separated by single hyphens"
 	aptNameRule  = "use lowercase letters, digits and + . -, starting with a letter or digit and ending with a letter, digit or +"
 	brewNameRule = "use lowercase letters, digits and + . _ @ -, starting and ending with a letter or digit"
 )
@@ -70,6 +71,13 @@ type RepoFile struct {
 	Repo Repo
 }
 
+// EnvFile is an environment package decoded from a catalog file, such as
+// "envs/node.toml".
+type EnvFile struct {
+	File string
+	Env  Env
+}
+
 // Files is the decoded content of a catalog.
 type Files struct {
 	// VersionFile is the file that declared Version; empty when it could
@@ -78,15 +86,18 @@ type Files struct {
 	Version     string
 	Repos       []RepoFile
 	Tools       []ToolFile
+	Envs        []EnvFile
 }
 
 // Build validates the decoded catalog files and returns the catalog, or
-// every problem found (and a nil catalog). Each tool and repository must
-// declare the id of its file name; one that does not is reported and left
-// out, so that references to it fail too.
+// every problem found (and a nil catalog). Each tool, repository and
+// environment package must declare the id of its file name; one that does
+// not is reported and left out, so that references to it fail too.
+// Repositories are validated first, then the tools that use them, then the
+// environment packages that suggest the tools.
 func Build(f Files) (*Catalog, Problems) {
 	var problems Problems
-	c := &Catalog{Version: f.Version, Tools: map[string]Tool{}, Repos: map[string]Repo{}}
+	c := &Catalog{Version: f.Version, Tools: map[string]Tool{}, Repos: map[string]Repo{}, Envs: map[string]Env{}}
 	if f.VersionFile != "" {
 		problems = append(problems, validateCatalogVersion(f.VersionFile, f.Version)...)
 	}
@@ -102,6 +113,13 @@ func Build(f Files) (*Catalog, Problems) {
 		problems = append(problems, validateTool(tf.File, stem, tf.Tool, c.Repos)...)
 		if tf.Tool.ID == stem {
 			c.Tools[stem] = tf.Tool
+		}
+	}
+	for _, ef := range f.Envs {
+		stem := fileStem(ef.File)
+		problems = append(problems, validateEnv(ef.File, stem, ef.Env, c.Tools)...)
+		if ef.Env.ID == stem {
+			c.Envs[stem] = ef.Env
 		}
 	}
 	if len(problems) > 0 {
@@ -334,7 +352,7 @@ func (v *validator) id(path, id, stem string) {
 	case id == "":
 		v.errorf(path, "is required")
 	case !idPattern.MatchString(id):
-		v.errorf(path, "invalid id %q; use lowercase letters and digits separated by single hyphens", id)
+		v.errorf(path, "invalid id %q; %s", id, idRule)
 	case id != stem:
 		v.errorf(path, "must match the file name %q, got %q", stem, id)
 	}
@@ -441,6 +459,71 @@ func (v *validator) codenames(r Repo) {
 			v.errorf(p, "unknown codename %q for %s; use %s", c, DistroVar, strings.Join(slices.Sorted(maps.Keys(distroOfCodename)), ", "))
 		}
 	})
+}
+
+// validateEnv checks an environment package read from file, whose name
+// without extension is stem. tools holds the tools of the catalog, to check
+// the items.
+func validateEnv(file, stem string, e Env, tools map[string]Tool) Problems {
+	v := &validator{file: file}
+	v.id("env.id", e.ID, stem)
+	v.text("env.title", e.Title)
+	v.text("env.description", e.Description)
+	if len(e.Groups) == 0 {
+		v.errorf("", "missing section [[group]]; declare at least one")
+	}
+	for i, g := range e.Groups {
+		p := index("group", i)
+		v.text(p+".name", g.Name)
+		if g.Name != "" && slices.ContainsFunc(e.Groups[:i], func(prev Group) bool { return prev.Name == g.Name }) {
+			v.errorf(p+".name", "duplicate value %q", g.Name)
+		}
+		v.group(p, g, tools)
+	}
+	return v.problems
+}
+
+// group checks the choice and the items of the group at path.
+func (v *validator) group(path string, g Group, tools map[string]Tool) {
+	if g.Pick == "" {
+		v.errorf(path+".pick", "is required")
+	} else {
+		oneOf(v, path+".pick", g.Pick, PickOne, PickAny)
+	}
+	itemsPath := path + ".items"
+	if len(g.Items) == 0 {
+		v.errorf(itemsPath, "must not be empty")
+		return
+	}
+	defaults := 0
+	for i, item := range g.Items {
+		if item.Default {
+			defaults++
+		}
+		v.envItem(index(itemsPath, i), item, g.Items[:i], tools)
+	}
+	if g.Pick == PickOne && defaults != 1 {
+		v.errorf(itemsPath, "pick %q needs exactly one item with default = true, got %d", PickOne, defaults)
+	}
+}
+
+// envItem checks the item at path; previous are the items before it in its
+// group.
+func (v *validator) envItem(path string, item EnvItem, previous []EnvItem, tools map[string]Tool) {
+	idPath := path + ".id"
+	switch _, known := tools[item.ID]; {
+	case item.ID == "":
+		v.errorf(idPath, "is required")
+	case !idPattern.MatchString(item.ID):
+		v.errorf(idPath, "invalid id %q; %s", item.ID, idRule)
+	case slices.ContainsFunc(previous, func(p EnvItem) bool { return p.ID == item.ID }):
+		v.errorf(idPath, "duplicate value %q", item.ID)
+	case !known:
+		v.errorf(idPath, "unknown tool %q; add tools/%s.toml", item.ID, item.ID)
+	}
+	if item.Note != "" {
+		v.text(path+".note", item.Note)
+	}
 }
 
 // oneOf checks that value is one of the allowed values.

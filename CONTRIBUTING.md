@@ -32,11 +32,11 @@ CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint` and `build` on every pul
 
 | Path | Content |
 |---|---|
-| `catalog/` | Tool catalog data embedded in the binary with `go:embed`: `catalog.toml` (catalog release), `tools/<id>.toml`, `repos/<id>.toml` |
+| `catalog/` | Tool catalog data embedded in the binary with `go:embed`: `catalog.toml` (catalog release), `tools/<id>.toml`, `repos/<id>.toml`, `envs/<id>.toml` |
 | `cmd/valise/` | Entry point of the `valise` binary |
 | `internal/` | Application code, not importable by other modules |
-| `internal/catalog/` | Domain model of the tool catalog and its validation (`Build`) and search (`Search`, `Query`, `Categories`). No TOML or filesystem dependencies. Errors read `file: key: message` |
-| `internal/catalog/catalogfile/` | Reads the catalog files from an `fs.FS` with go-toml v2 (`Load`, unknown keys are errors); tests run against `fstest.MapFS` and the embedded catalog |
+| `internal/catalog/` | Domain model of the tool catalog and environment packages, and their validation (`Build`) and search (`Search`, `Query`, `Categories`). No TOML or filesystem dependencies. Errors read `file: key: message` |
+| `internal/catalog/catalogfile/` | Reads the catalog files (tools, repos and envs) from an `fs.FS` with go-toml v2 (`Load`, unknown keys are errors); tests run against `fstest.MapFS` and the embedded catalog |
 | `internal/cli/` | Cobra commands; adapter between the terminal and the domain. Exit codes: 0 ok, 1 runtime or usage error, 2 invalid `valise.toml` |
 | `internal/manifest/` | Domain model of `valise.toml` (schema v1) and its validation. No TOML or filesystem dependencies |
 | `internal/manifest/tomlfile/` | Reads `valise.toml` with go-toml v2 and reports `file:line:column` diagnostics. Golden tests in `testdata/` (`go test ./internal/manifest/tomlfile -update` regenerates them) |
@@ -116,31 +116,66 @@ Verification is required in the pull request and as comments in the file:
 
 ## Adding an environment package
 
-Environment packages (`valise --env=<id>`) are plain TOML files in the catalog, so you can propose one without writing Go.
-
-> The catalog is not implemented yet (milestone 4). The format below is the current design and may change.
+Environment packages (`valise --env=<id>`) are plain TOML files in the catalog, so you can propose one without writing Go. Each one is a file, `catalog/envs/<id>.toml`, where `<id>` matches `[env].id`. This is the shipped `node` package:
 
 ```toml
-# catalog/envs/<id>.toml
+# catalog/envs/node.toml
 [env]
 id = "node"
 title = "Node.js"
-description = "JavaScript/TypeScript on the server and web tooling"
+description = "JavaScript and TypeScript on the server"
 
 [[group]]
-name = "Package manager"
-pick = "one"          # "one" = single choice, "any" = multiple choice
+name = "Runtime"
+pick = "one"
 items = [
-  { id = "npm", default = true, note = "bundled with Node" },
-  { id = "pnpm" },
+  { id = "node", default = true },
+]
+
+[[group]]
+name = "Databases"
+pick = "any"
+items = [
+  { id = "postgresql" },
+  { id = "redis" },
+]
+
+[[group]]
+name = "Web server"
+pick = "any"
+items = [
+  { id = "nginx" },
+]
+
+[[group]]
+name = "Containers"
+pick = "any"
+items = [
+  { id = "docker" },
 ]
 ```
+
+Rules, checked by the catalog validation:
+
+- `id` is lowercase letters and digits separated by single hyphens, and equals the file name without `.toml`.
+- `title`, `description` and each group `name` are required, at most 80 characters, with no control characters.
+- At least one `[[group]]`; group names are unique within the package.
+- `pick` is required: `"one"` (single choice) or `"any"` (multiple choice).
+- `items` is not empty. Each item `id` must exist in `catalog/tools/`; if it does not, add `catalog/tools/<id>.toml` first. An item appears once per group, but the same tool may appear in different groups.
+- `pick = "one"` needs exactly one item with `default = true`; `"any"` allows zero or more.
+- `note` is optional on an item, with the same limits as `title`.
+- Unknown keys are errors.
 
 Guidelines:
 
 - Keep it curated: a few well-known options per category, with a sensible default first.
-- Every tool `id` must exist in the tool catalog.
 - Explain your defaults in the pull request. You can start with the "New environment package" issue template.
+
+Before opening the pull request:
+
+1. Bump `version` in `catalog/catalog.toml`.
+2. Run `go test ./internal/catalog/...`; it validates the embedded environment packages.
+3. Check the result with `go run ./cmd/valise envs`.
 
 ## License
 
