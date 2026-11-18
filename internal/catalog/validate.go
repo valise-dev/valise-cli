@@ -246,6 +246,9 @@ func (v *validator) apt(a APTPackage, repos map[string]Repo) {
 			v.errorf("apt.repo", "%s", msg)
 		case repo.MajorSpecific():
 			requireMajor = false
+			if a.Latest == LatestFromRepo {
+				v.errorf("apt.latest", `"repo" needs a repository that is not split by major; %q selects the major version in its URIs`, a.Repo)
+			}
 			if a.Versioned == "" {
 				v.errorf("apt.versioned", "is required: repository %q selects the major version in its URIs", a.Repo)
 			}
