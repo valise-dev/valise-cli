@@ -550,6 +550,7 @@ func TestEnvs(t *testing.T) {
 			args:     []string{"envs"},
 			wantCode: ExitOK,
 			wantStdout: "ID      TITLE    DESCRIPTION\n" +
+				"go      Go       Go services, CLIs and tooling\n" +
 				"node    Node.js  JavaScript and TypeScript on the server\n" +
 				"python  Python   Python applications, scripts and data work\n",
 		},

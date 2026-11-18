@@ -45,7 +45,7 @@ func TestEmbeddedCatalog(t *testing.T) {
 			t.Errorf("repository %q is missing", id)
 		}
 	}
-	if got, want := c.EnvIDs(), []string{"node", "python"}; !slices.Equal(got, want) {
+	if got, want := c.EnvIDs(), []string{"go", "node", "python"}; !slices.Equal(got, want) {
 		t.Errorf("EnvIDs() = %q, want %q", got, want)
 	}
 }

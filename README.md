@@ -66,6 +66,7 @@ Exit status: `0` the search ran (even with no matches), `1` usage error (no text
 ```text
 $ valise envs
 ID      TITLE    DESCRIPTION
+go      Go       Go services, CLIs and tooling
 node    Node.js  JavaScript and TypeScript on the server
 python  Python   Python applications, scripts and data work
 ```

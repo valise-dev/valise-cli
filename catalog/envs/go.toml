@@ -1,0 +1,33 @@
+[env]
+id = "go"
+title = "Go"
+description = "Go services, CLIs and tooling"
+
+[[group]]
+name = "Runtime"
+pick = "one"
+items = [
+  { id = "go", default = true },
+]
+
+[[group]]
+name = "Build tools"
+pick = "any"
+items = [
+  { id = "build-essential", note = "needed for cgo" },
+]
+
+[[group]]
+name = "Databases"
+pick = "any"
+items = [
+  { id = "postgresql" },
+  { id = "redis" },
+]
+
+[[group]]
+name = "Containers"
+pick = "any"
+items = [
+  { id = "docker" },
+]
