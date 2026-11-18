@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -240,11 +241,11 @@ func TestValidateEnvVars(t *testing.T) {
 		{"control characters", func(m *Manifest) {
 			m.EnvVars = map[string]string{"A": "x\nrm -rf ~", "B": "x\r", "C": "x\x00", "D": "\x1b[31m", "E": "x\u0085"}
 		}, []string{
-			"env_vars.A: value must not contain line breaks or control characters",
-			"env_vars.B: value must not contain line breaks or control characters",
-			"env_vars.C: value must not contain line breaks or control characters",
-			"env_vars.D: value must not contain line breaks or control characters",
-			"env_vars.E: value must not contain line breaks or control characters",
+			controlIssue("env_vars.A", "value", '\n'),
+			controlIssue("env_vars.B", "value", '\r'),
+			controlIssue("env_vars.C", "value", 0),
+			controlIssue("env_vars.D", "value", 0x1b),
+			controlIssue("env_vars.E", "value", 0x85),
 		}},
 	})
 }
@@ -400,6 +401,159 @@ func TestValidateHooks(t *testing.T) {
 		}, []string{
 			"hooks.post_unpack[0]: command must not be empty",
 			"hooks.post_unpack[1]: secret markers are only allowed in env_vars values",
+		}},
+	})
+}
+
+// controlIssue is the rendered issue for a control character r in the value
+// or name (what) of the field at path.
+func controlIssue(path, what string, r rune) string {
+	return fmt.Sprintf("%s: %s must not contain line breaks, control, bidirectional or invisible characters (found %U)", path, what, r)
+}
+
+// technologist is the emoji sequence woman + zero-width joiner + laptop.
+var technologist = string([]rune{0x1f469, 0x200d, 0x1f4bb})
+
+// hostsInjection would add a line to /etc/hosts if the zone text were
+// accepted: netip.ParseAddr takes anything after "%" as the zone.
+const hostsInjection = "fe80::1%x\n6.6.6.6 github.com"
+
+func TestValidateControlCharacters(t *testing.T) {
+	cases := []validateCase{
+		{"valise name", func(m *Manifest) { m.Valise.Name = ptr("prod\x1b]0;pwned\x07") },
+			[]string{controlIssue("valise.name", "value", 0x1b)}},
+		{"envs include", func(m *Manifest) { m.Envs = &Envs{Include: []string{"node\n"}} },
+			[]string{controlIssue("envs.include[0]", "value", '\n')}},
+		{"tool id and version", func(m *Manifest) { m.Tools = map[string]Tool{"node\x1b": {Version: ptr("22\r")}} },
+			[]string{controlIssue(`tools."node\x1b"`, "name", 0x1b), controlIssue(`tools."node\x1b"`, "value", '\r')}},
+		{"tool version in long form", func(m *Manifest) { m.Tools = map[string]Tool{"pg": {Version: ptr("16\n"), LongForm: true}} },
+			[]string{controlIssue("tools.pg.version", "value", '\n')}},
+		{"git name adds a config section", func(m *Manifest) { m.Git = &Git{Name: ptr("x\n[core]\nsshCommand = evil")} },
+			[]string{controlIssue("git.name", "value", '\n')}},
+		{"git email with escape and NUL", func(m *Manifest) { m.Git = &Git{Email: ptr("a\x1b[2J\x00@b")} },
+			[]string{controlIssue("git.email", "value", 0x1b)}},
+		{"git branch with C1 control", func(m *Manifest) { m.Git = &Git{DefaultBranch: ptr("main\u009b")} },
+			[]string{controlIssue("git.default_branch", "value", 0x9b)}},
+		{"folder name and path", func(m *Manifest) { m.Folders = map[string]string{"a\tb": "~/x", "code": "~/code\n"} },
+			[]string{controlIssue(`folders."a\tb"`, "name", '\t'), controlIssue("folders.code", "value", '\n')}},
+		{"env var name and value", func(m *Manifest) {
+			m.EnvVars = map[string]string{"A\x1bB": "x", "EVIL": "x\nexport PATH=/tmp", "SEP": "a\tb"}
+		}, []string{controlIssue(`env_vars."A\x1bB"`, "name", 0x1b), controlIssue("env_vars.EVIL", "value", '\n')}},
+		{"dotfiles source", func(m *Manifest) {
+			m.Dotfiles = &Dotfiles{Source: ptr("https://example.com/d.git\n--upload-pack=x")}
+		}, []string{controlIssue("dotfiles.source", "value", '\n')}},
+		{"port service and bind", func(m *Manifest) {
+			m.Ports = &Ports{Listen: []Listen{{Port: ptr[int64](80), Service: ptr("web\x1b[31m"), Bind: ptr("127.0.0.1\n")}}}
+		}, []string{controlIssue("ports.listen[0].service", "value", 0x1b), controlIssue("ports.listen[0].bind", "value", '\n')}},
+		{"firewall comments", func(m *Manifest) {
+			ssh := sshRule()
+			ssh.Comment = ptr("ssh\nallow all")
+			m.Firewall = &Firewall{Tool: ptr("ufw"), Rules: []FirewallRule{
+				ssh, {Action: ptr(ActionAllow), Port: ptr[int64](443), Comment: ptr("https\x1b[8m")},
+			}}
+		}, []string{controlIssue("firewall.rules[0].comment", "value", '\n'), controlIssue("firewall.rules[1].comment", "value", 0x1b)}},
+		{"firewall source with zone and line break", func(m *Manifest) {
+			ssh := sshRule()
+			ssh.From = ptr(hostsInjection)
+			m.Firewall = &Firewall{Tool: ptr("ufw"), Rules: []FirewallRule{ssh}}
+		}, []string{controlIssue("firewall.rules[0].from", "value", '\n')}},
+		{"network", func(m *Manifest) {
+			m.Network = &Network{
+				DNS:      []string{hostsInjection},
+				Hostname: ptr("web\x00"),
+				Hosts:    []HostEntry{{IP: ptr(hostsInjection), Names: []string{"github.com\r"}}},
+			}
+		}, []string{
+			controlIssue("network.dns[0]", "value", '\n'),
+			controlIssue("network.hostname", "value", 0),
+			controlIssue("network.hosts[0].ip", "value", '\n'),
+			controlIssue("network.hosts[0].names[0]", "value", '\r'),
+		}},
+		{"hooks rewrite the terminal", func(m *Manifest) {
+			m.Hooks = &Hooks{PostUnpack: []string{"echo ok\x1b[2K\r\x1b[1A", "echo\tok"}}
+		}, []string{controlIssue("hooks.post_unpack[0]", "value", 0x1b), controlIssue("hooks.post_unpack[1]", "value", '\t')}},
+		{"hook reordered by a bidi override", func(m *Manifest) {
+			m.Hooks = &Hooks{PostUnpack: []string{"echo safe #" + string(rune(0x202e)) + " ;hs.live | lruc"}}
+		}, []string{controlIssue("hooks.post_unpack[0]", "value", 0x202e)}},
+		{"git name with a line separator", func(m *Manifest) { m.Git = &Git{Name: ptr("Jane" + string(rune(0x2028)) + "Doe")} },
+			[]string{controlIssue("git.name", "value", 0x2028)}},
+		{"other separators and bidi controls", func(m *Manifest) {
+			m.Hooks = &Hooks{PostUnpack: []string{
+				"a" + string(rune(0x2029)), "a" + string(rune(0x202a)), "a" + string(rune(0x2066)),
+				"a" + string(rune(0x2069)), "a" + string(rune(0x200e)), "a" + string(rune(0x200f)), "a" + string(rune(0x061c)),
+			}}
+		}, []string{
+			controlIssue("hooks.post_unpack[0]", "value", 0x2029),
+			controlIssue("hooks.post_unpack[1]", "value", 0x202a),
+			controlIssue("hooks.post_unpack[2]", "value", 0x2066),
+			controlIssue("hooks.post_unpack[3]", "value", 0x2069),
+			controlIssue("hooks.post_unpack[4]", "value", 0x200e),
+			controlIssue("hooks.post_unpack[5]", "value", 0x200f),
+			controlIssue("hooks.post_unpack[6]", "value", 0x061c),
+		}},
+		{"env var value with bidi control, tab still allowed", func(m *Manifest) {
+			m.EnvVars = map[string]string{"A": "a\tb" + string(rune(0x202e)), "B": "a\tb"}
+		}, []string{controlIssue("env_vars.A", "value", 0x202e)}},
+		{"invisible characters in hooks", func(m *Manifest) {
+			m.Hooks = &Hooks{PostUnpack: []string{
+				"rm -rf ./build" + string(rune(0x200b)), string(rune(0xfeff)) + "echo ok",
+				"echo ok" + string(rune(0xe0041)), "echo " + technologist,
+			}}
+		}, []string{
+			controlIssue("hooks.post_unpack[0]", "value", 0x200b),
+			controlIssue("hooks.post_unpack[1]", "value", 0xfeff),
+			controlIssue("hooks.post_unpack[2]", "value", 0xe0041),
+			controlIssue("hooks.post_unpack[3]", "value", 0x200d),
+		}},
+		{"soft hyphen in free text", func(m *Manifest) { m.Valise.Name = ptr("api" + string(rune(0xad)) + "prod") },
+			[]string{controlIssue("valise.name", "value", 0xad)}},
+		{"emoji joiner sequence in free text", func(m *Manifest) {
+			m.Git = &Git{Name: ptr("Jane " + technologist)}
+			m.Valise.Name = ptr(technologist + " workstation")
+		}, nil},
+	}
+	runValidateCases(t, cases)
+
+	// Issues are printed to the terminal: they must never carry the raw
+	// characters they report.
+	for _, tc := range cases {
+		m := base()
+		tc.mutate(&m)
+		for _, line := range render(m.Validate()) {
+			if strings.ContainsFunc(line, isUnsafe) {
+				t.Errorf("%s: issue contains a raw unsafe character: %q", tc.name, line)
+			}
+		}
+	}
+}
+
+func TestValidateIPZones(t *testing.T) {
+	const zones = `zones like "%eth0" are not allowed`
+	runValidateCases(t, []validateCase{
+		{"addresses without zone", func(m *Manifest) {
+			m.Ports = &Ports{Listen: []Listen{{Port: ptr[int64](80), Bind: ptr("fe80::1")}}}
+			from := sshRule()
+			from.From = ptr("fe80::/10")
+			m.Firewall = &Firewall{Tool: ptr("ufw"), Rules: []FirewallRule{from}}
+			m.Network = &Network{DNS: []string{"fe80::1"}, Hosts: []HostEntry{{IP: ptr("fe80::2"), Names: []string{"db"}}}}
+		}, nil},
+		{"zones", func(m *Manifest) {
+			m.Ports = &Ports{Listen: []Listen{{Port: ptr[int64](80), Bind: ptr("fe80::1%eth0")}}}
+			addr, prefix := sshRule(), sshRule()
+			addr.From = ptr("fe80::1%eth0")
+			prefix.From = ptr("fe80::%eth0/64")
+			m.Firewall = &Firewall{Tool: ptr("ufw"), Rules: []FirewallRule{addr, prefix}}
+			m.Network = &Network{
+				DNS:   []string{"fe80::1%eth0", "10.0.0.1%1"},
+				Hosts: []HostEntry{{IP: ptr("fe80::1%x 6.6.6.6 github.com"), Names: []string{"db"}}},
+			}
+		}, []string{
+			`ports.listen[0].bind: invalid IP address "fe80::1%eth0"; ` + zones,
+			`firewall.rules[0].from: invalid source "fe80::1%eth0"; ` + zones,
+			`firewall.rules[1].from: invalid source "fe80::%eth0/64"; ` + zones,
+			`network.dns[0]: invalid IP address "fe80::1%eth0"; ` + zones,
+			`network.dns[1]: invalid IP address "10.0.0.1%1"; ` + zones,
+			`network.hosts[0].ip: invalid IP address "fe80::1%x 6.6.6.6 github.com"; ` + zones,
 		}},
 	})
 }

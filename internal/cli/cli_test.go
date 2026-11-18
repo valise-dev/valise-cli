@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -317,6 +318,74 @@ func TestCheckReadErrors(t *testing.T) {
 			}
 			if r.stdout != "" {
 				t.Errorf("stdout = %q, want empty", r.stdout)
+			}
+		})
+	}
+}
+
+// TestCheckEscapesControlCharacters checks that neither the --file path nor
+// the content of the manifest can send control characters to the terminal.
+// A path with them is printed Go-quoted; ordinary paths stay bare.
+func TestCheckEscapesControlCharacters(t *testing.T) {
+	t.Parallel()
+	const evilName = "evil\x1b[2J.toml"
+	tests := []struct {
+		name       string
+		content    string // empty: the file is not created
+		wantCode   int
+		wantStdout []string // {file} is replaced by the quoted path
+		wantStderr []string
+	}{
+		{
+			name:     "valid",
+			content:  validManifest,
+			wantCode: ExitOK,
+			wantStdout: []string{
+				"{file} is valid",
+				"Comparing this machine with the file arrives in a later version.",
+			},
+		},
+		{
+			name:     "invalid",
+			content:  "[valise]\nschema = 1\nname = \"a\\u001b[31m\"\n\"k\\u001b\" = 1\n",
+			wantCode: ExitInvalidManifest,
+			wantStderr: []string{
+				"{file}:3:1: valise.name: value must not contain line breaks, control, bidirectional or invisible characters (found U+001B)",
+				`{file}:4:1: valise: unknown key "k\x1b"`,
+				"{file} is invalid: 2 errors, 0 warnings",
+			},
+		},
+		{
+			name:     "missing",
+			wantCode: ExitError,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), evilName)
+			if tt.content != "" {
+				path = writeManifest(t, evilName, tt.content)
+			}
+			shown := strconv.Quote(path)
+			wantStderr := lines(tt.wantStderr, shown)
+			if tt.content == "" {
+				wantStderr = "valise: cannot read " + shown + ": " + readReason(t, path) + "\n" +
+					"hint: run 'valise init' to create one\n"
+			}
+
+			r := run(t, "check", "-f", path)
+			if r.code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d", r.code, tt.wantCode)
+			}
+			if want := lines(tt.wantStdout, shown); r.stdout != want {
+				t.Errorf("stdout:\n%q\nwant:\n%q", r.stdout, want)
+			}
+			if r.stderr != wantStderr {
+				t.Errorf("stderr:\n%q\nwant:\n%q", r.stderr, wantStderr)
+			}
+			if strings.ContainsRune(r.stdout+r.stderr, '\x1b') {
+				t.Errorf("output contains a raw ESC: %q", r.stdout+r.stderr)
 			}
 		})
 	}
