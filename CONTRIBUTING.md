@@ -37,17 +37,19 @@ CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint`, `secrets`, `vuln` and `
 | `catalog/` | Tool catalog data embedded in the binary with `go:embed`: `catalog.toml` (catalog release), `tools/<id>.toml`, `repos/<id>.toml`, `envs/<id>.toml` |
 | `cmd/valise/` | Entry point of the `valise` binary |
 | `internal/` | Application code, not importable by other modules |
-| `internal/catalog/` | Domain model of the tool catalog and environment packages, and their validation (`Build`) and search (`Search`, `Query`, `Categories`). No TOML or filesystem dependencies. Errors read `file: key: message` |
+| `internal/catalog/` | Domain model of the tool catalog and environment packages, and their validation (`Build`), search (`Search`, `Query`, `Categories`) and offline version resolution (`Resolve` turns a `Request` and a `Target` into a `Step`; `CheckRequest` checks the request alone; failures are `*ResolveError` wrapping sentinels such as `ErrUnknownTool` or `ErrUnavailable`). No TOML or filesystem dependencies. Errors read `file: key: message` |
 | `internal/catalog/catalogfile/` | Reads the catalog files (tools, repos and envs) from an `fs.FS` with go-toml v2 (`Load`, unknown keys are errors); tests run against `fstest.MapFS` and the embedded catalog |
-| `internal/cli/` | Cobra commands; adapter between the terminal and the domain. Exit codes: 0 ok, 1 runtime or usage error, 2 invalid `valise.toml` |
+| `internal/catalogcheck/` | Checks the `[tools]` of a manifest against the catalog (`Checker`) and returns `manifest.Issues`: errors that do not depend on the machine, warnings for the current platform. Used by `valise check` through a `tomlfile` check |
+| `internal/cli/` | Cobra commands; adapter between the terminal and the domain. The catalog and the platform detector reach the commands as injected `dependencies`, so tests replace them. Exit codes: 0 ok, 1 runtime or usage error, 2 invalid `valise.toml` |
 | `internal/manifest/` | Domain model of `valise.toml` (schema v1) and its validation. No TOML or filesystem dependencies |
-| `internal/manifest/tomlfile/` | Reads `valise.toml` with go-toml v2 and reports `file:line:column` diagnostics. Golden tests in `testdata/` (`go test ./internal/manifest/tomlfile -update` regenerates them) |
+| `internal/manifest/tomlfile/` | Reads `valise.toml` with go-toml v2 and reports `file:line:column` diagnostics. Accepts extra `Check` hooks in `Load`/`Decode` whose issues are positioned like the rest. Golden tests in `testdata/` (`go test ./internal/manifest/tomlfile -update` regenerates them) |
 | `internal/platform/` | Detects OS, architecture, Linux distribution, WSL and package manager; system access behind an interface for tests |
 | `internal/shellquote/` | Quotes a string as one shell word: `Quote` for sh, bash and zsh, `QuoteFish` for fish; `ErrNUL` for strings with a NUL. Any code that writes `env_vars` values into a shell rc file must use it |
+| `internal/suggest/` | `Closest`: "did you mean" suggestions by edit distance, shared by the catalog and the manifest reader |
 | `internal/termsafe/` | Makes file names safe to print: printable names are returned unchanged, others are Go-quoted |
 | `internal/version/` | Build version injected with `-ldflags` |
 
-Keep the domain (`internal/manifest`) free of infrastructure: parsers, the filesystem and package managers live in their own packages that depend on it, never the other way around.
+Keep the domain (`internal/manifest`) free of infrastructure: parsers, the filesystem and package managers live in their own packages that depend on it, never the other way around. `internal/catalog` and `internal/manifest` never import each other; `internal/catalogcheck` is the only bridge between them.
 
 ## Proposing a change
 
@@ -107,7 +109,7 @@ versioned = "postgresql@{major}"
 # platforms = ["darwin"]
 ```
 
-Names are passed to the package managers as arguments, so the format is strict. apt packages follow the Debian policy, `^[a-z0-9][a-z0-9+.-]*[a-z0-9+]$`, and **never end in `-`** (`apt-get install pkg-` removes `pkg`). Brew formulae, casks and services match `^[a-z0-9][a-z0-9+._@-]*[a-z0-9]$`. Templated names are checked after expanding `{major}`. Use `latest = "repo"` when the distribution does not ship the package (`docker-ce`, `code`, `gh`).
+Names are passed to the package managers as arguments, so the format is strict. apt packages follow the Debian policy, `^[a-z0-9][a-z0-9+.-]*[a-z0-9+]$`, and **never end in `-`** (`apt-get install pkg-` removes `pkg`). Brew formulae, casks and services match `^[a-z0-9][a-z0-9+._@-]*[a-z0-9]$`. Templated names are checked after expanding `{major}`. Use `latest = "repo"` when the distribution does not ship the package (`docker-ce`, `code`, `gh`). `latest = "repo"` is rejected when the repository selects the major version in its URIs (`{major}`), since there is no single "latest" tree.
 
 Third-party apt repositories go in `catalog/repos/<id>.toml` (`[repo]`, `[key]` with `url` and `fingerprint`, `[source]` with `uris`, `suite`, `components`, `architectures`, `codenames`). Only `https://` URLs are accepted. `{codename}` may appear in the suite; `{distro}` (`debian`/`ubuntu`) and `{major}` may appear in the URIs. Only the key with the pinned fingerprint is trusted: when the downloaded file holds several keys, `unpack` exports only that one to the keyring and discards the rest.
 
