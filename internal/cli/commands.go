@@ -114,16 +114,6 @@ func newRemoveCommand() *cobra.Command {
 	}
 }
 
-func newSearchCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:     "search <text>",
-		Short:   "Search the tool catalog",
-		GroupID: groupAdvanced,
-		Args:    usageArgs(cobra.ExactArgs(1)),
-		RunE:    notImplemented,
-	}
-}
-
 func newEnvsCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:     "envs",
