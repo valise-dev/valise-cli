@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/valise-dev/valise-cli/internal/manifest"
+	"github.com/valise-dev/valise-cli/internal/termsafe"
 )
 
 // Diagnostic is a problem found in a valise.toml file, located by line and
@@ -31,7 +32,10 @@ func (d Diagnostic) String() string {
 	if d.Severity == manifest.Warning {
 		b.WriteString("warning: ")
 	}
-	fmt.Fprintf(&b, "%s:%d:%d: ", d.File, d.Line, d.Column)
+	// The file name comes from the command line: quote it only if it has
+	// characters that are not safe to print. Paths are quoted by QuoteKey
+	// and validation messages quote values with %q.
+	fmt.Fprintf(&b, "%s:%d:%d: ", termsafe.String(d.File), d.Line, d.Column)
 	if d.Path != "" {
 		b.WriteString(d.Path)
 		b.WriteString(": ")

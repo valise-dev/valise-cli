@@ -11,6 +11,7 @@ import (
 
 	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/manifest/tomlfile"
+	"github.com/valise-dev/valise-cli/internal/termsafe"
 )
 
 func newCheckCommand(global *globalOptions) *cobra.Command {
@@ -47,17 +48,18 @@ func runCheck(path string, stdout, stderr io.Writer) error {
 		errOut.printf("%s\n", d)
 	}
 
+	shown := termsafe.String(path)
 	errs, warns := countBySeverity(diags)
 	if errs > 0 {
-		errOut.printf("%s is invalid: %s, %s\n", path, plural(errs, "error"), plural(warns, "warning"))
+		errOut.printf("%s is invalid: %s, %s\n", shown, plural(errs, "error"), plural(warns, "warning"))
 		// The exit code alone tells the file is invalid, even if stderr failed.
 		return &failure{code: ExitInvalidManifest}
 	}
 
 	if warns > 0 {
-		out.printf("%s is valid (%s)\n", path, plural(warns, "warning"))
+		out.printf("%s is valid (%s)\n", shown, plural(warns, "warning"))
 	} else {
-		out.printf("%s is valid\n", path)
+		out.printf("%s is valid\n", shown)
 	}
 	out.printf("Comparing this machine with the file arrives in a later version.\n")
 	return errors.Join(errOut.err, out.err)
@@ -71,7 +73,7 @@ func readFailure(path string, err error) error {
 	}
 	f := &failure{
 		code: ExitError,
-		err:  fmt.Errorf("cannot read %s: %w", path, reason),
+		err:  fmt.Errorf("cannot read %s: %w", termsafe.String(path), reason),
 	}
 	if errors.Is(err, fs.ErrNotExist) {
 		f.hint = "run 'valise init' to create one"

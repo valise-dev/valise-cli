@@ -98,6 +98,8 @@ func TestDiagnosticString(t *testing.T) {
 		{Diagnostic{File: "valise.toml", Line: 12, Column: 9, Path: "tools.node", Message: "bad"}, "valise.toml:12:9: tools.node: bad"},
 		{Diagnostic{File: "valise.toml", Line: 1, Column: 1, Message: "bad"}, "valise.toml:1:1: bad"},
 		{Diagnostic{File: "valise.toml", Line: 2, Column: 1, Severity: manifest.Warning, Path: "firewall", Message: "careful"}, "warning: valise.toml:2:1: firewall: careful"},
+		{Diagnostic{File: "/tmp/my dir/valise.toml", Line: 3, Column: 2, Message: "bad"}, "/tmp/my dir/valise.toml:3:2: bad"},
+		{Diagnostic{File: "evil\x1b[2J.toml", Line: 1, Column: 1, Message: "bad"}, `"evil\x1b[2J.toml":1:1: bad`},
 	}
 	for _, tt := range tests {
 		if got := tt.d.String(); got != tt.want {
