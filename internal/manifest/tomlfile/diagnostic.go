@@ -33,14 +33,15 @@ func (d Diagnostic) String() string {
 		b.WriteString("warning: ")
 	}
 	// The file name comes from the command line: quote it only if it has
-	// characters that are not safe to print. Paths are quoted by QuoteKey
-	// and validation messages quote values with %q.
+	// characters that are not safe to print. Path and Message are escaped
+	// as a last line of defense: validation already quotes values, but
+	// messages from the TOML parser may echo keys or values verbatim.
 	fmt.Fprintf(&b, "%s:%d:%d: ", termsafe.String(d.File), d.Line, d.Column)
 	if d.Path != "" {
-		b.WriteString(d.Path)
+		b.WriteString(termsafe.Escape(d.Path))
 		b.WriteString(": ")
 	}
-	b.WriteString(d.Message)
+	b.WriteString(termsafe.Escape(d.Message))
 	return b.String()
 }
 

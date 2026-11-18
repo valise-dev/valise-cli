@@ -391,6 +391,73 @@ func TestCheckEscapesControlCharacters(t *testing.T) {
 	}
 }
 
+// TestCheckEscapesParserMessages checks that messages of the TOML parser,
+// which echo keys verbatim, reach the terminal escaped.
+func TestCheckEscapesParserMessages(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "duplicate key",
+			content: "[valise]\nschema = 1\n\n[tools]\n\"a\\u001b[2Jb\" = \"latest\"\n\"a\\u001b[2Jb\" = \"latest\"\n",
+			want:    `{file}:6:1: key a\x1b[2Jb is already defined`,
+		},
+		{
+			name:    "table defined twice",
+			content: "[valise]\nschema = 1\n\n[\"a\\u001b[2Jb\"]\nx = 1\n\n[\"a\\u001b[2Jb\"]\ny = 2\n",
+			want:    `{file}:7:2: table a\x1b[2Jb already exists`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeManifest(t, "valise.toml", tt.content)
+			r := run(t, "check", "-f", path)
+			if r.code != ExitInvalidManifest {
+				t.Errorf("exit code = %d, want %d", r.code, ExitInvalidManifest)
+			}
+			if want := lines([]string{tt.want, "{file} is invalid: 1 error, 0 warnings"}, path); r.stderr != want {
+				t.Errorf("stderr:\n%q\nwant:\n%q", r.stderr, want)
+			}
+			if strings.ContainsRune(r.stdout+r.stderr, '\x1b') {
+				t.Errorf("output contains a raw ESC: %q", r.stdout+r.stderr)
+			}
+		})
+	}
+}
+
+// TestReportEscapes checks that no error or hint reaches stderr with raw
+// control characters, whatever the command that produced it.
+func TestReportEscapes(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"plain error", errors.New("bad \x1b[2J input"), "valise: bad \\x1b[2J input\n"},
+		{"failure with hint", &failure{code: ExitError, err: errors.New("bad\narg"), hint: "try \x07again"},
+			"valise: bad\\narg\nhint: try \\aagain\n"},
+		{"ordinary failure", &failure{code: ExitError, err: errors.New(`cannot read "x\x1b"`), hint: "run 'valise init'"},
+			"valise: cannot read \"x\\x1b\"\nhint: run 'valise init'\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var stderr bytes.Buffer
+			if code := report(tt.err, &stderr); code != ExitError {
+				t.Errorf("exit code = %d, want %d", code, ExitError)
+			}
+			if got := stderr.String(); got != tt.want {
+				t.Errorf("stderr = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // readReason returns the reason the operating system gives for failing to
 // read path, so that tests do not depend on its wording.
 func readReason(t *testing.T, path string) string {
