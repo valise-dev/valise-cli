@@ -441,6 +441,8 @@ func TestLoadVersionRules(t *testing.T) {
 		{"versioned without major outside a major-specific repo", node(`repo = "nodesource"`, `repo = "pgdg"`),
 			[]string{file + `apt.versioned: must contain {major}`}},
 		{"versioned with major in a major-specific repo", node(`versioned = "nodejs"`, `versioned = "nodejs-{major}"`), nil},
+		{"latest from a major-specific repo", node(`repo = "nodesource"`, "repo = \"nodesource\"\nlatest = \"repo\""),
+			[]string{file + `apt.latest: "repo" needs a repository that is not split by major; "nodesource" selects the major version in its URIs`}},
 	})
 }
 

@@ -1,0 +1,333 @@
+package catalog
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/valise-dev/valise-cli/internal/platform"
+	"github.com/valise-dev/valise-cli/internal/suggest"
+)
+
+// RequestKind tells which version of a tool is asked for.
+type RequestKind int
+
+// Kinds of version requests.
+const (
+	// RequestDefault asks for the tool's default version (Versions.Default),
+	// as when valise.toml gives no version.
+	RequestDefault RequestKind = iota
+	// RequestLatest asks for the newest version the package manager offers.
+	RequestLatest
+	// RequestLTS asks for the long-term support major (Versions.LTS).
+	RequestLTS
+	// RequestSystem asks for the package of the system sources, without
+	// third-party repositories.
+	RequestSystem
+	// RequestPrefix asks for the newest version starting with a numeric
+	// prefix: a major ("16"), a minor ("16.4") or a patch ("16.4.1").
+	RequestPrefix
+)
+
+// Request is what is asked for a tool. The zero Request asks for the
+// default version, without its service.
+type Request struct {
+	Kind RequestKind
+	// Prefix is the numeric prefix, such as "16" or "16.4", when Kind is
+	// RequestPrefix: one to three dot-separated numbers without leading
+	// zeros. Resolve and CheckRequest reject any other value.
+	Prefix string
+	// Service asks to enable and start the tool's service.
+	Service bool
+}
+
+// Target is the platform a tool is resolved for.
+type Target struct {
+	// Manager is the package manager that installs the tool.
+	Manager platform.ManagerName
+	// OS is the operating system, such as "linux" or "darwin".
+	OS string
+	// Codename is the release codename of the distribution, such as
+	// "trixie". It selects third-party apt repositories; it may be empty.
+	Codename string
+}
+
+// TargetOf returns the target of a detected platform: its package manager,
+// operating system and release codename.
+func TargetOf(p platform.Platform) Target {
+	return Target{Manager: p.PackageManager.Name, OS: p.OS, Codename: p.Distro.VersionCodename}
+}
+
+// Step is how one tool is installed on a target.
+type Step struct {
+	ToolID  string
+	Manager platform.ManagerName
+	// Package is the apt package or the brew formula (or cask) to install.
+	Package string
+	// Cask is true when Package is a brew cask (brew install --cask).
+	Cask bool
+	// MinorPrefix is the minor or patch prefix asked for with apt, such as
+	// "16.4" or "16.4.1"; empty for a major, a keyword and with brew.
+	//
+	// It is not an apt pattern: "16.4*" would also match 16.40. Whoever
+	// installs the step (plan) must list the versions apt offers
+	// (apt-cache madison) and pick the newest one that starts with
+	// MinorPrefix followed by a component boundary: '.', '-', '~', '+' or
+	// the end of the version. Nothing builds the apt version yet.
+	MinorPrefix string
+	// Repo is the third-party apt repository to add first, or nil.
+	Repo *ResolvedRepo
+	// Service is the service to enable: the systemd unit with apt, the brew
+	// services name with brew. Empty when the service was not asked for.
+	Service string
+}
+
+// ResolvedRepo is a third-party apt repository with its templates filled in
+// for one target and major version.
+type ResolvedRepo struct {
+	ID   string
+	Name string
+	// Key is the pinned signing key; see RepoKey for how it is trusted.
+	Key           RepoKey
+	URIs          []string
+	Suite         string
+	Components    []string
+	Architectures []string
+}
+
+// Resolution errors. Resolve and CheckRequest wrap one of them in every
+// error they return, so callers can tell the problems apart with errors.Is.
+var (
+	// ErrUnknownTool means the catalog has no tool with that id.
+	ErrUnknownTool = errors.New("unknown tool")
+	// ErrInvalidVersion means the numeric prefix of a request is not one to
+	// three dot-separated numbers without leading zeros.
+	ErrInvalidVersion = errors.New("invalid version")
+	// ErrNoLTS means "lts" was asked for a tool without an LTS release.
+	ErrNoLTS = errors.New("no LTS release")
+	// ErrNoVersionPrefix means a numeric version was asked for a tool, or a
+	// package manager, without versioned packages.
+	ErrNoVersionPrefix = errors.New("version prefixes not supported")
+	// ErrNoService means the service was asked for a tool, or a package
+	// manager, without one.
+	ErrNoService = errors.New("no service")
+	// ErrUnavailable means the tool cannot be installed with the package
+	// manager of the target.
+	ErrUnavailable = errors.New("not available on this platform")
+	// ErrMinorPin means a minor or patch version was asked with a package
+	// manager that can only select majors.
+	ErrMinorPin = errors.New("cannot pin minor versions")
+	// ErrRepoRelease means the third-party repository the request needs does
+	// not publish packages for the target release.
+	ErrRepoRelease = errors.New("repository has no packages for this release")
+)
+
+// ResolveError is a request that cannot be resolved. It wraps one of the
+// resolution errors and carries the message for the user.
+type ResolveError struct {
+	ToolID string
+	// Suggestion is the closest tool id when the tool is unknown, or empty.
+	Suggestion string
+	err        error
+	msg        string
+}
+
+func (e *ResolveError) Error() string { return e.msg }
+
+// Unwrap returns the resolution error, such as ErrUnknownTool.
+func (e *ResolveError) Unwrap() error { return e.err }
+
+func resolveErrorf(id string, err error, format string, args ...any) *ResolveError {
+	return &ResolveError{ToolID: id, err: err, msg: fmt.Sprintf(format, args...)}
+}
+
+// CheckRequest reports the problems of a request that do not depend on the
+// platform: an unknown tool (with the closest id as suggestion), an invalid
+// numeric prefix, "lts" on a tool without LTS, a numeric version on a tool without versioned packages,
+// or a service on a tool that runs none. It returns nil otherwise.
+func (c *Catalog) CheckRequest(id string, req Request) error {
+	_, err := c.checkedTool(id, req)
+	return err
+}
+
+// Resolve turns a request for the tool id into the step that installs it on
+// target, following the version rules of the catalog spec:
+//
+//   - system: apt.package or brew.formula, never a third-party repository;
+//   - latest: brew.formula; apt.package from the distribution, or from
+//     apt.repo when apt.latest is "repo";
+//   - lts: the versioned package of the LTS major (with apt.repo on apt);
+//   - "16": the versioned package of that major (with apt.repo on apt);
+//   - "16.4", "16.4.1": on apt, the versioned package of the major with
+//     MinorPrefix set (with apt.repo); brew cannot pin them.
+//
+// Errors are *ResolveError values wrapping the resolution errors: those of
+// CheckRequest first, then the ones that depend on the target.
+func (c *Catalog) Resolve(id string, req Request, target Target) (Step, error) {
+	t, err := c.checkedTool(id, req)
+	if err != nil {
+		return Step{}, err
+	}
+	if !t.Supports(target.Manager, target.OS) {
+		return Step{}, resolveErrorf(id, ErrUnavailable, "%s is not available with %s on this platform", id, target.Manager)
+	}
+	var step Step
+	switch target.Manager {
+	case platform.ManagerAPT:
+		step, err = c.resolveAPT(t, req, target.Codename)
+	default: // brew: Supports accepts no other manager.
+		step, err = resolveBrew(t, req)
+	}
+	if err != nil {
+		return Step{}, err
+	}
+	if req.Service {
+		name, ok := t.ServiceName(target.Manager, step.Package)
+		if !ok {
+			return Step{}, resolveErrorf(id, ErrNoService, "%s has no service to enable with %s", id, target.Manager)
+		}
+		step.Service = name
+	}
+	return step, nil
+}
+
+// checkedTool returns the tool id after the checks of CheckRequest.
+func (c *Catalog) checkedTool(id string, req Request) (Tool, error) {
+	t, ok := c.Tool(id)
+	if !ok {
+		e := resolveErrorf(id, ErrUnknownTool, "unknown tool %q", id)
+		if s, found := suggest.Closest(id, c.ToolIDs()); found {
+			e.Suggestion = s
+			e.msg += fmt.Sprintf("; did you mean %q?", s)
+		}
+		return Tool{}, e
+	}
+	switch {
+	case req.Kind == RequestPrefix && !validPrefix(req.Prefix):
+		return Tool{}, resolveErrorf(id, ErrInvalidVersion, `invalid version %q; use a number like "22" or "22.11"`, req.Prefix)
+	case req.Kind == RequestLTS && t.Versions.LTS == "":
+		alternatives := `"latest" or "system"`
+		if t.Versions.Majors {
+			alternatives = `"latest", "system" or a major version`
+		}
+		return Tool{}, resolveErrorf(id, ErrNoLTS, "%s has no LTS release; use %s", id, alternatives)
+	case req.Kind == RequestPrefix && !t.Versions.Majors:
+		return Tool{}, resolveErrorf(id, ErrNoVersionPrefix, `%s does not support version prefixes; use "latest" or "system"`, id)
+	case req.Service && !t.HasService():
+		return Tool{}, resolveErrorf(id, ErrNoService, "%s has no service to enable", id)
+	}
+	return t, nil
+}
+
+// maxPrefixLen bounds the length of a numeric prefix.
+const maxPrefixLen = 32
+
+// prefixPattern is a numeric prefix: one to three dot-separated numbers
+// without leading zeros.
+var prefixPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){0,2}$`)
+
+// validPrefix reports whether s is a numeric prefix that is safe to put in
+// package names and version patterns.
+func validPrefix(s string) bool {
+	return len(s) <= maxPrefixLen && prefixPattern.MatchString(s)
+}
+
+// kind returns the request kind with the default replaced by the tool's.
+func (t Tool) kind(req Request) RequestKind {
+	if req.Kind != RequestDefault {
+		return req.Kind
+	}
+	if t.Versions.Default == DefaultSystem {
+		return RequestSystem
+	}
+	return RequestLatest
+}
+
+// majorOf returns the major of a request for a versioned package and
+// whether the request has a minor or patch part. It returns false when the
+// request does not ask for a versioned package.
+func (t Tool) majorOf(req Request) (major string, minor, ok bool) {
+	switch t.kind(req) {
+	case RequestLTS:
+		return t.Versions.LTS, false, true
+	case RequestPrefix:
+		major, _, minor = strings.Cut(req.Prefix, ".")
+		return major, minor, true
+	default:
+		return "", false, false
+	}
+}
+
+func (c *Catalog) resolveAPT(t Tool, req Request, codename string) (Step, error) {
+	a := t.APT
+	step := Step{ToolID: t.ID, Manager: platform.ManagerAPT, Package: a.Package}
+	major, minor, versioned := t.majorOf(req)
+	if !versioned {
+		if t.kind(req) == RequestLatest && a.Latest == LatestFromRepo {
+			return c.withRepo(step, a.Repo, codename, "")
+		}
+		return step, nil
+	}
+	pkg, ok := t.VersionedPackage(platform.ManagerAPT, major)
+	if !ok {
+		return Step{}, resolveErrorf(t.ID, ErrNoVersionPrefix, `%s does not support version prefixes with apt; use "latest" or "system"`, t.ID)
+	}
+	step.Package = pkg
+	if minor {
+		step.MinorPrefix = req.Prefix
+	}
+	if a.Repo == "" {
+		return step, nil
+	}
+	return c.withRepo(step, a.Repo, codename, major)
+}
+
+// withRepo adds the repository id, resolved for codename and major, to
+// step.
+func (c *Catalog) withRepo(step Step, id, codename, major string) (Step, error) {
+	r, ok := c.Repo(id)
+	if !ok {
+		// Build rejects references to missing repositories.
+		return Step{}, resolveErrorf(step.ToolID, ErrUnavailable, "%s needs repository %q, which is not in the catalog", step.ToolID, id)
+	}
+	release := codename
+	if release == "" {
+		release = "this release"
+	}
+	suite, ok := r.Suite(codename)
+	if !ok {
+		return Step{}, resolveErrorf(step.ToolID, ErrRepoRelease, "%s has no packages for %s", id, release)
+	}
+	uris, ok := r.URIs(codename, major)
+	if !ok {
+		// Only a major-specific repository used for "latest" gets here;
+		// Build rejects that.
+		return Step{}, resolveErrorf(step.ToolID, ErrNoVersionPrefix, "%s needs a major version: repository %s publishes one per major", step.ToolID, id)
+	}
+	step.Repo = &ResolvedRepo{
+		ID: r.ID, Name: r.Name, Key: r.Key, URIs: uris, Suite: suite,
+		Components:    slices.Clone(r.Source.Components),
+		Architectures: slices.Clone(r.Source.Architectures),
+	}
+	return step, nil
+}
+
+func resolveBrew(t Tool, req Request) (Step, error) {
+	b := t.Brew
+	step := Step{ToolID: t.ID, Manager: platform.ManagerBrew, Package: b.Formula, Cask: b.Cask}
+	major, minor, versioned := t.majorOf(req)
+	if !versioned {
+		return step, nil
+	}
+	if minor {
+		return Step{}, resolveErrorf(t.ID, ErrMinorPin, "brew cannot pin minor versions; use %q", major)
+	}
+	formula, ok := t.VersionedPackage(platform.ManagerBrew, major)
+	if !ok {
+		return Step{}, resolveErrorf(t.ID, ErrNoVersionPrefix, `%s does not support version prefixes with brew; use "latest" or "system"`, t.ID)
+	}
+	step.Package = formula
+	return step, nil
+}

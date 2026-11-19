@@ -33,8 +33,10 @@ const (
 )
 
 // Validate checks the semantic rules of schema v1 and returns every issue
-// found, in a deterministic order. Catalog checks (whether a tool id exists,
-// whether it supports "lts" or a service) are out of scope.
+// found, in a deterministic order. Checks against the tool catalog (whether a
+// tool id exists, whether it supports "lts", version prefixes or a service,
+// whether it installs on this platform) live in package catalogcheck, which
+// tomlfile runs after Validate when the caller passes it.
 //
 // When the manifest declares a schema newer than SupportedSchema, only that
 // issue is returned: the rest of the file cannot be interpreted.

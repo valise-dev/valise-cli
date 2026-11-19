@@ -59,7 +59,8 @@ const maxVersionParts = 3
 
 // ParseVersion parses a tool version: "latest", "lts", "system" or a numeric
 // prefix with one to three dot-separated components ("22", "22.11",
-// "22.11.0"). Ranges and wildcards are not accepted.
+// "22.11.0"). Ranges and wildcards are not accepted, nor components with
+// leading zeros such as "016" or "16.04" ("0" alone is fine).
 func ParseVersion(s string) (Version, error) {
 	switch s {
 	case "latest":
@@ -74,7 +75,7 @@ func ParseVersion(s string) (Version, error) {
 		return Version{}, &InvalidVersionError{Value: s}
 	}
 	for _, p := range parts {
-		if !isDigits(p) {
+		if !isDigits(p) || len(p) > 1 && p[0] == '0' {
 			return Version{}, &InvalidVersionError{Value: s}
 		}
 	}

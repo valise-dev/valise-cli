@@ -4,7 +4,7 @@
 
 `valise-cli` is an environment setup CLI. It captures, recreates and checks development or server environments from a single `valise.toml` file. The command you type is `valise`.
 
-> **Status:** early development. Today `valise check` validates a `valise.toml` file, `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
+> **Status:** early development. Today `valise check` validates a `valise.toml` file (and its tools against the catalog), `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
 
 ## Commands
 
@@ -13,7 +13,7 @@
 | `valise init` | Interactive wizard to create a `valise.toml` (planned) |
 | `valise pack` | Scan the current machine and write `valise.toml`, never capturing secrets (planned) |
 | `valise unpack` | Install and configure everything in `valise.toml`, after confirmation (planned) |
-| `valise check` | Report what is missing or different on this machine. Today it validates `valise.toml` |
+| `valise check` | Report what is missing or different on this machine. Today it validates `valise.toml`, including its tools against the catalog |
 
 Run `valise --help` for the full list, including the advanced commands.
 
@@ -38,7 +38,21 @@ valise.toml is invalid: 2 errors, 1 warning
 
 A file name with non-printable characters is printed Go-quoted; normal paths are printed unchanged.
 
-Exit status: `0` valid (warnings allowed), `2` invalid file, `1` any other error (for example, the file cannot be read).
+`check` also validates `[tools]` against the built-in catalog:
+
+- **Errors**, on any machine: an unknown tool (with a "did you mean" suggestion), `"lts"` on a tool without an LTS release, a version number on a tool without versioned packages, and `service = true` on a tool that runs no service.
+- **Warnings**, for this machine only: a tool that cannot be installed here, such as one not available with its package manager (`build-essential` with brew), a minor version with brew (`"16.4"`; brew only selects majors) or a third-party apt repository without packages for this release. The file may be meant for another machine, so these do not make it invalid. Tools whose `platforms` leave out this operating system are skipped.
+
+```text
+$ valise check
+valise.toml:6:1: tools.nodejs: unknown tool "nodejs"; did you mean "node"?
+warning: valise.toml:9:1: tools.postgresql.version: brew cannot pin minor versions; use "16"
+valise.toml is invalid: 1 error, 1 warning
+```
+
+If the file has tools and this machine cannot be detected or is not supported (only Debian-based Linux with apt and macOS with Homebrew are), `check` prints `warning: cannot check tools against this platform: <reason>`, skips the machine-specific warnings and still reports the rest.
+
+Exit status: `0` valid (warnings allowed), `2` invalid file, `1` any other error (for example, the file cannot be read or the catalog cannot be loaded).
 
 ### Search the tool catalog
 

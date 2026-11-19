@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/valise-dev/valise-cli/internal/suggest"
 )
 
 // toolsAnyID stands for any tool id in allowedKeys.
@@ -129,7 +131,7 @@ func firstUnknown(segs []string) (int, bool) {
 func (d *decoding) unknownKeyDiagnostic(e entry) Diagnostic {
 	parentSegs := e.segments[:len(e.segments)-1]
 	name := unindexed(e.segments[len(e.segments)-1])
-	suggestion, found := closest(name, allowedKeys[schemaPath(parentSegs)])
+	suggestion, found := suggest.Closest(name, allowedKeys[schemaPath(parentSegs)])
 
 	var msg string
 	if e.kind == tableHeader || e.kind == arrayHeader {
@@ -155,41 +157,4 @@ func (d *decoding) unknownKeyDiagnostic(e entry) Diagnostic {
 		}
 	}
 	return d.diagnostic(e.pos, strings.Join(parentSegs, "."), msg)
-}
-
-// maxSuggestionDistance is the largest edit distance for a suggestion.
-const maxSuggestionDistance = 2
-
-// closest returns the candidate nearest to name within
-// maxSuggestionDistance; ties go to the first candidate.
-func closest(name string, candidates []string) (string, bool) {
-	best, bestDist := "", maxSuggestionDistance+1
-	for _, c := range candidates {
-		if dist := levenshtein(name, c); dist < bestDist {
-			best, bestDist = c, dist
-		}
-	}
-	return best, best != ""
-}
-
-// levenshtein returns the edit distance between a and b, counted in runes.
-func levenshtein(a, b string) int {
-	ra, rb := []rune(a), []rune(b)
-	prev := make([]int, len(rb)+1)
-	cur := make([]int, len(rb)+1)
-	for j := range prev {
-		prev[j] = j
-	}
-	for i := 1; i <= len(ra); i++ {
-		cur[0] = i
-		for j := 1; j <= len(rb); j++ {
-			cost := 1
-			if ra[i-1] == rb[j-1] {
-				cost = 0
-			}
-			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
-		}
-		prev, cur = cur, prev
-	}
-	return prev[len(rb)]
 }
