@@ -84,16 +84,6 @@ in non-interactive mode it needs --security.`,
 	return cmd
 }
 
-func newPlanCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:     "plan",
-		Short:   "Show what unpack would do, without changing anything",
-		GroupID: groupAdvanced,
-		Args:    usageArgs(cobra.NoArgs),
-		RunE:    notImplemented,
-	}
-}
-
 func newAddCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:     "add <tool>",

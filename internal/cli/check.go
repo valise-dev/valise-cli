@@ -31,8 +31,11 @@ The tools are checked against the tool catalog: an unknown tool, "lts" on
 a tool without LTS, a version prefix on a tool without versions or a
 service on a tool without one are errors. A tool that cannot be installed
 on this machine (not available with its package manager, a minor version
-with brew, a repository without packages for this release) is only a
-warning, since the file may be meant for another machine. If this machine
+with brew, a repository without packages for this release, "system" for a
+tool the distribution does not ship) is only a warning, since the file may
+be meant for another machine. So is "latest" of a tool from its own
+repository when that repository has no packages for this release: the
+distribution's package is installed instead. If this machine
 cannot be detected or is not supported, one warning says so (when the
 file has tools) and those checks are skipped.
 
@@ -77,7 +80,7 @@ func runCheck(path string, deps dependencies, stdout, stderr io.Writer) error {
 	}
 
 	shown := termsafe.String(path)
-	errs, warns := countBySeverity(diags)
+	errs, warns := countBySeverity(diags, diagnosticSeverity)
 	if errs > 0 {
 		errOut.printf("%s is invalid: %s, %s\n", shown, plural(errs, "error"), plural(warns, "warning"))
 		// The exit code alone tells the file is invalid, even if stderr failed.
@@ -97,15 +100,25 @@ func runCheck(path string, deps dependencies, stdout, stderr io.Writer) error {
 // saying why there is none: detection failed or valise does not support the
 // machine.
 func detectTarget(detect func() (platform.Platform, error)) (*catalog.Target, error) {
-	p, err := detect()
+	p, err := detectSupported(detect)
 	if err != nil {
 		return nil, err
 	}
-	if ok, reason := p.Supported(); !ok {
-		return nil, errors.New(reason)
-	}
 	t := catalog.TargetOf(p)
 	return &t, nil
+}
+
+// detectSupported returns the platform detected, or an error saying why
+// there is none: detection failed or valise does not support the machine.
+func detectSupported(detect func() (platform.Platform, error)) (platform.Platform, error) {
+	p, err := detect()
+	if err != nil {
+		return platform.Platform{}, err
+	}
+	if ok, reason := p.Supported(); !ok {
+		return platform.Platform{}, errors.New(reason)
+	}
+	return p, nil
 }
 
 // readFailure describes an I/O error reading the manifest at path.
@@ -124,9 +137,11 @@ func readFailure(path string, err error) error {
 	return f
 }
 
-func countBySeverity(diags tomlfile.Diagnostics) (errs, warns int) {
-	for _, d := range diags {
-		if d.Severity == manifest.Warning {
+// countBySeverity counts the errors and warnings of items, such as
+// diagnostics or issues, whose severity is given by severity.
+func countBySeverity[T any](items []T, severity func(T) manifest.Severity) (errs, warns int) {
+	for _, item := range items {
+		if severity(item) == manifest.Warning {
 			warns++
 		} else {
 			errs++
@@ -134,6 +149,10 @@ func countBySeverity(diags tomlfile.Diagnostics) (errs, warns int) {
 	}
 	return errs, warns
 }
+
+func diagnosticSeverity(d tomlfile.Diagnostic) manifest.Severity { return d.Severity }
+
+func issueSeverity(i manifest.Issue) manifest.Severity { return i.Severity }
 
 // plural formats n followed by noun, adding an "s" unless n is 1.
 func plural(n int, noun string) string {

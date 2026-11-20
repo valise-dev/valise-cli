@@ -23,6 +23,9 @@ const (
 	ExitError = 1
 	// ExitInvalidManifest means the valise.toml file is invalid.
 	ExitInvalidManifest = 2
+	// ExitPlanErrors means the plan has errors: the file is valid, but
+	// something in it cannot be installed on this machine.
+	ExitPlanErrors = 3
 )
 
 // DefaultManifestFile is the manifest read when --file is not given.
