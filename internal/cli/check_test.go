@@ -214,7 +214,8 @@ func TestCheckDefaultVersionPath(t *testing.T) {
 	bullseye.Distro.VersionCodename = "bullseye"
 	path := writeManifest(t, "valise.toml", "[valise]\nschema = 1\n\n[tools.docker]\nservice = true\n")
 	r := runWith(t, dependencies{catalog: loadCatalog, platform: fixedPlatform(bullseye)}, "check", "-f", path)
-	want := lines([]string{"warning: {file}:4:1: tools.docker: docker has no packages for bullseye"}, path)
+	want := lines([]string{"warning: {file}:4:1: tools.docker: docker has no packages for bullseye; " +
+		"installing docker.io from the distribution repositories instead"}, path)
 	if r.code != ExitOK || r.stderr != want {
 		t.Errorf("exit code = %d, stderr:\n%s\nwant %d and:\n%s", r.code, r.stderr, ExitOK, want)
 	}

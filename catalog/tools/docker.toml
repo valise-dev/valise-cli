@@ -4,6 +4,10 @@
 # docker-ce-cli and containerd.io (dependencies of docker-ce) and the
 # buildx and compose plugins (not installed here). The systemd unit is
 # "docker" (the guide runs "systemctl start docker").
+# apt.distro: Debian ships the engine as docker.io, used for "system" and
+# when the Docker repository has no packages for the release; verified
+# 2026-11-20 with apt-cache policy on Debian 13 (trixie): docker.io
+# 26.1.5+dfsg1-9+deb13u1. docker-ce is not in the distribution.
 #
 # brew: cask docker-desktop, verified 2026-11-16 with the formulae.brew.sh API.
 # The old cask name "docker" returns 404 (old_tokens of docker-desktop).
@@ -29,6 +33,7 @@ systemd = "docker"
 [apt]
 package = "docker-ce"
 latest = "repo"
+distro = "docker.io"
 repo = "docker"
 
 [brew]

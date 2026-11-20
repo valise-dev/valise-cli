@@ -1,6 +1,8 @@
 # apt: "code" from the Microsoft repository (repos/microsoft.toml), as in
 # https://code.visualstudio.com/docs/setup/linux; listed in its Packages
-# index on 2026-11-16.
+# index on 2026-11-16. No apt.distro: Debian has no "code" package (apt-cache
+# policy on Debian 13 trixie, 2026-11-20), so "system" is not available with
+# apt.
 # brew: cask visual-studio-code, verified 2026-11-16 with the
 # formulae.brew.sh API (HTTP 200).
 

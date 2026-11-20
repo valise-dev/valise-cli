@@ -230,6 +230,13 @@ func (v *validator) apt(a APTPackage, repos map[string]Repo) {
 	if a.Latest == LatestFromRepo && a.Repo == "" {
 		v.errorf("apt.latest", `"repo" requires apt.repo`)
 	}
+	switch {
+	case a.Distro == "":
+	case a.Latest != LatestFromRepo:
+		v.errorf("apt.distro", `only applies when apt.latest is "repo"; otherwise apt.package already comes from the distribution`)
+	default:
+		v.name("apt.distro", a.Distro, a.Distro, aptNamePattern, aptNameRule)
+	}
 	// The name must carry {major} unless the repository selects the major;
 	// with an unknown repository that cannot be decided, so it is not
 	// reported twice.

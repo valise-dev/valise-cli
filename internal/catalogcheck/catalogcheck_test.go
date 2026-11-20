@@ -21,6 +21,13 @@ func testCatalog() *catalog.Catalog {
 			Service:  &catalog.Service{Systemd: "engine"},
 			APT:      &catalog.APTPackage{Package: "engine-ce", Latest: catalog.LatestFromRepo, Repo: "vendor"},
 		},
+		"engine-cli": {
+			ID:       "engine-cli",
+			Versions: catalog.Versions{Default: catalog.DefaultLatest},
+			APT: &catalog.APTPackage{
+				Package: "engine-ce-cli", Latest: catalog.LatestFromRepo, Distro: "engine-cli", Repo: "vendor",
+			},
+		},
 		"node": {
 			ID:       "node",
 			Versions: catalog.Versions{Default: catalog.DefaultLatest, Majors: true, LTS: "26"},
@@ -112,12 +119,16 @@ func TestCheck(t *testing.T) {
 		{
 			name: "default version of a long form",
 			tools: map[string]manifest.Tool{
-				"engine": long("", true),
-				"node":   long("", false),
+				"engine":     long("", true),
+				"engine-cli": long("latest", false),
+				"node":       long("", false),
 			},
 			target: &catalog.Target{Manager: platform.ManagerAPT, OS: platform.OSLinux, Codename: "bookworm"},
 			want: manifest.Issues{
-				{Severity: manifest.Warning, Path: "tools.engine", Message: "vendor has no packages for bookworm"},
+				{Severity: manifest.Warning, Path: "tools.engine", Message: "vendor has no packages for bookworm, and engine " +
+					"has no package in the distribution repositories; use a release the repository supports or remove the tool"},
+				{Severity: manifest.Warning, Path: "tools.engine-cli.version",
+					Message: "vendor has no packages for bookworm; installing engine-cli from the distribution repositories instead"},
 			},
 		},
 		{
@@ -153,7 +164,7 @@ func TestRequest(t *testing.T) {
 		{short(">=16"), catalog.Request{}, false},
 	}
 	for _, tt := range tests {
-		got, ok := request(tt.tool)
+		got, ok := Request(tt.tool)
 		if got != tt.want || ok != tt.wantOK {
 			t.Errorf("request(%+v) = %+v, %v; want %+v, %v", tt.tool, got, ok, tt.want, tt.wantOK)
 		}
