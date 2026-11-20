@@ -1,0 +1,136 @@
+// Package plan builds the install plan of a valise.toml manifest: what
+// valise unpack would do on this machine, step by step, without doing it.
+//
+// It is an application-level package like catalogcheck: it bridges the
+// manifest and the catalog domains, and only reads them. It runs nothing and
+// queries no package manager; commands are data (argument vectors) that a
+// presenter shows and, later, unpack runs.
+package plan
+
+import (
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/valise-dev/valise-cli/internal/catalog"
+	"github.com/valise-dev/valise-cli/internal/shellquote"
+)
+
+// Facts are what the plan needs to know about the machine besides its
+// target.
+type Facts struct {
+	// Systemd is true when services can be managed with systemctl.
+	Systemd bool
+	// WSL is true when Linux runs inside Windows Subsystem for Linux, which
+	// changes how systemd is turned on.
+	WSL bool
+}
+
+// Plan is what unpack would do, in the order it would do it.
+type Plan struct {
+	// Target is the platform the plan is for.
+	Target catalog.Target
+	// Repos are the third-party apt repositories to add, each once. Adding
+	// one needs root.
+	Repos []Repo
+	// Update refreshes the apt package lists after adding Repos. It is nil
+	// when no repository is added.
+	Update *Command
+	// Packages are the packages to install, one per tool, sorted by tool
+	// id.
+	Packages []Package
+	// Install are the commands that install Packages: one for apt; for brew
+	// one for the formulae and one for the casks.
+	Install []Command
+	// Services are the services to enable and start, sorted by tool id.
+	Services []Service
+	// Skipped are the ids of the tools whose platforms leave out this
+	// operating system, sorted.
+	Skipped []string
+	// Hooks are the hooks.post_unpack commands, exactly as written. unpack
+	// asks a separate confirmation before running them.
+	Hooks []string
+	// NotPlanned names the manifest sections present in the file that the
+	// plan does not handle yet, such as "shell" or "env_vars".
+	NotPlanned []string
+}
+
+// HasSteps reports whether the plan installs or enables anything.
+func (p Plan) HasSteps() bool {
+	return len(p.Repos) > 0 || len(p.Install) > 0 || len(p.Services) > 0
+}
+
+// Repo is a third-party apt repository to add.
+type Repo struct {
+	catalog.ResolvedRepo
+	// Tools are the ids of the tools that need it.
+	Tools []string
+}
+
+// Package is the package that installs one tool.
+type Package struct {
+	ToolID string
+	// Name is the apt package, or the brew formula or cask.
+	Name string
+	// Cask is true when Name is a brew cask.
+	Cask bool
+	// MinorPrefix is the minor or patch version asked for with apt, such as
+	// "16.4"; empty otherwise. unpack picks the newest matching version
+	// apt offers.
+	MinorPrefix string
+}
+
+// Service is a service to enable and start.
+type Service struct {
+	ToolID string
+	// Name is the systemd unit or the brew services name.
+	Name    string
+	Command Command
+}
+
+// Command is one program run with its arguments, without a shell.
+type Command struct {
+	// Sudo is true when the command runs as root, through sudo.
+	Sudo bool
+	// Argv is the program and its arguments, without sudo.
+	Argv []string
+}
+
+// Words returns the command as it is typed: Argv, preceded by "sudo" when
+// Sudo is true.
+func (c Command) Words() []string {
+	if !c.Sudo {
+		return slices.Clone(c.Argv)
+	}
+	return append([]string{"sudo"}, c.Argv...)
+}
+
+// plainWord is a word a POSIX shell reads literally without quotes.
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9@%+=:,./_-]+$`)
+
+// String returns the command for display, as one line a POSIX shell would
+// run: Words joined by spaces, with every word that is not plain quoted by
+// shellquote.Quote. It does not escape non-printable characters; a
+// presenter writing to a terminal must.
+func (c Command) String() string {
+	words := c.Words()
+	shown := make([]string, len(words))
+	for i, w := range words {
+		shown[i] = displayWord(w)
+	}
+	return strings.Join(shown, " ")
+}
+
+func displayWord(w string) string {
+	if plainWord.MatchString(w) {
+		return w
+	}
+	q, err := shellquote.Quote(w)
+	if err != nil {
+		// Only a NUL gets here, which no shell word can hold; show it
+		// escaped rather than hide it.
+		return strconv.Quote(w)
+	}
+	return q
+}

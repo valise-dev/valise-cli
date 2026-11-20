@@ -289,8 +289,8 @@ func TestLoadValid(t *testing.T) {
 	if n.APT.Latest != catalog.LatestFromDistro {
 		t.Errorf("node apt.latest = %q, want the implicit %q", n.APT.Latest, catalog.LatestFromDistro)
 	}
-	if d, _ := c.Tool("docker"); d.APT.Latest != catalog.LatestFromRepo {
-		t.Errorf("docker apt.latest = %q, want %q", d.APT.Latest, catalog.LatestFromRepo)
+	if d, _ := c.Tool("docker"); d.APT.Latest != catalog.LatestFromRepo || d.APT.Distro != "" {
+		t.Errorf("docker apt.latest, apt.distro = %q, %q; want %q and none", d.APT.Latest, d.APT.Distro, catalog.LatestFromRepo)
 	}
 	if got, want := c.EnvIDs(), []string{"node"}; !slices.Equal(got, want) {
 		t.Errorf("EnvIDs() = %q, want %q", got, want)
@@ -418,6 +418,15 @@ func TestLoadAptLatestAndCask(t *testing.T) {
 		{"latest from repo without repo", dockerTool(`repo = "docker"`, ``),
 			[]string{file + `apt.latest: "repo" requires apt.repo`}},
 		{"latest from distro", dockerTool(`latest = "repo"`, `latest = "distro"`), nil},
+		{"distro package", dockerTool(`repo = "docker"`, "repo = \"docker\"\ndistro = \"docker.io\""), nil},
+		{"distro package without latest from repo",
+			dockerTool(`latest = "repo"`, "latest = \"distro\"\ndistro = \"docker.io\""),
+			[]string{file + `apt.distro: only applies when apt.latest is "repo"; otherwise apt.package already comes from the distribution`}},
+		{"distro package without repo",
+			dockerTool(`latest = "repo"`, `distro = "docker.io"`, `repo = "docker"`, ``),
+			[]string{file + `apt.distro: only applies when apt.latest is "repo"; otherwise apt.package already comes from the distribution`}},
+		{"invalid distro package", dockerTool(`repo = "docker"`, "repo = \"docker\"\ndistro = \"-docker\""),
+			[]string{file + `apt.distro: invalid name "-docker"; ` + aptRule}},
 		{"cask without platforms", dockerTool(`platforms = ["darwin"]`, ``),
 			[]string{file + `brew.cask: casks are macOS only; set brew.platforms = ["darwin"]`}},
 		{"cask on linux", dockerTool(`platforms = ["darwin"]`, `platforms = ["darwin", "linux"]`),

@@ -13,6 +13,10 @@ var osReleasePaths = []string{"/etc/os-release", "/usr/lib/os-release"}
 // kernelReleasePath holds the kernel release, which names Microsoft on WSL.
 const kernelReleasePath = "/proc/sys/kernel/osrelease"
 
+// systemdRuntimeDir exists, as a directory, only when systemd is the running
+// init system: this is the check sd_booted(3) documents.
+const systemdRuntimeDir = "/run/systemd/system"
+
 // aptCommand is the apt executable meant for scripts.
 const aptCommand = "apt-get"
 
@@ -36,6 +40,7 @@ func Detect(sys System) (Platform, error) {
 		}
 		p.Distro = distro
 		p.WSL = isWSL(sys)
+		p.Systemd = isSystemdBooted(sys)
 		p.PackageManager, p.Others = linuxPackageManagers(sys, distro)
 	case OSDarwin:
 		p.Distro = macOSDistro(sys)
@@ -79,6 +84,14 @@ func isWSL(sys System) bool {
 		return false
 	}
 	return strings.Contains(strings.ToLower(string(data)), "microsoft")
+}
+
+// isSystemdBooted reports whether systemd is the running init system: its
+// runtime directory exists. Any error, a missing directory included, means
+// it is not, so detection never fails because of /run.
+func isSystemdBooted(sys System) bool {
+	info, err := sys.Stat(systemdRuntimeDir)
+	return err == nil && info.IsDir()
 }
 
 // linuxPackageManagers returns the package manager valise uses, if any, and

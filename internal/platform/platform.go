@@ -1,5 +1,5 @@
 // Package platform detects the machine valise runs on: operating system,
-// architecture, Linux distribution, WSL and package manager.
+// architecture, Linux distribution, WSL, init system and package manager.
 //
 // Detection only reads the system through the System interface, so it can be
 // tested with a fake. OSSystem is the implementation backed by the real
@@ -50,6 +50,11 @@ type Platform struct {
 	Distro Distro
 	// WSL is true when Linux runs inside Windows Subsystem for Linux.
 	WSL bool
+	// Systemd is true when Linux was booted with systemd as its init
+	// system, so services can be managed with systemctl. It is false on
+	// macOS, and on Linux without systemd, such as WSL with systemd turned
+	// off or most containers.
+	Systemd bool
 	// PackageManager is the package manager valise uses: apt on Debian-based
 	// Linux or brew on macOS. It is the zero value when none is usable, so a
 	// non-empty Name means valise can install packages with it.

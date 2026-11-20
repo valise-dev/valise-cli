@@ -51,6 +51,8 @@ type wantStep struct {
 	repo    string
 	uris    []string
 	suite   string
+	// warnings are the expected Step.Warnings.
+	warnings []string
 }
 
 func checkStep(t *testing.T, got catalog.Step, id string, target catalog.Target, want wantStep) {
@@ -61,6 +63,9 @@ func checkStep(t *testing.T, got catalog.Step, id string, target catalog.Target,
 	if got.Package != want.pkg || got.MinorPrefix != want.minor || got.Cask != want.cask || got.Service != want.service {
 		t.Errorf("package, minor prefix, cask, service = %q, %q, %v, %q; want %q, %q, %v, %q",
 			got.Package, got.MinorPrefix, got.Cask, got.Service, want.pkg, want.minor, want.cask, want.service)
+	}
+	if !slices.Equal(got.Warnings, want.warnings) {
+		t.Errorf("warnings = %q, want %q", got.Warnings, want.warnings)
 	}
 	if want.repo == "" {
 		if got.Repo != nil {
@@ -117,6 +122,19 @@ func TestResolveEmbedded(t *testing.T) {
 			service: "docker", repo: "docker", uris: []string{"https://download.docker.com/linux/ubuntu"}, suite: "noble"}},
 		{"gh fixed suite on any release", "gh", latest(), bullseye, wantStep{pkg: "gh", repo: "github-cli",
 			uris: []string{"https://cli.github.com/packages"}, suite: "stable"}},
+		{"latest repo without the release falls back to the distribution", "docker", withService(latest()), bullseye,
+			wantStep{pkg: "docker.io", service: "docker", warnings: []string{
+				"docker has no packages for bullseye; installing docker.io from the distribution repositories instead",
+			}}},
+		{"default from a repo without a codename falls back", "docker", catalog.Request{}, noRelease,
+			wantStep{pkg: "docker.io", warnings: []string{
+				"docker has no packages for this release; installing docker.io from the distribution repositories instead",
+			}}},
+		{"docker system is the distribution package", "docker", withService(system()), trixie,
+			wantStep{pkg: "docker.io", service: "docker"}},
+		{"gh system is the distribution package", "gh", system(), trixie, wantStep{pkg: "gh"}},
+		{"vscode latest from its repo", "vscode", latest(), trixie, wantStep{pkg: "code", repo: "microsoft",
+			uris: []string{"https://packages.microsoft.com/repos/code"}, suite: "stable"}},
 		{"python default is system", "python", catalog.Request{}, trixie, wantStep{pkg: "python3"}},
 		{"git default", "git", catalog.Request{}, trixie, wantStep{pkg: "git"}},
 		{"redis service", "redis", withService(catalog.Request{}), trixie, wantStep{pkg: "redis-server", service: "redis-server"}},
@@ -129,6 +147,7 @@ func TestResolveEmbedded(t *testing.T) {
 		{"brew postgresql latest with service", "postgresql", withService(latest()), macOS,
 			wantStep{pkg: "postgresql@18", service: "postgresql@18"}},
 		{"brew docker is a cask", "docker", catalog.Request{}, macOS, wantStep{pkg: "docker-desktop", cask: true}},
+		{"brew docker system", "docker", system(), macOS, wantStep{pkg: "docker-desktop", cask: true}},
 		{"brew python", "python", system(), macOS, wantStep{pkg: "python@3.13"}},
 	}
 	for _, tt := range tests {
@@ -171,8 +190,8 @@ func TestResolveEmbeddedErrors(t *testing.T) {
 		{"brew without the service", "docker", withService(latest()), macOS, catalog.ErrNoService,
 			"docker has no service to enable with brew"},
 		{"repo without the release", "postgresql", prefix("16"), bullseye, catalog.ErrRepoRelease, "pgdg has no packages for bullseye"},
-		{"latest repo without the release", "docker", latest(), bullseye, catalog.ErrRepoRelease, "docker has no packages for bullseye"},
-		{"repo without a codename", "docker", latest(), noRelease, catalog.ErrRepoRelease, "docker has no packages for this release"},
+		{"system without a distribution package", "vscode", system(), trixie, catalog.ErrNoDistroPackage,
+			`vscode has no package in the distribution repositories; use "latest" to install code from repository microsoft`},
 		{"prefix with an option", "postgresql", prefix("16.4 -o x"), trixie, catalog.ErrInvalidVersion,
 			`invalid version "16.4 -o x"; use a number like "22" or "22.11"`},
 		{"prefix with an apt version", "postgresql", prefix("16=x"), trixie, catalog.ErrInvalidVersion,
@@ -249,7 +268,9 @@ func TestCheckRequest(t *testing.T) {
 
 // handBuilt is a catalog that skips Build: a repository limited to
 // bookworm, a major-specific repository wrongly used for "latest", a
-// missing repository and a tool with majors only on apt.
+// missing repository, a tool with majors only on apt and two tools whose
+// "latest" comes from the bookworm repository, with and without a
+// distribution package.
 func handBuilt() *catalog.Catalog {
 	key := catalog.RepoKey{URL: "https://example.org/key.asc", Fingerprint: "0123456789ABCDEF0123456789ABCDEF01234567"}
 	return &catalog.Catalog{
@@ -277,6 +298,14 @@ func handBuilt() *catalog.Catalog {
 				ID: "rt", Versions: catalog.Versions{Default: catalog.DefaultLatest, Majors: true},
 				APT: &catalog.APTPackage{Package: "rt", Latest: catalog.LatestFromRepo, Versioned: "rt", Repo: "per-major"},
 			},
+			"cli": {
+				ID: "cli", Versions: catalog.Versions{Default: catalog.DefaultLatest},
+				APT: &catalog.APTPackage{Package: "cli", Latest: catalog.LatestFromRepo, Distro: "cli-distro", Repo: "old"},
+			},
+			"editor": {
+				ID: "editor", Versions: catalog.Versions{Default: catalog.DefaultLatest},
+				APT: &catalog.APTPackage{Package: "editor", Latest: catalog.LatestFromRepo, Repo: "old"},
+			},
 		},
 	}
 }
@@ -300,6 +329,22 @@ func TestResolveHandBuilt(t *testing.T) {
 	}
 	checkStep(t, step, "db", trixie, wantStep{pkg: "db"})
 
+	// "latest" from a repository without the release falls back to the
+	// distribution package, with a warning.
+	step, err = c.Resolve("cli", latest(), trixie)
+	if err != nil {
+		t.Fatalf("Resolve(cli, trixie) error: %v", err)
+	}
+	checkStep(t, step, "cli", trixie, wantStep{pkg: "cli-distro", warnings: []string{
+		"old has no packages for trixie; installing cli-distro from the distribution repositories instead",
+	}})
+	step, err = c.Resolve("cli", latest(), bookworm)
+	if err != nil {
+		t.Fatalf("Resolve(cli, bookworm) error: %v", err)
+	}
+	checkStep(t, step, "cli", bookworm, wantStep{pkg: "cli", repo: "old",
+		uris: []string{"https://example.org/debian"}, suite: "bookworm-old"})
+
 	errorTests := []struct {
 		name    string
 		id      string
@@ -315,6 +360,11 @@ func TestResolveHandBuilt(t *testing.T) {
 			`lost needs repository "gone", which is not in the catalog`},
 		{"latest from a major-specific repo", "rt", latest(), trixie, catalog.ErrNoVersionPrefix,
 			"rt needs a major version: repository per-major publishes one per major"},
+		{"latest without the release nor a distribution package", "editor", latest(), trixie, catalog.ErrRepoRelease,
+			"old has no packages for trixie, and editor has no package in the distribution repositories; " +
+				"use a release the repository supports or remove the tool"},
+		{"system without a distribution package", "editor", system(), bookworm, catalog.ErrNoDistroPackage,
+			`editor has no package in the distribution repositories; use "latest" to install editor from repository old`},
 	}
 	for _, tt := range errorTests {
 		_, err := c.Resolve(tt.id, tt.req, tt.target)

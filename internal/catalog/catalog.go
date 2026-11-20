@@ -133,10 +133,17 @@ type Service struct {
 
 // APTPackage is how a tool installs with apt.
 type APTPackage struct {
-	// Package is the package installed for "system" and "latest".
+	// Package is the package installed for "latest", and for "system"
+	// unless Latest is LatestFromRepo: then it is the name in the
+	// repository and Distro names the distribution package.
 	Package string
 	// Latest tells where "latest" comes from.
 	Latest LatestSource
+	// Distro is the package of the distribution's own repositories, set
+	// only when Latest is LatestFromRepo and the distribution ships the
+	// tool, such as "docker.io" for docker-ce. Empty means the
+	// distribution has no package for the tool.
+	Distro string
 	// Versioned is the package for one major version, with {major} in its
 	// name, or empty. It has no {major} only when Repo selects the major in
 	// its URIs (see Repo.MajorSpecific).
@@ -179,6 +186,21 @@ func (t Tool) Supports(manager platform.ManagerName, os string) bool {
 		return false
 	}
 	return len(platforms) == 0 || slices.Contains(platforms, os)
+}
+
+// DistroPackage returns the apt package of the distribution's own
+// repositories, installed without third-party repositories: Distro when
+// Package comes from the repository (Latest is LatestFromRepo), Package
+// otherwise. It returns false when the tool has no apt section or the
+// distribution has no package for it.
+func (t Tool) DistroPackage() (string, bool) {
+	if t.APT == nil {
+		return "", false
+	}
+	if t.APT.Latest == LatestFromRepo {
+		return t.APT.Distro, t.APT.Distro != ""
+	}
+	return t.APT.Package, true
 }
 
 // HasService reports whether the tool can run as a service.

@@ -4,7 +4,7 @@
 
 `valise-cli` is an environment setup CLI. It captures, recreates and checks development or server environments from a single `valise.toml` file. The command you type is `valise`.
 
-> **Status:** early development. Today `valise check` validates a `valise.toml` file (and its tools against the catalog), `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
+> **Status:** early development. Today `valise check` validates a `valise.toml` file (and its tools against the catalog), `valise plan` shows what `unpack` would install on this machine (offline, without querying the package manager yet), `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
 
 ## Commands
 
@@ -41,7 +41,7 @@ A file name with non-printable characters is printed Go-quoted; normal paths are
 `check` also validates `[tools]` against the built-in catalog:
 
 - **Errors**, on any machine: an unknown tool (with a "did you mean" suggestion), `"lts"` on a tool without an LTS release, a version number on a tool without versioned packages, and `service = true` on a tool that runs no service.
-- **Warnings**, for this machine only: a tool that cannot be installed here, such as one not available with its package manager (`build-essential` with brew), a minor version with brew (`"16.4"`; brew only selects majors) or a third-party apt repository without packages for this release. The file may be meant for another machine, so these do not make it invalid. Tools whose `platforms` leave out this operating system are skipped.
+- **Warnings**, for this machine only: a tool that cannot be installed here, such as one not available with its package manager (`build-essential` with brew), a minor version with brew (`"16.4"`; brew only selects majors) or a third-party apt repository without packages for this release (for `"latest"` from such a repository, the fallback to the distribution's package, such as `docker.io` for `docker`), or `"system"` for a tool the distribution does not ship. The file may be meant for another machine, so these do not make it invalid. Tools whose `platforms` leave out this operating system are skipped.
 
 ```text
 $ valise check
@@ -53,6 +53,85 @@ valise.toml is invalid: 1 error, 1 warning
 If the file has tools and this machine cannot be detected or is not supported (only Debian-based Linux with apt and macOS with Homebrew are), `check` prints `warning: cannot check tools against this platform: <reason>`, skips the machine-specific warnings and still reports the rest.
 
 Exit status: `0` valid (warnings allowed), `2` invalid file, `1` any other error (for example, the file cannot be read or the catalog cannot be loaded).
+
+### Show the plan
+
+`valise plan` shows what `valise unpack` would do on this machine, without changing anything. It validates `valise.toml` like `check`, resolves its tools against the catalog for this machine and prints, in order: the third-party apt repositories to add (with the URL and pinned fingerprint of their signing key) followed by one `apt-get update`, the command that installs the packages, the services to enable, the tools skipped because their `platforms` leave out this system, the hooks exactly as written (`unpack` asks a separate confirmation before running them) and the sections `plan` does not handle yet. Steps that run as root are shown with `sudo`.
+
+```bash
+valise plan                       # plans ./valise.toml
+valise plan -f path/to/other.toml
+```
+
+```text
+$ valise plan
+Plan for Debian GNU/Linux 13 (trixie) on WSL, apt, systemd
+
+Repositories to add (sudo):
+  nodesource: NodeSource Node.js, for node
+    URIs:        https://deb.nodesource.com/node_26.x
+    Suite:       nodistro
+    Components:  main
+    Key:         https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
+    Fingerprint: 6F71F525282841EEDAF851B42F59B5F99B1BE0B4
+  pgdg: PostgreSQL Global Development Group, for postgresql
+    URIs:        https://apt.postgresql.org/pub/repos/apt
+    Suite:       trixie-pgdg
+    Components:  main
+    Key:         https://www.postgresql.org/media/keys/ACCC4CF8.asc
+    Fingerprint: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+  sudo apt-get update
+
+Packages:
+  sudo apt-get install -y --no-install-recommends git nodejs postgresql-16
+  postgresql-16: version 16.4.x chosen during unpack
+
+Services:
+  sudo systemctl enable --now postgresql
+
+Skipped (their platforms leave out linux):
+  docker
+
+Hooks (hooks.post_unpack), shown as written; unpack asks a separate confirmation before running them:
+  docker ps --format '{{.Names}}'
+
+Not planned yet: shell. This version of plan only handles tools and hooks.
+
+Nothing was changed. 'valise unpack' will apply this plan once it is available.
+```
+
+That is the plan of this file:
+
+```toml
+[valise]
+schema = 1
+
+[shell]
+default = "zsh"
+
+[tools]
+node = "lts"
+git = "latest"
+
+[tools.postgresql]
+version = "16.4"
+service = true
+
+[tools.docker]
+platforms = ["darwin"]
+
+[hooks]
+post_unpack = ["docker ps --format '{{.Names}}'"]
+```
+
+Problems go to stderr as `error: <path>: <message>` or `warning: <path>: <message>`:
+
+- **Errors** make the plan unusable on this machine: a tool not available with its package manager, a minor version with brew, a third-party repository the version needs (`"lts"`, `"16"`) without packages for this release, or `"system"` for a tool the distribution does not ship (such as `vscode`, only in Microsoft's repository).
+- **Warnings** do not: `"latest"` of a tool installed from its own repository falls back to the distribution's package when that repository does not publish this release (`docker` installs `docker.io` instead of `docker-ce`; without a distribution package it is an error), and services are not enabled when systemd is not running (common on WSL), with the command to enable them by hand.
+
+The package managers are not queried yet, so `plan` does not check that a package or version exists; a minor version such as `"16.4"` is picked when `unpack` runs. Only Debian-based Linux with apt and macOS with Homebrew are supported; on any other machine `plan` stops with an error.
+
+Exit status: `0` the plan has no errors (warnings allowed), `3` the plan has errors, `2` invalid file, `1` any other error (the file cannot be read, the catalog cannot be loaded, or this machine cannot be detected or is not supported).
 
 ### Search the tool catalog
 

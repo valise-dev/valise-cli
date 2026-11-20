@@ -82,6 +82,11 @@ type Step struct {
 	// Service is the service to enable: the systemd unit with apt, the brew
 	// services name with brew. Empty when the service was not asked for.
 	Service string
+	// Warnings explain choices the user should know about, such as
+	// "latest" falling back to the distribution package because the tool's
+	// repository does not publish this release. They do not prevent the
+	// installation.
+	Warnings []string
 }
 
 // ResolvedRepo is a third-party apt repository with its templates filled in
@@ -120,8 +125,15 @@ var (
 	// manager that can only select majors.
 	ErrMinorPin = errors.New("cannot pin minor versions")
 	// ErrRepoRelease means the third-party repository the request needs does
-	// not publish packages for the target release.
+	// not publish packages for the target release. "latest" from a
+	// repository (apt.latest = "repo") only needs it when the distribution
+	// has no package for the tool (no apt.distro); otherwise it falls back
+	// to that package with a warning.
 	ErrRepoRelease = errors.New("repository has no packages for this release")
+	// ErrNoDistroPackage means "system" was asked with apt for a tool that
+	// only comes from its third-party repository: apt.latest is "repo" and
+	// there is no apt.distro.
+	ErrNoDistroPackage = errors.New("no package in the distribution")
 )
 
 // ResolveError is a request that cannot be resolved. It wraps one of the
@@ -155,9 +167,13 @@ func (c *Catalog) CheckRequest(id string, req Request) error {
 // Resolve turns a request for the tool id into the step that installs it on
 // target, following the version rules of the catalog spec:
 //
-//   - system: apt.package or brew.formula, never a third-party repository;
+//   - system: brew.formula; on apt the distribution package
+//     (Tool.DistroPackage), never a third-party repository;
 //   - latest: brew.formula; apt.package from the distribution, or from
-//     apt.repo when apt.latest is "repo";
+//     apt.repo when apt.latest is "repo". When that repository does not
+//     publish the target release (or the release is unknown), apt.distro
+//     comes from the distribution instead and Step.Warnings says so, or
+//     without apt.distro it is an error: a codename is never guessed;
 //   - lts: the versioned package of the LTS major (with apt.repo on apt);
 //   - "16": the versioned package of that major (with apt.repo on apt);
 //   - "16.4", "16.4.1": on apt, the versioned package of the major with
@@ -265,8 +281,17 @@ func (c *Catalog) resolveAPT(t Tool, req Request, codename string) (Step, error)
 	step := Step{ToolID: t.ID, Manager: platform.ManagerAPT, Package: a.Package}
 	major, minor, versioned := t.majorOf(req)
 	if !versioned {
-		if t.kind(req) == RequestLatest && a.Latest == LatestFromRepo {
-			return c.withRepo(step, a.Repo, codename, "")
+		switch {
+		case t.kind(req) == RequestSystem:
+			pkg, ok := t.DistroPackage()
+			if !ok {
+				return Step{}, resolveErrorf(t.ID, ErrNoDistroPackage,
+					`%s has no package in the distribution repositories; use "latest" to install %s from repository %s`,
+					t.ID, a.Package, a.Repo)
+			}
+			step.Package = pkg
+		case t.kind(req) == RequestLatest && a.Latest == LatestFromRepo:
+			return c.latestFromRepo(t, step, codename)
 		}
 		return step, nil
 	}
@@ -282,6 +307,28 @@ func (c *Catalog) resolveAPT(t Tool, req Request, codename string) (Step, error)
 		return step, nil
 	}
 	return c.withRepo(step, a.Repo, codename, major)
+}
+
+// latestFromRepo adds the repository of t to step, which installs "latest"
+// from it. When the repository does not publish the release codename, step
+// installs the distribution package instead, without repository, and gets a
+// warning (catalog spec §4); without a distribution package that is an
+// error.
+func (c *Catalog) latestFromRepo(t Tool, step Step, codename string) (Step, error) {
+	withRepo, err := c.withRepo(step, t.APT.Repo, codename, "")
+	if !errors.Is(err, ErrRepoRelease) {
+		return withRepo, err
+	}
+	distro, ok := t.DistroPackage()
+	if !ok {
+		return Step{}, resolveErrorf(t.ID, ErrRepoRelease,
+			"%s, and %s has no package in the distribution repositories; use a release the repository supports or remove the tool",
+			err, t.ID)
+	}
+	step.Package = distro
+	step.Warnings = append(step.Warnings, fmt.Sprintf(
+		"%s; installing %s from the distribution repositories instead", err, distro))
+	return step, nil
 }
 
 // withRepo adds the repository id, resolved for codename and major, to

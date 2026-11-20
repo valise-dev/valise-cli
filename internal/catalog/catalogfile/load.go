@@ -220,6 +220,7 @@ type serviceDTO struct {
 type aptDTO struct {
 	Package   string   `toml:"package"`
 	Latest    string   `toml:"latest"`
+	Distro    string   `toml:"distro"`
 	Versioned string   `toml:"versioned"`
 	Repo      string   `toml:"repo"`
 	Platforms []string `toml:"platforms"`
@@ -257,7 +258,7 @@ func (d toolFileDTO) toDomain() catalog.Tool {
 			latest = catalog.LatestSource(d.APT.Latest)
 		}
 		t.APT = &catalog.APTPackage{
-			Package: d.APT.Package, Latest: latest, Versioned: d.APT.Versioned,
+			Package: d.APT.Package, Latest: latest, Distro: d.APT.Distro, Versioned: d.APT.Versioned,
 			Repo: d.APT.Repo, Platforms: d.APT.Platforms,
 		}
 	}
