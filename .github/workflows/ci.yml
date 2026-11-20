@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
 
       # Same tool versions as local development (mise.toml).
-      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
         with:
           # mise itself is pinned and verified. sha256 is the checksum of the
           # mise-v<version>-linux-x64 binary (release SHASUMS256.txt; runs-on
