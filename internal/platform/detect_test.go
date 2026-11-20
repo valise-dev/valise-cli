@@ -342,3 +342,48 @@ func TestDetectUnreadableOSRelease(t *testing.T) {
 		t.Fatalf("Detect() error = %v, want fs.ErrPermission", err)
 	}
 }
+
+func TestDetectSystemd(t *testing.T) {
+	t.Parallel()
+	fx := fixtureLoader(t)
+	debian := map[string]string{etcOSRelease: fx("debian-12"), kernelReleasePath: wsl2Kernel}
+	tests := []struct {
+		name string
+		sys  fakeSystem
+		want bool
+	}{
+		{
+			name: "linux booted with systemd",
+			sys:  fakeSystem{goos: "linux", goarch: "amd64", files: debian, stats: map[string]fs.FileMode{systemdRuntimeDir: modeDir}},
+			want: true,
+		},
+		{
+			name: "linux without systemd",
+			sys:  fakeSystem{goos: "linux", goarch: "amd64", files: debian},
+		},
+		{
+			name: "a file where the systemd directory should be",
+			sys:  fakeSystem{goos: "linux", goarch: "amd64", files: debian, stats: map[string]fs.FileMode{systemdRuntimeDir: modeReadOnly}},
+		},
+		{
+			name: "macOS never has systemd",
+			sys: fakeSystem{
+				goos: "darwin", goarch: "arm64",
+				onPath: map[string]string{"brew": "/opt/homebrew/bin/brew"},
+				stats:  map[string]fs.FileMode{systemdRuntimeDir: modeDir},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			p, err := Detect(tt.sys)
+			if err != nil {
+				t.Fatalf("Detect() error: %v", err)
+			}
+			if p.Systemd != tt.want {
+				t.Errorf("Systemd = %v, want %v", p.Systemd, tt.want)
+			}
+		})
+	}
+}
