@@ -45,13 +45,16 @@ question. It then runs the steps in order: the commands that install the
 packages, then the ones that enable services. When a step needs root,
 sudo asks for your password once, before the first step (sudo -v), and
 its cached credentials are dropped (sudo -k) after the last step that
-needs root, whether it succeeded or failed. sudo and the programs it runs
-are taken only from /usr/sbin, /usr/bin, /sbin and /bin, never from PATH,
+needs root, whether it succeeded or failed. When standard input is not a
+terminal, sudo never asks: unpack checks it with sudo -n true and, when
+that fails, sudo -n -v, refuses before changing anything when both fail,
+and runs every step with sudo -n. sudo and the programs it runs are
+taken only from /usr/sbin, /usr/bin, /sbin and /bin, never from PATH,
 and only when root owns them, the symbolic links to them and every
-directory on the way, and nobody else may write them. Every
-command runs without a shell, by absolute path, connected to your
-terminal. unpack stops at the first step that fails and lists the steps
-done, failed and not run; nothing is rolled back.
+directory on the way, and nobody else may write them. Every command runs
+without a shell, by absolute path, connected to your terminal. unpack
+stops at the first step that fails and lists the steps done, failed and
+not run; nothing is rolled back.
 
 apt-get install runs with --no-remove: it stops instead of removing a
 package that conflicts. unpack runs apt-get update only when it adds
@@ -151,9 +154,12 @@ type step struct {
 	// name is the absolute path of the program run: sudo for a command
 	// that runs as root.
 	name string
-	// args are the arguments of name: for sudo, the absolute path of the
-	// program of command followed by its arguments.
+	// args are the arguments of name: for sudo, sudoOptions, then the
+	// absolute path of the program of command followed by its arguments.
 	args []string
+	// sudoOptions are the options given to sudo before the program, for a
+	// command that runs as root.
+	sudoOptions []string
 }
 
 func (u *unpacker) run(path string) error {
@@ -231,7 +237,9 @@ func (u *unpacker) applySteps(commands []plan.Command, pm platform.PackageManage
 	if err != nil {
 		return false, err
 	}
+	var check sudoCheck
 	if sudo != "" {
+		check = u.checkSudo()
 		u.out.printf("\nThese steps run as root with sudo (%s):\n", termsafe.Escape(sudo))
 		for _, s := range steps {
 			if s.command.Sudo {
@@ -252,7 +260,7 @@ func (u *unpacker) applySteps(commands []plan.Command, pm platform.PackageManage
 			return false, err
 		}
 	}
-	if err := u.runSteps(steps, sudo, hooks); err != nil {
+	if err := u.runSteps(steps, sudo, check, hooks); err != nil {
 		return false, err
 	}
 	u.out.printf("\nPlan applied.\n")
@@ -260,14 +268,22 @@ func (u *unpacker) applySteps(commands []plan.Command, pm platform.PackageManage
 }
 
 // shown is the command of s with the absolute path of its program, as it
-// runs: "sudo /usr/bin/apt-get install ..." for a command run as root.
+// runs: "sudo /usr/bin/apt-get install ..." for a command run as root, or
+// "sudo -n /usr/bin/apt-get install ..." without a terminal.
 func (s step) shown() string {
-	program := s.name
-	args := s.args
 	if s.command.Sudo {
-		program, args = s.args[0], s.args[1:]
+		return plan.Command{Sudo: true, Argv: s.args}.String()
 	}
-	return plan.Command{Sudo: s.command.Sudo, Argv: append([]string{program}, args...)}.String()
+	return plan.Command{Argv: append([]string{s.name}, s.args...)}.String()
+}
+
+// heading is the command of the plan with the options given to sudo, as
+// printed before it runs: "sudo -n apt-get install ..." without a terminal.
+func (s step) heading() string {
+	if !s.command.Sudo {
+		return s.command.String()
+	}
+	return plan.Command{Sudo: true, Argv: append(slices.Clone(s.sudoOptions), s.command.Argv...)}.String()
 }
 
 // rootProgramsHint explains which programs unpack runs as root.
@@ -279,6 +295,7 @@ const rootProgramsHint = "sudo and the programs it runs are taken only from /usr
 // run with it come only from the system directories, never from PATH.
 // Nothing runs when a program is missing or may not run as root.
 func (u *unpacker) resolve(commands []plan.Command, pm platform.PackageManager) (steps []step, sudo string, err error) {
+	sudoOptions := u.sudoOptions()
 	for _, c := range commands {
 		if len(c.Argv) == 0 {
 			return nil, "", fmt.Errorf("the plan has an empty command; nothing was changed")
@@ -300,9 +317,21 @@ func (u *unpacker) resolve(commands []plan.Command, pm platform.PackageManager) 
 		if err != nil {
 			return nil, "", err
 		}
-		steps = append(steps, step{command: c, name: sudo, args: append([]string{program}, c.Argv[1:]...)})
+		args := append(slices.Clone(sudoOptions), program)
+		args = append(args, c.Argv[1:]...)
+		steps = append(steps, step{command: c, name: sudo, args: args, sudoOptions: sudoOptions})
 	}
 	return steps, sudo, nil
+}
+
+// sudoOptions are the options given to sudo for every step. Without a
+// terminal it is -n, so that a step sudo would ask a password for fails at
+// once instead of trying to ask.
+func (u *unpacker) sudoOptions() []string {
+	if u.interactive {
+		return nil
+	}
+	return []string{"-n"}
 }
 
 // rootProgramPath returns the absolute path of the program name for
@@ -346,12 +375,80 @@ func absolutePath(name, path string) (string, error) {
 	return path, nil
 }
 
-// runSteps runs steps in order, after sudo -v when sudo is not empty, and
+// sudoCheck is how unpack makes sure, before the first step that needs
+// root, that the steps can run as root.
+type sudoCheck struct {
+	// attempts run in order until one succeeds.
+	attempts []sudoAttempt
+	// failure explains a failure of every attempt; hint says what to do.
+	failure, hint string
+}
+
+// sudoAttempt is a command run with sudo to check it.
+type sudoAttempt struct {
+	// args are the arguments of sudo.
+	args []string
+	// shown is the command as printed.
+	shown string
+}
+
+// checkSudo returns the check to run before the first step that needs
+// root. In a terminal it is sudo -v, which asks for the password once, up
+// front. Without one, sudo must never ask: it is sudo -n true, which works
+// when the user may run any program without a password, and when that
+// fails sudo -n -v, which works when every sudoers entry of the user is
+// NOPASSWD (verifypw=all, the default), such as rules that allow only
+// apt-get and systemctl. sudo -v alone would need a password whenever one
+// entry needs it, and true alone would fail with rules that do not allow
+// it. sudo -n true is skipped when true cannot run as root.
+func (u *unpacker) checkSudo() sudoCheck {
+	if u.interactive {
+		return sudoCheck{
+			attempts: []sudoAttempt{{args: []string{"-v"}, shown: "sudo -v"}},
+			failure:  "nothing was changed",
+			hint:     "the steps marked sudo need root; check that your user may run sudo",
+		}
+	}
+	var attempts []sudoAttempt
+	// Without a safe true, sudo -n -v is enough to check sudo.
+	if program, err := u.rootProgramPath("true"); err == nil {
+		attempts = append(attempts, sudoAttempt{args: []string{"-n", program}, shown: "sudo -n true"})
+	}
+	attempts = append(attempts, sudoAttempt{args: []string{"-n", "-v"}, shown: "sudo -n -v"})
+	return sudoCheck{
+		attempts: attempts,
+		failure:  "sudo cannot run without a password and there is no terminal to ask for one; nothing was changed",
+		hint: "run 'valise unpack' from a terminal, or allow the programs listed above " +
+			"to run with sudo without a password (NOPASSWD in sudoers)",
+	}
+}
+
+// verifySudo runs the attempts of check with sudo until one succeeds, and
+// fails when none does.
+func (u *unpacker) verifySudo(sudo string, check sudoCheck) error {
+	var failed error
+	for _, a := range check.attempts {
+		u.out.printf("\n==> %s\n", a.shown)
+		err := u.exec(sudo, a.args...)
+		if err == nil {
+			return nil
+		}
+		err = fmt.Errorf("%s: %w", a.shown, err)
+		if failed != nil {
+			// One line: errors are printed escaped, newlines included.
+			err = fmt.Errorf("%w; %w", failed, err)
+		}
+		failed = err
+	}
+	return &failure{code: ExitError, err: fmt.Errorf("%w; %s", failed, check.failure), hint: check.hint}
+}
+
+// runSteps runs steps in order, after check when sudo is not empty, and
 // stops at the first that fails. sudo -k drops the cached sudo credentials
 // right after the last step run as root, or after a step run as root
 // fails, so that nothing run later, hooks included, can use them. hooks is
 // how many hooks would follow.
-func (u *unpacker) runSteps(steps []step, sudo string, hooks int) error {
+func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks int) error {
 	lastSudo := -1
 	for i, s := range steps {
 		if s.command.Sudo {
@@ -359,17 +456,12 @@ func (u *unpacker) runSteps(steps []step, sudo string, hooks int) error {
 		}
 	}
 	if lastSudo >= 0 {
-		u.out.printf("\n==> sudo -v\n")
-		if err := u.exec(sudo, "-v"); err != nil {
-			return &failure{
-				code: ExitError,
-				err:  fmt.Errorf("sudo -v: %w; nothing was changed", err),
-				hint: "the steps marked sudo need root; check that your user may run sudo",
-			}
+		if err := u.verifySudo(sudo, check); err != nil {
+			return err
 		}
 	}
 	for i, s := range steps {
-		u.out.printf("\n==> %s\n", termsafe.Escape(s.command.String()))
+		u.out.printf("\n==> %s\n", termsafe.Escape(s.heading()))
 		err := u.exec(s.name, s.args...)
 		var dropErr error
 		if i == lastSudo || (err != nil && i < lastSudo) {

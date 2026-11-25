@@ -83,3 +83,7 @@ There are also some constraints:
   - Signal handling that still prints the summary and runs `sudo -k`.
   - Test the terminal code on macOS.
   - Revisit this ADR if valise ever needs to run unattended as root, for example for server provisioning in milestone 5.
+
+## Notes
+
+- 2026-11-25: without a terminal, unpack checks sudo with `sudo -n true` instead of `sudo -v`, because `sudo -v` needs a password whenever any matching sudoers entry is not NOPASSWD (verifypw=all). When `sudo -n true` fails it tries `sudo -n -v`, which works with least-privilege rules that allow only the programs unpack runs, all NOPASSWD, and that do not allow `true`; it refuses only when both fail, and skips `sudo -n true` when `true` cannot run as root. Every step then runs with `sudo -n`, so a step whose rule needs a password fails at once instead of trying to ask.

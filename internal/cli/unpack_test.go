@@ -57,7 +57,7 @@ func (f *fakeRunner) Run(_ io.Reader, stdout, _ io.Writer, name string, args ...
 
 // linuxRootPrograms are the programs unpack runs as root on Debian.
 var linuxRootPrograms = map[string]string{
-	"sudo": "/usr/bin/sudo", "apt-get": "/usr/bin/apt-get", "systemctl": "/usr/bin/systemctl",
+	"sudo": "/usr/bin/sudo", "apt-get": "/usr/bin/apt-get", "systemctl": "/usr/bin/systemctl", "true": "/usr/bin/true",
 }
 
 // unpackEnv is the machine and the session unpack runs in.
@@ -114,14 +114,19 @@ service = true
 post_unpack = ["git config --global init.defaultBranch main", "echo done"]
 `
 
-// Command lines unpack runs for unpackManifest on trixieSystemd.
+// Command lines unpack runs for unpackManifest on trixieSystemd. Without a
+// terminal, sudo runs with -n: the NoPrompt ones.
 const (
-	sudoValidate = "/usr/bin/sudo -v"
-	sudoDrop     = "/usr/bin/sudo -k"
-	aptInstall   = "/usr/bin/sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server"
-	enableRedis  = "/usr/bin/sudo /usr/bin/systemctl enable --now redis-server"
-	firstHook    = "/bin/zsh -c git config --global init.defaultBranch main"
-	secondHook   = "/bin/zsh -c echo done"
+	sudoValidate         = "/usr/bin/sudo -v"
+	sudoTrueNoPrompt     = "/usr/bin/sudo -n /usr/bin/true"
+	sudoValidateNoPrompt = "/usr/bin/sudo -n -v"
+	sudoDrop             = "/usr/bin/sudo -k"
+	aptInstall           = "/usr/bin/sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server"
+	aptInstallNoPrompt   = "/usr/bin/sudo -n /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server"
+	enableRedis          = "/usr/bin/sudo /usr/bin/systemctl enable --now redis-server"
+	enableRedisNoPrompt  = "/usr/bin/sudo -n /usr/bin/systemctl enable --now redis-server"
+	firstHook            = "/bin/zsh -c git config --global init.defaultBranch main"
+	secondHook           = "/bin/zsh -c echo done"
 )
 
 func TestUnpackOutput(t *testing.T) {
@@ -314,21 +319,98 @@ func TestUnpack(t *testing.T) {
 		{
 			name:     "failed service lists the install as done",
 			args:     []string{"--yes"},
-			fail:     map[string]error{enableRedis: errExit},
+			fail:     map[string]error{enableRedisNoPrompt: errExit},
 			wantCode: ExitError,
-			wantRan:  []string{sudoValidate, aptInstall, enableRedis, sudoDrop},
+			wantRan:  []string{sudoTrueNoPrompt, aptInstallNoPrompt, enableRedisNoPrompt, sudoDrop},
 			wantStdout: []string{
 				"Done:\n  sudo apt-get install -y --no-remove --no-install-recommends git redis-server\n" +
 					"Failed:\n  sudo systemctl enable --now redis-server\n",
 			},
 		},
 		{
-			name:       "failed sudo -v runs nothing else",
-			args:       []string{"--yes"},
-			fail:       map[string]error{sudoValidate: errors.New("exit status 1")},
+			name:        "failed sudo -v runs nothing else",
+			args:        []string{"--yes"},
+			interactive: true,
+			fail:        map[string]error{sudoValidate: errors.New("exit status 1")},
+			wantCode:    ExitError,
+			wantRan:     []string{sudoValidate},
+			wantStderr: []string{
+				"valise: sudo -v: exit status 1; nothing was changed\n" +
+					"hint: the steps marked sudo need root; check that your user may run sudo",
+			},
+		},
+		{
+			name:     "not interactive checks sudo with sudo -n true, never sudo -v, and runs the steps with sudo -n",
+			args:     []string{"--yes"},
+			wantCode: ExitOK,
+			wantRan:  []string{sudoTrueNoPrompt, aptInstallNoPrompt, enableRedisNoPrompt, sudoDrop},
+			wantStdout: []string{
+				"These steps run as root with sudo (/usr/bin/sudo):\n" +
+					"  sudo -n /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server\n" +
+					"  sudo -n /usr/bin/systemctl enable --now redis-server\n",
+				"==> sudo -n true\n\n==> sudo -n apt-get install -y --no-remove --no-install-recommends git redis-server\n" +
+					"\n==> sudo -n systemctl enable --now redis-server\n\n==> sudo -k\n",
+			},
+			notStdout: []string{"sudo -v", "sudo -n -v", "==> sudo apt-get", "  sudo /usr/bin/apt-get"},
+		},
+		{
+			name:     "sudo rules that do not allow true fall back to sudo -n -v",
+			args:     []string{"--yes"},
+			fail:     map[string]error{sudoTrueNoPrompt: errors.New("exit status 1")},
+			wantCode: ExitOK,
+			wantRan:  []string{sudoTrueNoPrompt, sudoValidateNoPrompt, aptInstallNoPrompt, enableRedisNoPrompt, sudoDrop},
+			wantStdout: []string{
+				"==> sudo -n true\n\n==> sudo -n -v\n\n==> sudo -n apt-get install",
+				"Plan applied.",
+			},
+		},
+		{
+			name: "sudo that needs a password without a terminal runs nothing else",
+			args: []string{"--yes", "--allow-hooks"},
+			fail: map[string]error{
+				sudoTrueNoPrompt:     errors.New("exit status 1"),
+				sudoValidateNoPrompt: errors.New("exit status 1"),
+			},
 			wantCode:   ExitError,
-			wantRan:    []string{sudoValidate},
-			wantStderr: []string{"valise: sudo -v: exit status 1; nothing was changed"},
+			wantRan:    []string{sudoTrueNoPrompt, sudoValidateNoPrompt},
+			wantStdout: []string{"==> sudo -n true\n\n==> sudo -n -v\n"},
+			wantStderr: []string{
+				"valise: sudo -n true: exit status 1; sudo -n -v: exit status 1; " +
+					"sudo cannot run without a password and there is no terminal to ask for one; nothing was changed\n" +
+					"hint: run 'valise unpack' from a terminal, or allow the programs listed above " +
+					"to run with sudo without a password (NOPASSWD in sudoers)",
+			},
+			notStdout: []string{"Plan applied.", "==> sudo -k", "==> sudo -n apt-get"},
+		},
+		{
+			name:      "true that cannot run as root is skipped for sudo -n -v",
+			args:      []string{"--yes"},
+			rootPaths: map[string]string{"sudo": "/usr/bin/sudo", "apt-get": "/usr/bin/apt-get", "systemctl": "/usr/bin/systemctl"},
+			wantCode:  ExitOK,
+			wantRan:   []string{sudoValidateNoPrompt, aptInstallNoPrompt, enableRedisNoPrompt, sudoDrop},
+			wantStdout: []string{"These steps run as root with sudo (/usr/bin/sudo):\n" +
+				"  sudo -n /usr/bin/apt-get", "==> sudo -n -v\n"},
+			notStdout: []string{"sudo -n true"},
+		},
+		{
+			name:       "true that is not safe is skipped, and failed sudo -n -v runs nothing else",
+			args:       []string{"--yes"},
+			rootErr:    map[string]error{"true": errors.New("/usr/bin/true is owned by uid 1000, not root")},
+			fail:       map[string]error{sudoValidateNoPrompt: errors.New("exit status 1")},
+			wantCode:   ExitError,
+			wantRan:    []string{sudoValidateNoPrompt},
+			wantStderr: []string{"valise: sudo -n -v: exit status 1; sudo cannot run without a password"},
+			notStdout:  []string{"sudo -n true", "==> sudo -k"},
+		},
+		{
+			name:        "in a terminal, true is not needed and steps run without -n",
+			args:        []string{"--yes"},
+			interactive: true,
+			rootPaths:   map[string]string{"sudo": "/usr/bin/sudo", "apt-get": "/usr/bin/apt-get", "systemctl": "/usr/bin/systemctl"},
+			wantCode:    ExitOK,
+			wantRan:     []string{sudoValidate, aptInstall, enableRedis, sudoDrop},
+			wantStdout:  []string{"  sudo /usr/bin/apt-get install", "==> sudo -v\n\n==> sudo apt-get install"},
+			notStdout:   []string{"sudo -n"},
 		},
 		{
 			name:        "failed sudo -k after the last step runs no hooks",
@@ -348,9 +430,9 @@ func TestUnpack(t *testing.T) {
 		{
 			name:     "failed sudo -k after a failed step is reported too",
 			args:     []string{"--yes", "--allow-hooks"},
-			fail:     map[string]error{aptInstall: errExit, sudoDrop: errors.New("exit status 1")},
+			fail:     map[string]error{aptInstallNoPrompt: errExit, sudoDrop: errors.New("exit status 1")},
 			wantCode: ExitError,
-			wantRan:  []string{sudoValidate, aptInstall, sudoDrop},
+			wantRan:  []string{sudoTrueNoPrompt, aptInstallNoPrompt, sudoDrop},
 			wantStderr: []string{
 				"valise: sudo apt-get install -y --no-remove --no-install-recommends git redis-server: exit status 100" +
 					"; also sudo -k: exit status 1\n",
@@ -399,7 +481,7 @@ func TestUnpack(t *testing.T) {
 			args:      []string{"--yes"},
 			paths:     map[string]string{"sudo": "/home/me/bin/sudo", "apt-get": "/home/me/bin/apt-get"},
 			wantCode:  ExitOK,
-			wantRan:   []string{sudoValidate, aptInstall, enableRedis, sudoDrop},
+			wantRan:   []string{sudoTrueNoPrompt, aptInstallNoPrompt, enableRedisNoPrompt, sudoDrop},
 			notStdout: []string{"/home/me"},
 		},
 		{
@@ -423,7 +505,7 @@ func TestUnpack(t *testing.T) {
 			name:       "not interactive skips hooks with a warning",
 			args:       []string{"--yes"},
 			wantCode:   ExitOK,
-			wantRan:    []string{sudoValidate, aptInstall, enableRedis, sudoDrop},
+			wantRan:    []string{sudoTrueNoPrompt, aptInstallNoPrompt, enableRedisNoPrompt, sudoDrop},
 			wantStderr: []string{"warning: hooks.post_unpack: 2 hooks not run: standard input is not a terminal; pass --allow-hooks to run them"},
 			notStdout:  []string{"Run these hooks?"},
 		},
@@ -431,7 +513,7 @@ func TestUnpack(t *testing.T) {
 			name:      "not interactive with allow-hooks runs them without asking",
 			args:      []string{"--yes", "--allow-hooks"},
 			wantCode:  ExitOK,
-			wantRan:   []string{sudoValidate, aptInstall, enableRedis, sudoDrop, firstHook, secondHook},
+			wantRan:   []string{sudoTrueNoPrompt, aptInstallNoPrompt, enableRedisNoPrompt, sudoDrop, firstHook, secondHook},
 			notStdout: []string{"Run these hooks?"},
 		},
 		{
@@ -439,7 +521,7 @@ func TestUnpack(t *testing.T) {
 			args:       []string{"--yes", "--allow-hooks"},
 			fail:       map[string]error{firstHook: errors.New("exit status 2")},
 			wantCode:   ExitError,
-			wantRan:    []string{sudoValidate, aptInstall, enableRedis, sudoDrop, firstHook},
+			wantRan:    []string{sudoTrueNoPrompt, aptInstallNoPrompt, enableRedisNoPrompt, sudoDrop, firstHook},
 			wantStdout: []string{"Stopped at a failed hook; 1 hook not run."},
 			wantStderr: []string{"valise: hooks.post_unpack[0]: exit status 2"},
 		},
@@ -701,7 +783,7 @@ func TestUnpackDevNull(t *testing.T) {
 		},
 		{
 			name: "--yes --allow-hooks runs the hooks", args: []string{"--yes", "--allow-hooks"}, wantCode: ExitOK,
-			wantRan: []string{sudoValidate, aptInstall, enableRedis, sudoDrop, firstHook, secondHook},
+			wantRan: []string{sudoTrueNoPrompt, aptInstallNoPrompt, enableRedisNoPrompt, sudoDrop, firstHook, secondHook},
 		},
 	}
 	for _, tt := range tests {
@@ -766,7 +848,7 @@ func TestUnpackHelp(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("exit code = %d, want %d", r.code, ExitOK)
 	}
-	assertContains(t, "stdout", r.stdout, "Apply this plan? [y/N]", "sudo -v", "sudo -k", "/usr/sbin, /usr/bin, /sbin and /bin",
+	assertContains(t, "stdout", r.stdout, "Apply this plan? [y/N]", "sudo -v", "sudo -n true", "sudo -n -v", "sudo -k", "/usr/sbin, /usr/bin, /sbin and /bin",
 		"--no-remove", "apt-get update", "Ctrl-C", "only hooks needs no --yes", "--yes", "--allow-hooks",
 		"--no-verify", "--security", "Exit status is 0")
 }
