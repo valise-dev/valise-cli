@@ -30,9 +30,9 @@ this machine and prints, in order: the third-party apt repositories to
 add (with their signing key fingerprint) and the apt-get update after
 them, the commands that install the packages, the services to enable,
 the tools skipped because their platforms leave out this system, the
-hooks exactly as written (unpack asks a separate confirmation before
-running them) and the sections plan does not handle yet. Steps that run
-as root are shown with sudo.
+hooks exactly as written (unpack asks a separate confirmation, or needs
+--allow-hooks without a terminal, before running them) and the sections
+plan does not handle yet. Steps that run as root are shown with sudo.
 
 plan then checks the packages with the package manager, without updating
 its package lists (apt-cache madison with apt; brew info with Homebrew
@@ -71,15 +71,42 @@ be read, the catalog cannot be loaded or this machine is not supported.`,
 // the plan to stdout, the diagnostics of the file and the problems of the
 // plan to stderr.
 func runPlan(path string, verify bool, deps dependencies, stdout, stderr io.Writer) error {
-	c, err := deps.catalog()
+	out, errOut := &lineWriter{w: stdout}, &lineWriter{w: stderr}
+	planned, err := makePlan(path, verify, "cannot plan for this machine", deps, errOut)
 	if err != nil {
 		return err
 	}
+	printPlan(out, planned.platform, planned.plan, verify, false)
+	if reportProblems(errOut, planned.problems) {
+		out.printf("\nNothing was changed. Fix the errors of this plan before applying it with 'valise unpack'.\n")
+		// The exit code alone tells the plan has errors, even if a write failed.
+		return &failure{code: ExitPlanErrors}
+	}
+	out.printf("\nNothing was changed. Run 'valise unpack' to apply this plan.\n")
+	return errors.Join(errOut.err, out.err)
+}
+
+// planned is a plan made for this machine, with its problems.
+type planned struct {
+	platform platform.Platform
+	plan     plan.Plan
+	problems manifest.Issues
+}
+
+// makePlan loads the manifest at path and builds its plan for the machine
+// of deps, with its packages checked by the package manager when verify is
+// true. It writes the diagnostics of the file to errOut. unsupported starts
+// the error when this machine cannot be planned for.
+func makePlan(path string, verify bool, unsupported string, deps dependencies, errOut *lineWriter) (planned, error) {
+	c, err := deps.catalog()
+	if err != nil {
+		return planned{}, err
+	}
 	p, err := detectSupported(deps.platform)
 	if err != nil {
-		return &failure{
+		return planned{}, &failure{
 			code: ExitError,
-			err:  fmt.Errorf("cannot plan for this machine: %w", err),
+			err:  fmt.Errorf("%s: %w", unsupported, err),
 			hint: "valise supports Debian-based Linux with apt and macOS with Homebrew; 'valise check' still validates the file",
 		}
 	}
@@ -88,17 +115,16 @@ func runPlan(path string, verify bool, deps dependencies, stdout, stderr io.Writ
 	checker := catalogcheck.Checker{Catalog: c}
 	m, diags, err := tomlfile.Load(path, checker.Check)
 	if err != nil {
-		return readFailure(path, err)
+		return planned{}, readFailure(path, err)
 	}
 
-	out, errOut := &lineWriter{w: stdout}, &lineWriter{w: stderr}
 	for _, d := range diags {
 		errOut.printf("%s\n", d)
 	}
 	if diags.HasErrors() {
 		errs, warns := countBySeverity(diags, diagnosticSeverity)
 		errOut.printf("%s is invalid: %s, %s\n", termsafe.String(path), plural(errs, "error"), plural(warns, "warning"))
-		return &failure{code: ExitInvalidManifest}
+		return planned{}, &failure{code: ExitInvalidManifest}
 	}
 
 	pl, problems := plan.Build(m, c, catalog.TargetOf(p), plan.Facts{Systemd: p.Systemd, WSL: p.WSL})
@@ -107,25 +133,31 @@ func runPlan(path string, verify bool, deps dependencies, stdout, stderr io.Writ
 		pl, checkProblems = plan.Verify(pl, deps.packages(p))
 		problems = append(problems, checkProblems...)
 	}
-	printPlan(out, p, pl, problems.HasErrors(), verify)
+	return planned{platform: p, plan: pl, problems: problems}, nil
+}
+
+// reportProblems writes the problems of a plan to errOut, followed by how
+// many there are when some are errors, and reports whether there are
+// errors.
+func reportProblems(errOut *lineWriter, problems manifest.Issues) (hasErrors bool) {
 	for _, pr := range problems {
 		errOut.printf("%s: %s: %s\n", pr.Severity, termsafe.Escape(pr.Path), termsafe.Escape(pr.Message))
 	}
-	if problems.HasErrors() {
-		errs, warns := countBySeverity(problems, issueSeverity)
-		errOut.printf("the plan has %s, %s\n", plural(errs, "error"), plural(warns, "warning"))
-		// The exit code alone tells the plan has errors, even if a write failed.
-		return &failure{code: ExitPlanErrors}
+	if !problems.HasErrors() {
+		return false
 	}
-	return errors.Join(errOut.err, out.err)
+	errs, warns := countBySeverity(problems, issueSeverity)
+	errOut.printf("the plan has %s, %s\n", plural(errs, "error"), plural(warns, "warning"))
+	return true
 }
 
-// printPlan writes the sections of pl that have content, between a header
-// naming the machine and a footer saying nothing changed. Every string is
-// escaped: tool ids and hooks come from the manifest, versions from the
-// package manager, the rest from the catalog and the machine. verify tells
-// whether the packages were meant to be checked.
-func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, hasErrors, verify bool) {
+// printPlan writes the header naming the machine and the sections of pl
+// that have content. Every string is escaped: tool ids and hooks come from
+// the manifest, versions from the package manager, the rest from the
+// catalog and the machine. verify tells whether the packages were meant to
+// be checked; applying is true for unpack, which applies the plan, and
+// false for plan, which only shows it.
+func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, applying bool) {
 	out.printf("%s\n", termsafe.Escape(planHeader(p)))
 	if !pl.HasSteps() {
 		out.printf("\nNothing to install.\n")
@@ -159,14 +191,19 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, hasErrors, ve
 		}
 	}
 	if len(pl.Hooks) > 0 {
-		out.printf("\nHooks (hooks.post_unpack), shown as written; unpack asks a separate confirmation before running them:\n")
+		out.printf("\nHooks (hooks.post_unpack), shown as written; unpack asks a separate confirmation, " +
+			"or needs --allow-hooks without a terminal, before running them:\n")
 		for _, h := range pl.Hooks {
 			out.printf("  %s\n", termsafe.Escape(h))
 		}
 	}
 	if len(pl.NotPlanned) > 0 {
-		out.printf("\nNot planned yet: %s. This version of plan only handles tools and hooks.\n",
-			termsafe.Escape(strings.Join(pl.NotPlanned, ", ")))
+		sections := termsafe.Escape(strings.Join(pl.NotPlanned, ", "))
+		if applying {
+			out.printf("\nNot applied yet: %s. This version of unpack only handles tools and hooks.\n", sections)
+		} else {
+			out.printf("\nNot planned yet: %s. This version of plan only handles tools and hooks.\n", sections)
+		}
 	}
 	if len(pl.Packages) > 0 && !pl.Checked {
 		tool := termsafe.Escape(plan.QueryTool(pl.Target.Manager))
@@ -175,11 +212,6 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, hasErrors, ve
 		} else {
 			out.printf("\nPackages were not checked with %s (--no-verify).\n", tool)
 		}
-	}
-	if hasErrors {
-		out.printf("\nNothing was changed. Fix the errors of this plan before applying it with 'valise unpack', once it is available.\n")
-	} else {
-		out.printf("\nNothing was changed. 'valise unpack' will apply this plan once it is available.\n")
 	}
 }
 

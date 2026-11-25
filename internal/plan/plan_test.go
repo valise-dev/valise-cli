@@ -91,7 +91,7 @@ const (
 		"https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key 1 (node)"
 	pgdgRepo = "pgdg https://apt.postgresql.org/pub/repos/apt trixie-pgdg B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8 " +
 		"https://www.postgresql.org/media/keys/ACCC4CF8.asc 1 (postgresql)"
-	aptInstall = "sudo apt-get install -y --no-install-recommends "
+	aptInstall = "sudo apt-get install -y --no-remove --no-install-recommends "
 )
 
 func TestBuildEmbedded(t *testing.T) {
@@ -310,6 +310,42 @@ func TestBuildSharedRepo(t *testing.T) {
 	}
 	if got := summarize(p); !reflect.DeepEqual(got, want) || !slices.Equal(issues, wantIssues) {
 		t.Errorf("bookworm: plan =\n%+v\nissues %+v\nwant\n%+v\nissues %+v", got, issues, want, wantIssues)
+	}
+}
+
+func TestPlanSteps(t *testing.T) {
+	t.Parallel()
+	update := plan.Command{Sudo: true, Argv: []string{"apt-get", "update"}}
+	install := plan.Command{Sudo: true, Argv: []string{"apt-get", "install", "-y", "git"}}
+	enable := plan.Command{Sudo: true, Argv: []string{"systemctl", "enable", "--now", "redis-server"}}
+	tests := []struct {
+		name string
+		plan plan.Plan
+		want []plan.Command
+	}{
+		{name: "empty", plan: plan.Plan{}},
+		{
+			name: "update, install, services in order",
+			plan: plan.Plan{
+				Update:   &update,
+				Install:  []plan.Command{install},
+				Services: []plan.Service{{ToolID: "redis", Name: "redis-server", Command: enable}},
+			},
+			want: []plan.Command{update, install, enable},
+		},
+		{
+			name: "without update",
+			plan: plan.Plan{Install: []plan.Command{install}},
+			want: []plan.Command{install},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tt.plan.Steps(); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Steps() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

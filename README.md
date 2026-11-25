@@ -4,7 +4,7 @@
 
 `valise-cli` is an environment setup CLI. It captures, recreates and checks development or server environments from a single `valise.toml` file. The command you type is `valise`.
 
-> **Status:** early development. Today `valise check` validates a `valise.toml` file (and its tools against the catalog), `valise plan` shows what `unpack` would install on this machine (offline, without querying the package manager yet), `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
+> **Status:** early development. Today `valise check` validates a `valise.toml` file (and its tools against the catalog), `valise plan` shows what `unpack` would install on this machine, `valise unpack` installs the packages, enables the services and runs the hooks of that plan (not yet third-party apt repositories or the other sections), `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
 
 ## Commands
 
@@ -12,7 +12,7 @@
 |---|---|
 | `valise init` | Interactive wizard to create a `valise.toml` (planned) |
 | `valise pack` | Scan the current machine and write `valise.toml`, never capturing secrets (planned) |
-| `valise unpack` | Install and configure everything in `valise.toml`, after confirmation (planned) |
+| `valise unpack` | Install and configure everything in `valise.toml`, after confirmation. Today it installs packages, enables services and runs hooks; third-party repositories and the other sections are planned |
 | `valise check` | Report what is missing or different on this machine. Today it validates `valise.toml`, including its tools against the catalog |
 
 Run `valise --help` for the full list, including the advanced commands.
@@ -56,7 +56,7 @@ Exit status: `0` valid (warnings allowed), `2` invalid file, `1` any other error
 
 ### Show the plan
 
-`valise plan` shows what `valise unpack` would do on this machine, without changing anything. It validates `valise.toml` like `check`, resolves its tools against the catalog for this machine and prints, in order: the third-party apt repositories to add (with the URL and pinned fingerprint of their signing key) followed by one `apt-get update`, the command that installs the packages, the services to enable, the tools skipped because their `platforms` leave out this system, the hooks exactly as written (`unpack` asks a separate confirmation before running them) and the sections `plan` does not handle yet. Steps that run as root are shown with `sudo`.
+`valise plan` shows what `valise unpack` would do on this machine, without changing anything. It validates `valise.toml` like `check`, resolves its tools against the catalog for this machine and prints, in order: the third-party apt repositories to add (with the URL and pinned fingerprint of their signing key) followed by one `apt-get update`, the command that installs the packages, the services to enable, the tools skipped because their `platforms` leave out this system, the hooks exactly as written (`unpack` asks a separate confirmation, or needs `--allow-hooks` without a terminal, before running them) and the sections `plan` does not handle yet. Steps that run as root are shown with `sudo`.
 
 `plan` then checks each package with the package manager, without updating its package lists, and shows the version it would install: `apt-cache madison` with apt (it reads only the local lists: the versions of the last `apt-get update`), `brew info --json=v2` with Homebrew (with auto-update and analytics turned off; brew may still download its formula index if it has none cached). A minor version such as `"16.4"` resolves to the newest matching version (`16.4`, `16.4.2` or `16.4-1`, never `16.40`) and is pinned in the install command (`postgresql-16=16.4-2.pgdg13+1`). Like apt by default, a version from a backports suite (such as `trixie-backports`) is chosen only when no other source offers the package, or a version of its minor. A package from a third-party repository that is not configured on this machine yet cannot be checked: `plan` notes that it is checked, and its minor version chosen, after `unpack` adds the repository. `--no-verify` skips these checks.
 
@@ -86,7 +86,7 @@ Repositories to add (sudo):
   sudo apt-get update
 
 Packages:
-  sudo apt-get install -y --no-install-recommends git nodejs postgresql-16
+  sudo apt-get install -y --no-remove --no-install-recommends git nodejs postgresql-16
   git            1:2.47.3-0+deb13u1
   nodejs         (checked after the repository is added)
   postgresql-16  (version 16.4.x chosen after the repository is added)
@@ -97,12 +97,12 @@ Services:
 Skipped (their platforms leave out linux):
   docker
 
-Hooks (hooks.post_unpack), shown as written; unpack asks a separate confirmation before running them:
+Hooks (hooks.post_unpack), shown as written; unpack asks a separate confirmation, or needs --allow-hooks without a terminal, before running them:
   docker ps --format '{{.Names}}'
 
 Not planned yet: shell. This version of plan only handles tools and hooks.
 
-Nothing was changed. 'valise unpack' will apply this plan once it is available.
+Nothing was changed. Run 'valise unpack' to apply this plan.
 ```
 
 That is the plan of this file:
@@ -137,6 +137,38 @@ Problems go to stderr as `error: <path>: <message>` or `warning: <path>: <messag
 Only Debian-based Linux with apt and macOS with Homebrew are supported; on any other machine `plan` stops with an error.
 
 Exit status: `0` the plan has no errors (warnings allowed), `3` the plan has errors, `2` invalid file, `1` any other error (the file cannot be read, the catalog cannot be loaded, or this machine cannot be detected or is not supported).
+
+### Apply the plan
+
+`valise unpack` makes the same plan as `valise plan` (`--no-verify` works the same way), shows it, lists the steps that run as root with `sudo`, with the absolute path of each program as it will run (`sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git`), and asks `Apply this plan? [y/N]`; only `y` or `yes` goes on, and `--yes` skips the question. It then runs the steps in order: the commands that install the packages, then the ones that enable services. When a step needs root, `sudo -v` asks for your password once, before the first step, and `sudo -k` drops the cached credentials right after the last step that needs root, whether it succeeded or failed. Each command runs without a shell, by absolute path, connected to your terminal, after a `==> <command>` line. At the first step that fails `unpack` stops, lists the steps done, failed and not run, and exits with `1`; nothing is rolled back.
+
+`sudo` and the programs it runs as root (`apt-get`, `systemctl`) are never taken from `PATH`: `unpack` looks for them only in `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, in this order, and accepts the first one found only when root owns it, every symbolic link on the way to the program (followed one at a time, at most 40) and every directory from `/` down to the program and to each link, and none of them is writable by group or others. Programs that run as your user, such as `brew`, are found as `plan` finds them.
+
+`apt-get install` runs with `--no-remove`, so apt stops instead of removing a package that conflicts with one to install. `unpack` runs `apt-get update` only when it adds repositories; when the package lists may be old, run `sudo apt-get update` first.
+
+```bash
+valise unpack                        # shows the plan and asks before changing anything
+valise unpack --yes                  # no question for the plan; hooks still ask
+valise unpack --yes --allow-hooks    # in a script (stdin not a terminal), hooks included
+```
+
+Hooks (`hooks.post_unpack`) run last, only when every step succeeded. They are shown exactly as written and need a separate confirmation, `Run these hooks? [y/N]`, which `--yes` does not skip. They run one by one with your shell (`$SHELL -c '<hook>'`, or `/bin/sh` when `SHELL` is not an absolute path), as your user and without `sudo`; a failing hook stops the ones after it. When standard input is not a terminal, hooks run only with `--allow-hooks`, and are otherwise skipped with a warning; in a terminal they are always confirmed, with or without `--allow-hooks`. Right before the first hook, `unpack` runs `sudo -k` (unless it has just run it after the last step, or `sudo` is not installed) to drop any sudo credentials cached before, by you or by a step such as `brew`; hooks never run when `sudo -k` failed or `sudo` fails the checks above, so they cannot reuse the sudo credentials. A plan with only hooks needs no `--yes`: the hooks have their own confirmation.
+
+Standard input counts as a terminal only when it really is one (`/dev/null`, pipes and files are not). Before each question, what was typed ahead in the terminal is discarded, so only what you type after the question answers it.
+
+Ctrl-C stops `unpack` and the program it is running at once: this version does not print the summary of the steps done, and does not run `sudo -k`; run it yourself.
+
+`unpack` refuses, before changing anything, when:
+
+- it runs as root (run it as your normal user: steps that need root use `sudo`, and hooks would otherwise run as root);
+- `valise.toml` is invalid (exit `2`) or the plan has errors (exit `3`);
+- the plan adds third-party apt repositories (exit `3`, naming the tools that need them): this version cannot add them yet, so use `"system"` or remove the tool;
+- `sudo` or a program to run as root is not in the system directories or fails the ownership checks above (exit `1`);
+- there are steps to run, standard input is not a terminal and `--yes` is not given (exit `1`).
+
+Tools skipped by `platforms` and services that cannot be enabled without systemd are reported as in `plan`. Sections other than tools and hooks are listed as `Not applied yet`. `--security` is accepted for the server security checkpoint but not used yet.
+
+Exit status: `0` the plan was applied or a confirmation declined, `3` the plan has errors or adds repositories, `2` invalid file, `1` a step or hook failed or `unpack` cannot run (running as root, no terminal without `--yes`, a program not found or not safe to run as root, `sudo -k` failed, the file cannot be read, unsupported machine).
 
 ### Search the tool catalog
 

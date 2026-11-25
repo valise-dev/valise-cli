@@ -41,11 +41,18 @@ func runWith(t *testing.T, deps dependencies, args ...string) result {
 
 // testDependencies are the embedded catalog and a Debian trixie machine
 // with apt, whatever machine runs the tests, whose package manager offers
-// no package.
+// no package, used by a normal user without a terminal and where no
+// program can be found or run.
 func testDependencies() dependencies {
 	return dependencies{
 		catalog: loadCatalog, platform: fixedPlatform(debianTrixie),
-		packages: func(platform.Platform) plan.Querier { return fakePackages{} },
+		packages:    func(platform.Platform) plan.Querier { return fakePackages{} },
+		stdin:       strings.NewReader(""),
+		interactive: func() bool { return false },
+		flushInput:  func() {},
+		euid:        func() int { return 1000 },
+		runner:      &fakeRunner{},
+		getenv:      func(string) string { return "" },
 	}
 }
 
@@ -130,7 +137,6 @@ func TestNotImplemented(t *testing.T) {
 		{[]string{"init"}, "init is not implemented yet"},
 		{[]string{"init", "--env=node,python"}, "init is not implemented yet"},
 		{[]string{"pack", "--redact"}, "pack is not implemented yet"},
-		{[]string{"unpack", "--yes", "--security=manual"}, "unpack is not implemented yet"},
 		{[]string{"add", "fake-tool"}, "add is not implemented yet"},
 		{[]string{"remove", "fake-tool"}, "remove is not implemented yet"},
 		{[]string{"diff"}, "diff is not implemented yet"},

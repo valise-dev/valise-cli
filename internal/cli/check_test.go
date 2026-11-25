@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
@@ -226,7 +227,7 @@ func TestCheckDefaultVersionPath(t *testing.T) {
 func TestRun(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
-	if code := Run([]string{"search", "postgres"}, &stdout, &stderr); code != ExitOK {
+	if code := Run([]string{"search", "postgres"}, strings.NewReader(""), &stdout, &stderr); code != ExitOK {
 		t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, ExitOK, stderr.String())
 	}
 	assertContains(t, "stdout", stdout.String(), "postgresql")

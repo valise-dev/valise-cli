@@ -64,26 +64,6 @@ before saving.`,
 	return cmd
 }
 
-func newUnpackCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "unpack",
-		Short: "Install and configure everything in valise.toml, after confirmation",
-		Long: `Install and configure everything in valise.toml.
-
-The plan is shown and confirmed before anything changes. On servers, a
-security checkpoint always asks how to handle ports, firewall and network;
-in non-interactive mode it needs --security.`,
-		GroupID: groupCore,
-		Args:    usageArgs(cobra.NoArgs),
-		RunE:    notImplemented,
-	}
-	cmd.Flags().Bool("yes", false, "apply the plan without asking for confirmation")
-	// The value must be apply, manual or keep; it is validated when unpack is
-	// implemented.
-	cmd.Flags().String("security", "", "security checkpoint decision in non-interactive mode: apply, manual or keep")
-	return cmd
-}
-
 func newAddCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:     "add <tool>",
