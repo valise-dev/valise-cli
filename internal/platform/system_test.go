@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -103,6 +104,54 @@ func TestOSSystemOutputWithExitError(t *testing.T) {
 	}
 	if exitErr.ExitCode() != 3 || strings.TrimSpace(string(exitErr.Stderr)) != "oops" {
 		t.Errorf("exit code %d, stderr %q; want 3 and \"oops\"", exitErr.ExitCode(), exitErr.Stderr)
+	}
+}
+
+func TestOSSystemRunRejectsRelativeName(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	err := (OSSystem{}).Run(strings.NewReader(""), &stdout, &stderr, "echo", "hi")
+	if err == nil {
+		t.Fatal(`Run("echo") error = nil, want an error for a relative name`)
+	}
+	if stdout.Len() > 0 || stderr.Len() > 0 {
+		t.Errorf("Run(\"echo\") wrote %q and %q, want nothing", stdout.String(), stderr.String())
+	}
+}
+
+func TestOSSystemRunConnectsStreams(t *testing.T) {
+	t.Parallel()
+	const sh = "/bin/sh"
+	if _, err := os.Stat(sh); err != nil {
+		t.Skipf("%s not available: %v", sh, err)
+	}
+	var stdout, stderr bytes.Buffer
+	err := (OSSystem{}).Run(strings.NewReader("typed\n"), &stdout, &stderr, sh, "-c", "read line; echo \"got $line\"; echo oops >&2")
+	if err != nil {
+		t.Fatalf("Run(%s) error: %v", sh, err)
+	}
+	if got := stdout.String(); got != "got typed\n" {
+		t.Errorf("stdout = %q, want %q", got, "got typed\n")
+	}
+	if got := stderr.String(); got != "oops\n" {
+		t.Errorf("stderr = %q, want %q", got, "oops\n")
+	}
+}
+
+func TestOSSystemRunExitError(t *testing.T) {
+	t.Parallel()
+	const sh = "/bin/sh"
+	if _, err := os.Stat(sh); err != nil {
+		t.Skipf("%s not available: %v", sh, err)
+	}
+	var stdout, stderr bytes.Buffer
+	err := (OSSystem{}).Run(strings.NewReader(""), &stdout, &stderr, sh, "-c", "exit 4")
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		t.Fatalf("error = %v, want an *exec.ExitError", err)
+	}
+	if exitErr.ExitCode() != 4 {
+		t.Errorf("exit code = %d, want 4", exitErr.ExitCode())
 	}
 }
 

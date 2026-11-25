@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -121,4 +122,21 @@ func (OSSystem) OutputWith(opts CommandOptions, name string, args ...string) ([]
 		return out, fmt.Errorf("run %s: %w after %s", name, ErrTimeout, timeout)
 	}
 	return out, err
+}
+
+// Run runs the program at the absolute path name with args, without a shell
+// and without a timeout, connected to stdin, stdout and stderr, and waits for
+// it to finish. It is meant for programs that talk to the user, such as
+// sudo asking for a password or apt-get showing its progress. A relative
+// name is rejected so PATH is never searched. When the program exits with
+// an error, the error is an *exec.ExitError.
+func (OSSystem) Run(stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
+	if !filepath.IsAbs(name) {
+		return fmt.Errorf("run %q: program path must be absolute", name)
+	}
+	cmd := exec.Command(name, args...) //nolint:gosec // unpack runs programs resolved to absolute paths with arguments from the plan shown to the user, and the manifest hooks with the user's shell and -c after a separate confirmation
+	cmd.Stdin = stdin
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	return cmd.Run()
 }
