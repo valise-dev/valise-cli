@@ -79,6 +79,7 @@ func (b *builder) addTool(id string, tool manifest.Tool) {
 	}
 	b.plan.Packages = append(b.plan.Packages, Package{
 		ToolID: id, Name: step.Package, Cask: step.Cask, MinorPrefix: step.MinorPrefix,
+		versionPath: catalogcheck.IssuePath(id, tool, nil),
 	})
 	if step.Service != "" {
 		b.addService(id, step)
@@ -144,26 +145,44 @@ func (b *builder) addCommands() {
 	if len(b.plan.Repos) > 0 {
 		b.plan.Update = &Command{Sudo: true, Argv: slices.Clone(aptUpdate)}
 	}
+	b.plan.Install = installCommands(b.plan.Target.Manager, b.plan.Packages)
+}
+
+// installCommands returns the commands that install packages with
+// manager: one for apt; for brew one for the formulae and one for the
+// casks.
+func installCommands(manager platform.ManagerName, packages []Package) []Command {
 	var names, casks []string
-	for _, p := range b.plan.Packages {
+	for _, p := range packages {
 		if p.Cask {
 			casks = append(casks, p.Name)
 		} else {
-			names = append(names, p.Name)
+			names = append(names, p.installName())
 		}
 	}
-	if b.plan.Target.Manager == platform.ManagerAPT {
+	var cmds []Command
+	if manager == platform.ManagerAPT {
 		if len(names) > 0 {
-			b.plan.Install = append(b.plan.Install, Command{Sudo: true, Argv: withNames(aptInstall, names)})
+			cmds = append(cmds, Command{Sudo: true, Argv: withNames(aptInstall, names)})
 		}
-		return
+		return cmds
 	}
 	if len(names) > 0 {
-		b.plan.Install = append(b.plan.Install, Command{Argv: withNames(brewInstall, names)})
+		cmds = append(cmds, Command{Argv: withNames(brewInstall, names)})
 	}
 	if len(casks) > 0 {
-		b.plan.Install = append(b.plan.Install, Command{Argv: withNames(brewInstallCask, casks)})
+		cmds = append(cmds, Command{Argv: withNames(brewInstallCask, casks)})
 	}
+	return cmds
+}
+
+// installName is the package as apt-get install takes it: the name, or
+// name=version when Verify chose the version of a minor prefix.
+func (p Package) installName() string {
+	if p.MinorPrefix != "" && p.Check.Status == Verified && p.Check.Version != "" {
+		return p.Name + "=" + p.Check.Version
+	}
+	return p.Name
 }
 
 // withNames returns cmd followed by names, sorted and without duplicates.

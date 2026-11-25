@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
+	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
 	"github.com/valise-dev/valise-cli/internal/version"
 )
@@ -39,9 +40,13 @@ func runWith(t *testing.T, deps dependencies, args ...string) result {
 }
 
 // testDependencies are the embedded catalog and a Debian trixie machine
-// with apt, whatever machine runs the tests.
+// with apt, whatever machine runs the tests, whose package manager offers
+// no package.
 func testDependencies() dependencies {
-	return dependencies{catalog: loadCatalog, platform: fixedPlatform(debianTrixie)}
+	return dependencies{
+		catalog: loadCatalog, platform: fixedPlatform(debianTrixie),
+		packages: func(platform.Platform) plan.Querier { return fakePackages{} },
+	}
 }
 
 // debianTrixie is a supported Linux machine.

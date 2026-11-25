@@ -11,6 +11,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
+	"github.com/valise-dev/valise-cli/internal/pkgquery"
+	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
 )
@@ -54,14 +56,18 @@ type dependencies struct {
 	catalog func() (*catalog.Catalog, error)
 	// platform detects the machine valise runs on.
 	platform func() (platform.Platform, error)
+	// packages returns what asks the package manager of a detected
+	// machine which packages and versions it offers.
+	packages func(platform.Platform) plan.Querier
 }
 
-// systemDependencies returns the embedded catalog and the detection of this
-// machine.
+// systemDependencies returns the embedded catalog, the detection of this
+// machine and its package manager.
 func systemDependencies() dependencies {
 	return dependencies{
 		catalog:  loadCatalog,
 		platform: func() (platform.Platform, error) { return platform.Detect(platform.OSSystem{}) },
+		packages: func(p platform.Platform) plan.Querier { return pkgquery.For(platform.OSSystem{}, p.PackageManager) },
 	}
 }
 

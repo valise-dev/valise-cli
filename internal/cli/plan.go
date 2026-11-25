@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
 	"github.com/valise-dev/valise-cli/internal/catalogcheck"
+	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/manifest/tomlfile"
 	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
@@ -17,7 +19,8 @@ import (
 )
 
 func newPlanCommand(global *globalOptions, deps dependencies) *cobra.Command {
-	return &cobra.Command{
+	var noVerify bool
+	cmd := &cobra.Command{
 		Use:   "plan",
 		Short: "Show what unpack would do, without changing anything",
 		Long: `Show what unpack would do on this machine, without changing anything.
@@ -31,14 +34,24 @@ hooks exactly as written (unpack asks a separate confirmation before
 running them) and the sections plan does not handle yet. Steps that run
 as root are shown with sudo.
 
-The package managers are not queried yet: plan does not check that a
-version exists, and a minor version such as "16.4" is chosen when
-unpack runs.
+plan then checks the packages with the package manager, without updating
+its package lists (apt-cache madison with apt; brew info with Homebrew
+and auto-update off, which may still download its formula index if it
+has none cached), and shows the version each one would install. A minor
+version such as "16.4" is resolved to the newest matching version and
+pinned in the install command. Like apt by default, a version from a
+backports suite is chosen only when no other source offers the package,
+or a version of its minor. A package from a third-party
+repository that is not added yet is checked, and its minor version
+chosen, after unpack adds the repository; plan says so next to it.
+--no-verify skips these checks.
 
 Problems go to stderr: errors for what cannot be installed here (a tool
 not available with this package manager, a minor version with brew, a
-repository without packages for this release) and warnings, such as a
-service that cannot be enabled because systemd is not running.
+repository without packages for this release, a package or minor version
+the package manager does not offer) and warnings, such as a service that
+cannot be enabled because systemd is not running, or the package manager
+that could not be queried (the plan is then shown unchecked).
 
 Exit status is 0 when the plan has no errors (warnings allowed), 3 when
 it has errors, 2 when valise.toml is invalid and 1 when the file cannot
@@ -46,15 +59,18 @@ be read, the catalog cannot be loaded or this machine is not supported.`,
 		GroupID: groupAdvanced,
 		Args:    usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runPlan(global.file, deps, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return runPlan(global.file, !noVerify, deps, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
+	cmd.Flags().BoolVar(&noVerify, "no-verify", false, "do not check packages and versions with the package manager")
+	return cmd
 }
 
-// runPlan prints the plan of the manifest at path for the machine of deps:
+// runPlan prints the plan of the manifest at path for the machine of deps,
+// with its packages checked by the package manager when verify is true:
 // the plan to stdout, the diagnostics of the file and the problems of the
 // plan to stderr.
-func runPlan(path string, deps dependencies, stdout, stderr io.Writer) error {
+func runPlan(path string, verify bool, deps dependencies, stdout, stderr io.Writer) error {
 	c, err := deps.catalog()
 	if err != nil {
 		return err
@@ -86,7 +102,12 @@ func runPlan(path string, deps dependencies, stdout, stderr io.Writer) error {
 	}
 
 	pl, problems := plan.Build(m, c, catalog.TargetOf(p), plan.Facts{Systemd: p.Systemd, WSL: p.WSL})
-	printPlan(out, p, pl, problems.HasErrors())
+	if verify {
+		var checkProblems manifest.Issues
+		pl, checkProblems = plan.Verify(pl, deps.packages(p))
+		problems = append(problems, checkProblems...)
+	}
+	printPlan(out, p, pl, problems.HasErrors(), verify)
 	for _, pr := range problems {
 		errOut.printf("%s: %s: %s\n", pr.Severity, termsafe.Escape(pr.Path), termsafe.Escape(pr.Message))
 	}
@@ -101,9 +122,10 @@ func runPlan(path string, deps dependencies, stdout, stderr io.Writer) error {
 
 // printPlan writes the sections of pl that have content, between a header
 // naming the machine and a footer saying nothing changed. Every string is
-// escaped: tool ids and hooks come from the manifest, the rest from the
-// catalog and the machine.
-func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, hasErrors bool) {
+// escaped: tool ids and hooks come from the manifest, versions from the
+// package manager, the rest from the catalog and the machine. verify tells
+// whether the packages were meant to be checked.
+func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, hasErrors, verify bool) {
 	out.printf("%s\n", termsafe.Escape(planHeader(p)))
 	if !pl.HasSteps() {
 		out.printf("\nNothing to install.\n")
@@ -122,12 +144,7 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, hasErrors boo
 		for _, cmd := range pl.Install {
 			out.printf("  %s\n", termsafe.Escape(cmd.String()))
 		}
-		for _, pkg := range pl.Packages {
-			if pkg.MinorPrefix != "" {
-				out.printf("  %s: version %s chosen during unpack\n",
-					termsafe.Escape(pkg.Name), termsafe.Escape(minorPattern(pkg.MinorPrefix)))
-			}
-		}
+		printPackages(out, pl.Packages)
 	}
 	if len(pl.Services) > 0 {
 		out.printf("\nServices:\n")
@@ -151,11 +168,66 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, hasErrors boo
 		out.printf("\nNot planned yet: %s. This version of plan only handles tools and hooks.\n",
 			termsafe.Escape(strings.Join(pl.NotPlanned, ", ")))
 	}
+	if len(pl.Packages) > 0 && !pl.Checked {
+		tool := termsafe.Escape(plan.QueryTool(pl.Target.Manager))
+		if verify {
+			out.printf("\nPackages were not checked with %s; see the warning.\n", tool)
+		} else {
+			out.printf("\nPackages were not checked with %s (--no-verify).\n", tool)
+		}
+	}
 	if hasErrors {
 		out.printf("\nNothing was changed. Fix the errors of this plan before applying it with 'valise unpack', once it is available.\n")
 	} else {
 		out.printf("\nNothing was changed. 'valise unpack' will apply this plan once it is available.\n")
 	}
+}
+
+// printPackages writes, one per line, the packages that have something to
+// show: the version that would be installed, or a note on when it is
+// checked or chosen. Names are aligned.
+func printPackages(out *lineWriter, packages []plan.Package) {
+	type row struct{ name, detail string }
+	var rows []row
+	width := 0
+	for _, pkg := range packages {
+		detail := packageDetail(pkg)
+		if detail == "" {
+			continue
+		}
+		name := termsafe.Escape(pkg.Name)
+		width = max(width, utf8.RuneCountInString(name))
+		rows = append(rows, row{name, detail})
+	}
+	for _, r := range rows {
+		out.printf("  %-*s  %s\n", width, r.name, r.detail)
+	}
+}
+
+// packageDetail is what is shown next to a package, escaped: its version
+// when it was checked, a note otherwise; empty when there is nothing to
+// say.
+func packageDetail(pkg plan.Package) string {
+	minor := ""
+	if pkg.MinorPrefix != "" {
+		minor = "version " + termsafe.Escape(minorPattern(pkg.MinorPrefix)) + " "
+	}
+	switch pkg.Check.Status {
+	case plan.Verified:
+		if pkg.Check.Version == "" {
+			return "(available)"
+		}
+		return termsafe.Escape(pkg.Check.Version)
+	case plan.AfterRepo:
+		if minor != "" {
+			return "(" + minor + "chosen after the repository is added)"
+		}
+		return "(checked after the repository is added)"
+	}
+	if minor != "" {
+		return "(" + minor + "chosen during unpack)"
+	}
+	return ""
 }
 
 // printRepo writes a repository to add with its source and pinned key.
