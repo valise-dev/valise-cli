@@ -2,9 +2,10 @@
 // valise unpack would do on this machine, step by step, without doing it.
 //
 // It is an application-level package like catalogcheck: it bridges the
-// manifest and the catalog domains, and only reads them. It runs nothing and
-// queries no package manager; commands are data (argument vectors) that a
-// presenter shows and, later, unpack runs.
+// manifest and the catalog domains, and only reads them. It runs nothing:
+// commands are data (argument vectors) that a presenter shows and, later,
+// unpack runs. Verify checks the packages against the package manager
+// through a Querier, implemented outside this package.
 package plan
 
 import (
@@ -54,6 +55,9 @@ type Plan struct {
 	// NotPlanned names the manifest sections present in the file that the
 	// plan does not handle yet, such as "shell" or "env_vars".
 	NotPlanned []string
+	// Checked is true when Verify checked Packages against the package
+	// manager; each Package then has its Check.
+	Checked bool
 }
 
 // HasSteps reports whether the plan installs or enables anything.
@@ -76,9 +80,18 @@ type Package struct {
 	// Cask is true when Name is a brew cask.
 	Cask bool
 	// MinorPrefix is the minor or patch version asked for with apt, such as
-	// "16.4"; empty otherwise. unpack picks the newest matching version
-	// apt offers.
+	// "16.4"; empty otherwise. Verify picks the newest matching version apt
+	// offers; when the package comes from a repository not added yet,
+	// unpack picks it after adding the repository.
 	MinorPrefix string
+	// Check is what Verify found about the package; the zero value when
+	// it was not checked.
+	Check Check
+	// versionPath is where problems about the version of the tool point
+	// in the manifest, as Build reports them: "tools.<id>.version" in the
+	// long form, else "tools.<id>". Empty when Build did not make the
+	// package; Verify then uses the path of the tool.
+	versionPath string
 }
 
 // Service is a service to enable and start.

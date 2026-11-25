@@ -75,7 +75,7 @@ type Step struct {
 	// installs the step (plan) must list the versions apt offers
 	// (apt-cache madison) and pick the newest one that starts with
 	// MinorPrefix followed by a component boundary: '.', '-', '~', '+' or
-	// the end of the version. Nothing builds the apt version yet.
+	// the end of the version. plan.Verify does this.
 	MinorPrefix string
 	// Repo is the third-party apt repository to add first, or nil.
 	Repo *ResolvedRepo

@@ -3,10 +3,12 @@ package cli
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
+	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
 )
 
@@ -40,6 +42,40 @@ var trixieSystemd = func() platform.Platform {
 	return p
 }()
 
+// fakePackages answers the package queries of plan from offered, or fails
+// with err. It counts its calls in asked, when set.
+type fakePackages struct {
+	offered map[plan.Query][]plan.Available
+	err     error
+	asked   *int
+}
+
+func (f fakePackages) Available([]plan.Query) (map[plan.Query][]plan.Available, error) {
+	if f.asked != nil {
+		*f.asked++
+	}
+	return f.offered, f.err
+}
+
+// planDeps are the embedded catalog, the machine p and q as its package
+// manager.
+func planDeps(p platform.Platform, q plan.Querier) dependencies {
+	return dependencies{catalog: loadCatalog, platform: fixedPlatform(p), packages: func(platform.Platform) plan.Querier { return q }}
+}
+
+const (
+	debianURI   = "https://deb.debian.org/debian"
+	securityURI = "https://security.debian.org/debian-security"
+)
+
+// trixiePackages are versions of the Debian 13 repositories, without
+// third-party repositories.
+var trixiePackages = map[plan.Query][]plan.Available{
+	{Name: "git"}:          {{Version: "1:2.47.3-0+deb13u1", Source: debianURI}},
+	{Name: "nodejs"}:       {{Version: "20.19.2+dfsg-1+deb13u3", Source: securityURI}, {Version: "20.19.2+dfsg-1+deb13u2", Source: debianURI}},
+	{Name: "redis-server"}: {{Version: "5:8.0.2-3", Source: debianURI}},
+}
+
 func TestPlan(t *testing.T) {
 	t.Parallel()
 	wslNoSystemd := debianTrixie
@@ -47,6 +83,8 @@ func TestPlan(t *testing.T) {
 	tests := []struct {
 		name       string
 		platform   platform.Platform
+		packages   fakePackages
+		args       []string
 		content    string
 		wantCode   int
 		wantStdout []string
@@ -55,6 +93,7 @@ func TestPlan(t *testing.T) {
 		{
 			name:     "full plan",
 			platform: trixieSystemd,
+			packages: fakePackages{offered: trixiePackages},
 			content:  planManifest,
 			wantCode: ExitOK,
 			wantStdout: []string{
@@ -77,7 +116,9 @@ func TestPlan(t *testing.T) {
 				"",
 				"Packages:",
 				"  sudo apt-get install -y --no-install-recommends git nodejs postgresql-16",
-				"  postgresql-16: version 16.4.x chosen during unpack",
+				"  git            1:2.47.3-0+deb13u1",
+				"  nodejs         (checked after the repository is added)",
+				"  postgresql-16  (version 16.4.x chosen after the repository is added)",
 				"",
 				"Services:",
 				"  sudo systemctl enable --now postgresql",
@@ -96,6 +137,7 @@ func TestPlan(t *testing.T) {
 		{
 			name:     "service without systemd on WSL",
 			platform: wslNoSystemd,
+			packages: fakePackages{offered: trixiePackages},
 			content:  "[valise]\nschema = 1\n\n[tools.redis]\nservice = true\n",
 			wantCode: ExitOK,
 			wantStdout: []string{
@@ -103,6 +145,7 @@ func TestPlan(t *testing.T) {
 				"",
 				"Packages:",
 				"  sudo apt-get install -y --no-install-recommends redis-server",
+				"  redis-server  5:8.0.2-3",
 				"",
 				"Nothing was changed. 'valise unpack' will apply this plan once it is available.",
 			},
@@ -114,6 +157,9 @@ func TestPlan(t *testing.T) {
 		{
 			name:     "plan errors",
 			platform: macOS,
+			packages: fakePackages{offered: map[plan.Query][]plan.Available{
+				{Name: "docker-desktop", Cask: true}: {{Version: "4.37.1,178610"}},
+			}},
 			content:  "[valise]\nschema = 1\n\n[tools]\nnode = \"16.4\"\nbuild-essential = \"system\"\ndocker = \"latest\"\n",
 			wantCode: ExitPlanErrors,
 			wantStdout: []string{
@@ -121,6 +167,7 @@ func TestPlan(t *testing.T) {
 				"",
 				"Packages:",
 				"  brew install --cask docker-desktop",
+				"  docker-desktop  4.37.1,178610",
 				"",
 				"Nothing was changed. Fix the errors of this plan before applying it with 'valise unpack', once it is available.",
 			},
@@ -141,6 +188,74 @@ func TestPlan(t *testing.T) {
 			},
 		},
 		{
+			name:     "distribution package not available",
+			platform: trixieSystemd,
+			packages: fakePackages{offered: trixiePackages},
+			content:  "[valise]\nschema = 1\n\n[tools]\ngit = \"latest\"\n\n[tools.docker]\nversion = \"system\"\nservice = true\n",
+			wantCode: ExitPlanErrors,
+			wantStdout: []string{
+				"Plan for Debian GNU/Linux 13 (trixie), apt, systemd",
+				"",
+				"Packages:",
+				"  sudo apt-get install -y --no-install-recommends git",
+				"  git  1:2.47.3-0+deb13u1",
+				"",
+				"Nothing was changed. Fix the errors of this plan before applying it with 'valise unpack', once it is available.",
+			},
+			wantStderr: []string{
+				"error: tools.docker: package docker.io is not available in the configured apt repositories",
+				"the plan has 1 error, 0 warnings",
+			},
+		},
+		{
+			name:     "package manager cannot be queried",
+			platform: trixieSystemd,
+			packages: fakePackages{err: errors.New("apt-cache not found")},
+			content:  "[valise]\nschema = 1\n\n[tools]\ngit = \"latest\"\npostgresql = \"16.4\"\n",
+			wantCode: ExitOK,
+			wantStdout: []string{
+				"Plan for Debian GNU/Linux 13 (trixie), apt, systemd",
+				"",
+				"Repositories to add (sudo):",
+				"  pgdg: PostgreSQL Global Development Group, for postgresql",
+				"    URIs:        https://apt.postgresql.org/pub/repos/apt",
+				"    Suite:       trixie-pgdg",
+				"    Components:  main",
+				"    Key:         https://www.postgresql.org/media/keys/ACCC4CF8.asc",
+				"    Fingerprint: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8",
+				"  sudo apt-get update",
+				"",
+				"Packages:",
+				"  sudo apt-get install -y --no-install-recommends git postgresql-16",
+				"  postgresql-16  (version 16.4.x chosen during unpack)",
+				"",
+				"Packages were not checked with apt-cache; see the warning.",
+				"",
+				"Nothing was changed. 'valise unpack' will apply this plan once it is available.",
+			},
+			wantStderr: []string{
+				"warning: tools: could not check packages with apt-cache: apt-cache not found",
+			},
+		},
+		{
+			name:     "no verify",
+			platform: trixieSystemd,
+			packages: fakePackages{err: errors.New("must not be called")},
+			args:     []string{"--no-verify"},
+			content:  "[valise]\nschema = 1\n\n[tools]\ngit = \"latest\"\ndocker = \"system\"\n",
+			wantCode: ExitOK,
+			wantStdout: []string{
+				"Plan for Debian GNU/Linux 13 (trixie), apt, systemd",
+				"",
+				"Packages:",
+				"  sudo apt-get install -y --no-install-recommends docker.io git",
+				"",
+				"Packages were not checked with apt-cache (--no-verify).",
+				"",
+				"Nothing was changed. 'valise unpack' will apply this plan once it is available.",
+			},
+		},
+		{
 			name:     "nothing to install",
 			platform: trixieSystemd,
 			content:  validManifest,
@@ -158,8 +273,13 @@ func TestPlan(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			path := writeManifest(t, "valise.toml", tt.content)
-			deps := dependencies{catalog: loadCatalog, platform: fixedPlatform(tt.platform)}
-			r := runWith(t, deps, "plan", "-f", path)
+			asked := 0
+			q := tt.packages
+			q.asked = &asked
+			r := runWith(t, planDeps(tt.platform, q), append([]string{"plan", "-f", path}, tt.args...)...)
+			if slices.Contains(tt.args, "--no-verify") && asked > 0 {
+				t.Errorf("--no-verify queried the package manager %d times", asked)
+			}
 			if r.code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d", r.code, tt.wantCode)
 			}
@@ -241,7 +361,7 @@ func TestPlanEscapesControlCharacters(t *testing.T) {
 	evil.Distro.VersionCodename = "trixie\x1b]0;x\x07"
 	path := writeManifest(t, "valise.toml", "[valise]\nschema = 1\n\n[tools]\ngit = \"latest\"\n\n"+
 		"[hooks]\npost_unpack = [\"echo 'done' && printf '%s' \\\"$HOME\\\"\"]\n")
-	r := runWith(t, dependencies{catalog: loadCatalog, platform: fixedPlatform(evil)}, "plan", "-f", path)
+	r := runWith(t, planDeps(evil, fakePackages{offered: trixiePackages}), "plan", "-f", path)
 	if r.code != ExitOK {
 		t.Fatalf("exit code = %d, want %d; stderr:\n%s", r.code, ExitOK, r.stderr)
 	}
@@ -254,11 +374,52 @@ func TestPlanEscapesControlCharacters(t *testing.T) {
 	)
 }
 
+// TestPlanEscapesPackageManagerOutput checks that versions and errors that
+// come from the package manager cannot send control characters to the
+// terminal.
+func TestPlanEscapesPackageManagerOutput(t *testing.T) {
+	t.Parallel()
+	path := writeManifest(t, "valise.toml", "[valise]\nschema = 1\n\n[tools]\ngit = \"latest\"\n")
+	tests := []struct {
+		name     string
+		platform platform.Platform
+		packages fakePackages
+		want     string
+	}{
+		{
+			name:     "version",
+			platform: macOS,
+			packages: fakePackages{offered: map[plan.Query][]plan.Available{{Name: "git"}: {{Version: "2.51.0\x1b[2J\u202e"}}}},
+			want:     `  git  2.51.0\x1b[2J\u202e`,
+		},
+		{
+			name:     "query error",
+			platform: trixieSystemd,
+			packages: fakePackages{err: errors.New("E: bad\x1b]0;x\x07 cache")},
+			want:     `warning: tools: could not check packages with apt-cache: E: bad\x1b]0;x\a cache`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := runWith(t, planDeps(tt.platform, tt.packages), "plan", "-f", path)
+			if r.code != ExitOK {
+				t.Fatalf("exit code = %d, want %d; stderr:\n%s", r.code, ExitOK, r.stderr)
+			}
+			if strings.ContainsAny(r.stdout+r.stderr, "\x1b\x07\u202e") {
+				t.Errorf("output has raw control characters:\n%q", r.stdout+r.stderr)
+			}
+			assertContains(t, "output", r.stdout+r.stderr, tt.want)
+		})
+	}
+}
+
 func TestPlanHelp(t *testing.T) {
 	t.Parallel()
 	r := run(t, "plan", "--help")
 	if r.code != ExitOK {
 		t.Fatalf("exit code = %d, want %d", r.code, ExitOK)
 	}
-	assertContains(t, "stdout", r.stdout, "without changing anything", "Exit status is 0", "3 when", "--file")
+	assertContains(t, "stdout", r.stdout, "without changing anything", "Exit status is 0", "3 when", "--file",
+		"--no-verify", "apt-cache madison")
 }

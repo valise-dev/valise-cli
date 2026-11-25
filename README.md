@@ -58,9 +58,12 @@ Exit status: `0` valid (warnings allowed), `2` invalid file, `1` any other error
 
 `valise plan` shows what `valise unpack` would do on this machine, without changing anything. It validates `valise.toml` like `check`, resolves its tools against the catalog for this machine and prints, in order: the third-party apt repositories to add (with the URL and pinned fingerprint of their signing key) followed by one `apt-get update`, the command that installs the packages, the services to enable, the tools skipped because their `platforms` leave out this system, the hooks exactly as written (`unpack` asks a separate confirmation before running them) and the sections `plan` does not handle yet. Steps that run as root are shown with `sudo`.
 
+`plan` then checks each package with the package manager, without updating its package lists, and shows the version it would install: `apt-cache madison` with apt (it reads only the local lists: the versions of the last `apt-get update`), `brew info --json=v2` with Homebrew (with auto-update and analytics turned off; brew may still download its formula index if it has none cached). A minor version such as `"16.4"` resolves to the newest matching version (`16.4`, `16.4.2` or `16.4-1`, never `16.40`) and is pinned in the install command (`postgresql-16=16.4-2.pgdg13+1`). Like apt by default, a version from a backports suite (such as `trixie-backports`) is chosen only when no other source offers the package, or a version of its minor. A package from a third-party repository that is not configured on this machine yet cannot be checked: `plan` notes that it is checked, and its minor version chosen, after `unpack` adds the repository. `--no-verify` skips these checks.
+
 ```bash
 valise plan                       # plans ./valise.toml
 valise plan -f path/to/other.toml
+valise plan --no-verify           # does not query the package manager
 ```
 
 ```text
@@ -84,7 +87,9 @@ Repositories to add (sudo):
 
 Packages:
   sudo apt-get install -y --no-install-recommends git nodejs postgresql-16
-  postgresql-16: version 16.4.x chosen during unpack
+  git            1:2.47.3-0+deb13u1
+  nodejs         (checked after the repository is added)
+  postgresql-16  (version 16.4.x chosen after the repository is added)
 
 Services:
   sudo systemctl enable --now postgresql
@@ -126,10 +131,10 @@ post_unpack = ["docker ps --format '{{.Names}}'"]
 
 Problems go to stderr as `error: <path>: <message>` or `warning: <path>: <message>`:
 
-- **Errors** make the plan unusable on this machine: a tool not available with its package manager, a minor version with brew, a third-party repository the version needs (`"lts"`, `"16"`) without packages for this release, or `"system"` for a tool the distribution does not ship (such as `vscode`, only in Microsoft's repository).
-- **Warnings** do not: `"latest"` of a tool installed from its own repository falls back to the distribution's package when that repository does not publish this release (`docker` installs `docker.io` instead of `docker-ce`; without a distribution package it is an error), and services are not enabled when systemd is not running (common on WSL), with the command to enable them by hand.
+- **Errors** make the plan unusable on this machine: a tool not available with its package manager, a minor version with brew, a third-party repository the version needs (`"lts"`, `"16"`) without packages for this release, `"system"` for a tool the distribution does not ship (such as `vscode`, only in Microsoft's repository), a package the package manager does not offer (`error: tools.docker: package docker.io is not available in the configured apt repositories`) or a minor version it does not offer (`error: tools.postgresql.version: no 16.4 version of postgresql-16 is available; available: 16.2, 16.3`). A tool with an error is left out of the plan.
+- **Warnings** do not: `"latest"` of a tool installed from its own repository falls back to the distribution's package when that repository does not publish this release (`docker` installs `docker.io` instead of `docker-ce`; without a distribution package it is an error), services are not enabled when systemd is not running (common on WSL), with the command to enable them by hand, and the package manager could not be queried (`warning: tools: could not check packages with apt-cache: <reason>`): the plan is then shown unchecked.
 
-The package managers are not queried yet, so `plan` does not check that a package or version exists; a minor version such as `"16.4"` is picked when `unpack` runs. Only Debian-based Linux with apt and macOS with Homebrew are supported; on any other machine `plan` stops with an error.
+Only Debian-based Linux with apt and macOS with Homebrew are supported; on any other machine `plan` stops with an error.
 
 Exit status: `0` the plan has no errors (warnings allowed), `3` the plan has errors, `2` invalid file, `1` any other error (the file cannot be read, the catalog cannot be loaded, or this machine cannot be detected or is not supported).
 
