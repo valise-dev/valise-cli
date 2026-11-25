@@ -1,9 +1,13 @@
 package platform
 
 import (
+	"errors"
 	"os"
+	"os/exec"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOSSystemOutputRejectsRelativeName(t *testing.T) {
@@ -25,6 +29,80 @@ func TestOSSystemOutputRunsProgram(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(out)); got != "hi" {
 		t.Errorf("Output(%s) = %q, want %q", echo, got, "hi")
+	}
+}
+
+func TestOSSystemOutputWithEnv(t *testing.T) {
+	const env = "/usr/bin/env"
+	if _, err := os.Stat(env); err != nil {
+		t.Skipf("%s not available: %v", env, err)
+	}
+	t.Setenv("VALISE_TEST_INHERITED", "yes")
+	t.Setenv("LC_ALL", "en_US.UTF-8")
+	out, err := (OSSystem{}).OutputWith(CommandOptions{Env: []string{"LC_ALL=C", "VALISE_TEST_ADDED=1"}}, env)
+	if err != nil {
+		t.Fatalf("OutputWith(%s) error: %v", env, err)
+	}
+	vars := strings.Split(strings.TrimSpace(string(out)), "\n")
+	for _, want := range []string{"VALISE_TEST_INHERITED=yes", "VALISE_TEST_ADDED=1", "LC_ALL=C"} {
+		if !slices.Contains(vars, want) {
+			t.Errorf("environment does not contain %q:\n%s", want, out)
+		}
+	}
+	if slices.Contains(vars, "LC_ALL=en_US.UTF-8") {
+		t.Errorf("environment keeps the inherited LC_ALL:\n%s", out)
+	}
+}
+
+func TestOSSystemOutputWithTimeout(t *testing.T) {
+	t.Parallel()
+	const sleep = "/bin/sleep"
+	if _, err := os.Stat(sleep); err != nil {
+		t.Skipf("%s not available: %v", sleep, err)
+	}
+	_, err := (OSSystem{}).OutputWith(CommandOptions{Timeout: 50 * time.Millisecond}, sleep, "10")
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("OutputWith(%s 10) error = %v, want ErrTimeout", sleep, err)
+	}
+	if !strings.Contains(err.Error(), "timed out after 50ms") {
+		t.Errorf("error = %q, want it to say how long it waited", err)
+	}
+}
+
+func TestOSSystemOutputWithRejects(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		opts CommandOptions
+		prog string
+	}{
+		{"relative name", CommandOptions{}, "echo"},
+		{"entry without =", CommandOptions{Env: []string{"LC_ALL"}}, "/bin/echo"},
+		{"entry without name", CommandOptions{Env: []string{"=C"}}, "/bin/echo"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := (OSSystem{}).OutputWith(tt.opts, tt.prog, "hi"); err == nil {
+				t.Errorf("OutputWith(%+v, %q) error = nil, want an error", tt.opts, tt.prog)
+			}
+		})
+	}
+}
+
+func TestOSSystemOutputWithExitError(t *testing.T) {
+	t.Parallel()
+	const sh = "/bin/sh"
+	if _, err := os.Stat(sh); err != nil {
+		t.Skipf("%s not available: %v", sh, err)
+	}
+	_, err := (OSSystem{}).OutputWith(CommandOptions{}, sh, "-c", "echo oops >&2; exit 3")
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		t.Fatalf("error = %v, want an *exec.ExitError", err)
+	}
+	if exitErr.ExitCode() != 3 || strings.TrimSpace(string(exitErr.Stderr)) != "oops" {
+		t.Errorf("exit code %d, stderr %q; want 3 and \"oops\"", exitErr.ExitCode(), exitErr.Stderr)
 	}
 }
 
