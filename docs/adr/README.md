@@ -3,3 +3,4 @@
 | # | Decision | Status | Date |
 |---|---|---|---|
 | [0001](0001-unpack-execution-model.md) | Execution model of `valise unpack` | Accepted | 2026-11-25 |
+| [0002](0002-third-party-repositories.md) | Third-party apt repositories and signals in `valise unpack` | Accepted | 2026-11-25 |

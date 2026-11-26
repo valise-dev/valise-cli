@@ -366,6 +366,37 @@ func TestResolveHandBuilt(t *testing.T) {
 		{"system without a distribution package", "editor", system(), bookworm, catalog.ErrNoDistroPackage,
 			`editor has no package in the distribution repositories; use "latest" to install editor from repository old`},
 	}
+	// "latest" from a repository without the architecture falls back to the
+	// distribution package too.
+	bookwormARM := bookworm
+	bookwormARM.Arch = "arm64"
+	step, err = c.Resolve("cli", latest(), bookwormARM)
+	if err != nil {
+		t.Fatalf("Resolve(cli, bookworm arm64) error: %v", err)
+	}
+	checkStep(t, step, "cli", bookwormARM, wantStep{pkg: "cli-distro", warnings: []string{
+		"old has no packages for arm64 (it publishes amd64); installing cli-distro from the distribution repositories instead",
+	}})
+	bookwormAMD := bookworm
+	bookwormAMD.Arch = "amd64"
+	if step, err = c.Resolve("db", prefix("15"), bookwormAMD); err != nil || step.Repo == nil {
+		t.Errorf("Resolve(db 15, bookworm amd64) = %+v, %v; want the repository", step, err)
+	}
+
+	errorTests = append(errorTests, []struct {
+		name    string
+		id      string
+		req     catalog.Request
+		target  catalog.Target
+		wantErr error
+		wantMsg string
+	}{
+		{"repo without the architecture", "db", prefix("15"), bookwormARM, catalog.ErrRepoArch,
+			"old has no packages for arm64 (it publishes amd64)"},
+		{"latest without the architecture nor a distribution package", "editor", latest(), bookwormARM, catalog.ErrRepoArch,
+			"old has no packages for arm64 (it publishes amd64), and editor has no package in the distribution repositories; " +
+				"remove the tool on this machine"},
+	}...)
 	for _, tt := range errorTests {
 		_, err := c.Resolve(tt.id, tt.req, tt.target)
 		if !errors.Is(err, tt.wantErr) || err.Error() != tt.wantMsg {
@@ -383,5 +414,12 @@ func TestTargetOf(t *testing.T) {
 	}
 	if got := catalog.TargetOf(p); got != noble {
 		t.Errorf("TargetOf() = %+v, want %+v", got, noble)
+	}
+	// The architecture is the one dpkg gave, not the one of valise.
+	p.Arch, p.DebArch = "arm64", "armhf"
+	want := noble
+	want.Arch = "armhf"
+	if got := catalog.TargetOf(p); got != want {
+		t.Errorf("TargetOf(armhf) = %+v, want %+v", got, want)
 	}
 }

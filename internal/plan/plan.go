@@ -33,8 +33,12 @@ type Plan struct {
 	// Target is the platform the plan is for.
 	Target catalog.Target
 	// Repos are the third-party apt repositories to add, each once. Adding
-	// one needs root.
+	// one needs root: unpack writes the files of RepoFiles.
 	Repos []Repo
+	// Configured are the repositories the tools need that are already
+	// configured on this machine, so they are not added again; see
+	// WithoutConfiguredRepos.
+	Configured []Repo
 	// Update refreshes the apt package lists after adding Repos. It is nil
 	// when no repository is added.
 	Update *Command
@@ -68,8 +72,10 @@ func (p Plan) HasSteps() bool {
 
 // Steps returns the commands of the plan in the order unpack runs them:
 // apt-get update when repositories are added, the install commands, then
-// the commands that enable services. Adding the repositories themselves
-// comes before them and is not a command of this list.
+// the commands that enable services. Writing the files that add the
+// repositories (RepoFiles) comes before them and is not a command of this
+// list: unpack writes each file with KeyringDirCommand and
+// InstallFileCommand, giving its content on standard input.
 func (p Plan) Steps() []Command {
 	var steps []Command
 	if p.Update != nil {

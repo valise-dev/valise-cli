@@ -58,7 +58,7 @@ func testDependencies() dependencies {
 
 // debianTrixie is a supported Linux machine.
 var debianTrixie = platform.Platform{
-	OS: platform.OSLinux, Arch: "amd64",
+	OS: platform.OSLinux, Arch: "amd64", DebArch: "amd64",
 	Distro:         platform.Distro{ID: "debian", Name: "Debian GNU/Linux", VersionID: "13", VersionCodename: "trixie"},
 	PackageManager: platform.PackageManager{Name: platform.ManagerAPT, Path: "/usr/bin/apt-get", Supported: true},
 }

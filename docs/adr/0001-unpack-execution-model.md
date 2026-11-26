@@ -87,3 +87,4 @@ There are also some constraints:
 ## Notes
 
 - 2026-11-25: without a terminal, unpack checks sudo with `sudo -n true` instead of `sudo -v`, because `sudo -v` needs a password whenever any matching sudoers entry is not NOPASSWD (verifypw=all). When `sudo -n true` fails it tries `sudo -n -v`, which works with least-privilege rules that allow only the programs unpack runs, all NOPASSWD, and that do not allow `true`; it refuses only when both fail, and skips `sudo -n true` when `true` cannot run as root. Every step then runs with `sudo -n`, so a step whose rule needs a password fails at once instead of trying to ask.
+- 2026-11-25: [ADR 0002](0002-third-party-repositories.md) (Proposed) covers the first two follow-ups: unpack adds third-party repositories, and handles SIGINT and SIGTERM with a summary and `sudo -k`, so the Ctrl-C limitation above no longer applies once it is accepted. The refusal of plans with repositories is removed.

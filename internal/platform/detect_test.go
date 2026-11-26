@@ -387,3 +387,75 @@ func TestDetectSystemd(t *testing.T) {
 		})
 	}
 }
+
+func TestDetectDebArch(t *testing.T) {
+	t.Parallel()
+	fx := fixtureLoader(t)
+	debian := map[string]string{etcOSRelease: fx("debian-12")}
+	withDpkg := map[string]string{"apt-get": "/usr/bin/apt-get", "dpkg": "/usr/bin/dpkg"}
+	const printArch = "/usr/bin/dpkg --print-architecture"
+	tests := []struct {
+		name         string
+		sys          fakeSystem
+		want         string
+		wantFallback string
+	}{
+		{
+			name: "dpkg names the architecture of the system, not of valise",
+			sys: fakeSystem{goos: "linux", goarch: "arm64", files: debian, onPath: withDpkg,
+				outputs: map[string]string{printArch: "armhf\n"}},
+			want: "armhf",
+		},
+		{
+			name: "without dpkg, the architecture of valise",
+			sys: fakeSystem{goos: "linux", goarch: "arm", files: debian,
+				onPath: map[string]string{"apt-get": "/usr/bin/apt-get"}},
+			want: "armhf", wantFallback: "dpkg --print-architecture: exec: \"dpkg\": executable file not found in $PATH",
+		},
+		{
+			name: "dpkg fails",
+			sys:  fakeSystem{goos: "linux", goarch: "mips64le", files: debian, onPath: withDpkg},
+			want: "mips64el", wantFallback: "dpkg --print-architecture: exec: \"/usr/bin/dpkg\": executable file not found in $PATH",
+		},
+		{
+			name: "dpkg prints something else",
+			sys: fakeSystem{goos: "linux", goarch: "amd64", files: debian, onPath: withDpkg,
+				outputs: map[string]string{printArch: "amd64\nSigned-By: /tmp/key\n"}},
+			want: "amd64", wantFallback: `dpkg --print-architecture: unexpected output "amd64\nSigned-By: /tmp/key"`,
+		},
+		{
+			name: "not asked without apt",
+			sys: fakeSystem{goos: "linux", goarch: "amd64", files: map[string]string{etcOSRelease: fx("fedora-41")},
+				onPath: map[string]string{"dnf": "/usr/bin/dnf", "dpkg": "/usr/bin/dpkg"}, outputs: map[string]string{printArch: "amd64"}},
+		},
+		{
+			name: "not asked on macOS",
+			sys: fakeSystem{goos: "darwin", goarch: "arm64",
+				onPath: map[string]string{"brew": "/opt/homebrew/bin/brew", "dpkg": "/usr/bin/dpkg"}, outputs: map[string]string{printArch: "arm64"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			p, err := Detect(tt.sys)
+			if err != nil {
+				t.Fatalf("Detect() error: %v", err)
+			}
+			if p.DebArch != tt.want || p.DebArchFallback != tt.wantFallback {
+				t.Errorf("DebArch, DebArchFallback = %q, %q; want %q, %q", p.DebArch, p.DebArchFallback, tt.want, tt.wantFallback)
+			}
+		})
+	}
+}
+
+func TestDebianArch(t *testing.T) {
+	t.Parallel()
+	for goarch, want := range map[string]string{
+		"amd64": "amd64", "arm64": "arm64", "arm": "armhf", "386": "i386", "ppc64le": "ppc64el",
+		"mips64le": "mips64el", "mipsle": "mipsel", "riscv64": "riscv64", "s390x": "s390x", "": "",
+	} {
+		if got := DebianArch(goarch); got != want {
+			t.Errorf("DebianArch(%q) = %q, want %q", goarch, got, want)
+		}
+	}
+}

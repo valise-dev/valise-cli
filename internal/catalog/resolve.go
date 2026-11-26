@@ -52,12 +52,17 @@ type Target struct {
 	// Codename is the release codename of the distribution, such as
 	// "trixie". It selects third-party apt repositories; it may be empty.
 	Codename string
+	// Arch is the Debian architecture of the machine, such as "amd64" or
+	// "armhf". A third-party apt repository must publish packages for it.
+	// Empty means unknown: the architectures of repositories are then not
+	// checked.
+	Arch string
 }
 
 // TargetOf returns the target of a detected platform: its package manager,
-// operating system and release codename.
+// operating system, release codename and Debian architecture.
 func TargetOf(p platform.Platform) Target {
-	return Target{Manager: p.PackageManager.Name, OS: p.OS, Codename: p.Distro.VersionCodename}
+	return Target{Manager: p.PackageManager.Name, OS: p.OS, Codename: p.Distro.VersionCodename, Arch: p.DebArch}
 }
 
 // Step is how one tool is installed on a target.
@@ -130,6 +135,10 @@ var (
 	// has no package for the tool (no apt.distro); otherwise it falls back
 	// to that package with a warning.
 	ErrRepoRelease = errors.New("repository has no packages for this release")
+	// ErrRepoArch means the third-party repository the request needs does
+	// not publish packages for the architecture of the target. "latest"
+	// from a repository falls back to apt.distro as with ErrRepoRelease.
+	ErrRepoArch = errors.New("repository has no packages for this architecture")
 	// ErrNoDistroPackage means "system" was asked with apt for a tool that
 	// only comes from its third-party repository: apt.latest is "repo" and
 	// there is no apt.distro.
@@ -192,7 +201,7 @@ func (c *Catalog) Resolve(id string, req Request, target Target) (Step, error) {
 	var step Step
 	switch target.Manager {
 	case platform.ManagerAPT:
-		step, err = c.resolveAPT(t, req, target.Codename)
+		step, err = c.resolveAPT(t, req, target)
 	default: // brew: Supports accepts no other manager.
 		step, err = resolveBrew(t, req)
 	}
@@ -276,7 +285,7 @@ func (t Tool) majorOf(req Request) (major string, minor, ok bool) {
 	}
 }
 
-func (c *Catalog) resolveAPT(t Tool, req Request, codename string) (Step, error) {
+func (c *Catalog) resolveAPT(t Tool, req Request, target Target) (Step, error) {
 	a := t.APT
 	step := Step{ToolID: t.ID, Manager: platform.ManagerAPT, Package: a.Package}
 	major, minor, versioned := t.majorOf(req)
@@ -291,7 +300,7 @@ func (c *Catalog) resolveAPT(t Tool, req Request, codename string) (Step, error)
 			}
 			step.Package = pkg
 		case t.kind(req) == RequestLatest && a.Latest == LatestFromRepo:
-			return c.latestFromRepo(t, step, codename)
+			return c.latestFromRepo(t, step, target)
 		}
 		return step, nil
 	}
@@ -306,24 +315,28 @@ func (c *Catalog) resolveAPT(t Tool, req Request, codename string) (Step, error)
 	if a.Repo == "" {
 		return step, nil
 	}
-	return c.withRepo(step, a.Repo, codename, major)
+	return c.withRepo(step, a.Repo, target, major)
 }
 
 // latestFromRepo adds the repository of t to step, which installs "latest"
-// from it. When the repository does not publish the release codename, step
-// installs the distribution package instead, without repository, and gets a
-// warning (catalog spec §4); without a distribution package that is an
-// error.
-func (c *Catalog) latestFromRepo(t Tool, step Step, codename string) (Step, error) {
-	withRepo, err := c.withRepo(step, t.APT.Repo, codename, "")
-	if !errors.Is(err, ErrRepoRelease) {
+// from it. When the repository does not publish the release codename or
+// the architecture of target, step installs the distribution package
+// instead, without repository, and gets a warning (catalog spec §4);
+// without a distribution package that is an error.
+func (c *Catalog) latestFromRepo(t Tool, step Step, target Target) (Step, error) {
+	withRepo, err := c.withRepo(step, t.APT.Repo, target, "")
+	byArch := errors.Is(err, ErrRepoArch)
+	if !byArch && !errors.Is(err, ErrRepoRelease) {
 		return withRepo, err
 	}
 	distro, ok := t.DistroPackage()
 	if !ok {
-		return Step{}, resolveErrorf(t.ID, ErrRepoRelease,
-			"%s, and %s has no package in the distribution repositories; use a release the repository supports or remove the tool",
-			err, t.ID)
+		sentinel, advice := ErrRepoRelease, "use a release the repository supports or remove the tool"
+		if byArch {
+			sentinel, advice = ErrRepoArch, "remove the tool on this machine"
+		}
+		return Step{}, resolveErrorf(t.ID, sentinel,
+			"%s, and %s has no package in the distribution repositories; %s", err, t.ID, advice)
 	}
 	step.Package = distro
 	step.Warnings = append(step.Warnings, fmt.Sprintf(
@@ -331,13 +344,18 @@ func (c *Catalog) latestFromRepo(t Tool, step Step, codename string) (Step, erro
 	return step, nil
 }
 
-// withRepo adds the repository id, resolved for codename and major, to
-// step.
-func (c *Catalog) withRepo(step Step, id, codename, major string) (Step, error) {
+// withRepo adds the repository id, resolved for the codename and the
+// architecture of target and for major, to step.
+func (c *Catalog) withRepo(step Step, id string, target Target, major string) (Step, error) {
 	r, ok := c.Repo(id)
 	if !ok {
 		// Build rejects references to missing repositories.
 		return Step{}, resolveErrorf(step.ToolID, ErrUnavailable, "%s needs repository %q, which is not in the catalog", step.ToolID, id)
+	}
+	codename := target.Codename
+	if target.Arch != "" && !slices.Contains(r.Source.Architectures, target.Arch) {
+		return Step{}, resolveErrorf(step.ToolID, ErrRepoArch, "%s has no packages for %s (it publishes %s)",
+			id, target.Arch, strings.Join(r.Source.Architectures, ", "))
 	}
 	release := codename
 	if release == "" {

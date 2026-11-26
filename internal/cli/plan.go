@@ -27,12 +27,16 @@ func newPlanCommand(global *globalOptions, deps dependencies) *cobra.Command {
 
 plan reads valise.toml, resolves its tools against the tool catalog for
 this machine and prints, in order: the third-party apt repositories to
-add (with their signing key fingerprint) and the apt-get update after
-them, the commands that install the packages, the services to enable,
-the tools skipped because their platforms leave out this system, the
-hooks exactly as written (unpack asks a separate confirmation, or needs
---allow-hooks without a terminal, before running them) and the sections
-plan does not handle yet. Steps that run as root are shown with sudo.
+add (with their signing key fingerprint and the keyring and deb822
+source files unpack writes for them, /etc/apt/keyrings/valise-<id>.gpg
+and /etc/apt/sources.list.d/valise-<id>.sources) and the apt-get update
+after them, the repositories already configured on this machine, which
+are not added again, the commands that install the packages, the
+services to enable, the tools skipped because their platforms leave out
+this system, the hooks exactly as written (unpack asks a separate
+confirmation, or needs --allow-hooks without a terminal, before running
+them) and the sections plan does not handle yet. Steps that run as root
+are shown with sudo.
 
 plan then checks the packages with the package manager, without updating
 its package lists (apt-cache madison with apt; brew info with Homebrew
@@ -41,15 +45,21 @@ has none cached), and shows the version each one would install. A minor
 version such as "16.4" is resolved to the newest matching version and
 pinned in the install command. Like apt by default, a version from a
 backports suite is chosen only when no other source offers the package,
-or a version of its minor. A package from a third-party
-repository that is not added yet is checked, and its minor version
-chosen, after unpack adds the repository; plan says so next to it.
---no-verify skips these checks.
+or a version of its minor. A package from a third-party repository that
+is not added yet is checked, and its minor version chosen, after unpack
+adds the repository; plan says so next to it. A repository whose
+packages apt already offers from its URIs is already configured: it is
+listed apart and not added again. A repository must publish packages for
+the architecture of this machine, as dpkg --print-architecture prints it
+(when dpkg cannot run, the one valise was built for, with a warning).
+--no-verify skips these checks, so every repository the tools need is
+listed to add.
 
 Problems go to stderr: errors for what cannot be installed here (a tool
 not available with this package manager, a minor version with brew, a
-repository without packages for this release, a package or minor version
-the package manager does not offer) and warnings, such as a service that
+repository without packages for this release or architecture, a package
+or minor version the package manager does not offer) and warnings, such
+as "latest" falling back to the distribution package, a service that
 cannot be enabled because systemd is not running, or the package manager
 that could not be queried (the plan is then shown unchecked).
 
@@ -128,10 +138,16 @@ func makePlan(path string, verify bool, unsupported string, deps dependencies, e
 	}
 
 	pl, problems := plan.Build(m, c, catalog.TargetOf(p), plan.Facts{Systemd: p.Systemd, WSL: p.WSL})
+	// Only the sources of the repositories name the architecture.
+	if p.DebArchFallback != "" && len(pl.Repos) > 0 {
+		errOut.printf("warning: cannot get the architecture of this machine (%s); using %s, the one valise was built for\n",
+			termsafe.Escape(p.DebArchFallback), termsafe.Escape(p.DebArch))
+	}
 	if verify {
 		var checkProblems manifest.Issues
 		pl, checkProblems = plan.Verify(pl, deps.packages(p))
 		problems = append(problems, checkProblems...)
+		pl = pl.WithoutConfiguredRepos()
 	}
 	return planned{platform: p, plan: pl, problems: problems}, nil
 }
@@ -169,6 +185,12 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 		}
 		if pl.Update != nil {
 			out.printf("  %s\n", termsafe.Escape(pl.Update.String()))
+		}
+	}
+	if len(pl.Configured) > 0 {
+		out.printf("\nRepositories already configured on this machine, not added again:\n")
+		for _, r := range pl.Configured {
+			out.printf("  %s: %s, for %s\n", termsafe.Escape(r.ID), termsafe.Escape(r.Name), termsafe.Escape(strings.Join(r.Tools, ", ")))
 		}
 	}
 	if len(pl.Install) > 0 {
@@ -270,6 +292,7 @@ func printRepo(out *lineWriter, r plan.Repo) {
 	out.printf("    Components:  %s\n", termsafe.Escape(strings.Join(r.Components, " ")))
 	out.printf("    Key:         %s\n", termsafe.Escape(r.Key.URL))
 	out.printf("    Fingerprint: %s\n", termsafe.Escape(r.Key.Fingerprint))
+	out.printf("    Files:       %s, %s\n", termsafe.Escape(r.KeyringPath()), termsafe.Escape(r.SourcesPath()))
 }
 
 // planHeader names the machine the plan is for, such as

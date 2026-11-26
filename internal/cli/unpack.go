@@ -1,17 +1,24 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
+	"github.com/valise-dev/valise-cli/internal/repokey"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
 )
 
@@ -38,23 +45,49 @@ func newUnpackCommand(global *globalOptions, deps dependencies) *cobra.Command {
 		Short: "Install and configure everything in valise.toml, after confirmation",
 		Long: `Install and configure everything in valise.toml.
 
-unpack makes the same plan as 'valise plan', shows it, lists the steps
-that run as root with sudo, with the absolute path of each program, and
-asks "Apply this plan? [y/N]" before changing anything; --yes skips this
-question. It then runs the steps in order: the commands that install the
-packages, then the ones that enable services. When a step needs root,
-sudo asks for your password once, before the first step (sudo -v), and
-its cached credentials are dropped (sudo -k) after the last step that
-needs root, whether it succeeded or failed. When standard input is not a
-terminal, sudo never asks: unpack checks it with sudo -n true and, when
-that fails, sudo -n -v, refuses before changing anything when both fail,
-and runs every step with sudo -n. sudo and the programs it runs are
-taken only from /usr/sbin, /usr/bin, /sbin and /bin, never from PATH,
-and only when root owns them, the symbolic links to them and every
-directory on the way, and nobody else may write them. Every command runs
-without a shell, by absolute path, connected to your terminal. unpack
-stops at the first step that fails and lists the steps done, failed and
-not run; nothing is rolled back.
+unpack makes the same plan as 'valise plan', shows it, lists the files
+it writes and the steps that run as root with sudo, with the absolute
+path of each program, and asks "Apply this plan? [y/N]" before changing
+anything; --yes skips this question. It then runs the steps in order:
+the ones that add third-party apt repositories and apt-get update, the
+commands that install the packages, then the ones that enable services.
+When a step needs root, sudo asks for your password once, before the
+first step (sudo -v), and its cached credentials are dropped (sudo -k)
+after the last step that needs root, whether it succeeded or failed.
+When standard input is not a terminal, sudo never asks: unpack checks it
+with sudo -n true and, when that fails, sudo -n -v, refuses before
+changing anything when both fail, and runs every step with sudo -n.
+sudo and the programs it runs are taken only from
+/usr/sbin, /usr/bin, /sbin and /bin, never from PATH, and only when root
+owns them, the symbolic links to them and every directory on the way,
+and nobody else may write them. Every command runs without a shell, by absolute path,
+connected to your terminal. unpack stops at the first step that fails and lists the
+steps done, failed and not run; nothing is rolled back.
+
+Third-party apt repositories: after you confirm, and before any step
+runs, unpack downloads the signing key of each repository over HTTPS
+(30 seconds and 1 MiB at most, no redirect to plain HTTP) and keeps only
+the key whose fingerprint is the one pinned in the catalog, which the
+plan shows; any other key in the file is discarded. When a download
+fails, or no key, more than one key, a revoked key or an expired key
+matches, nothing is changed. It writes the keyring and a deb822 source
+(Types, URIs, Suites, Components, the architecture of this machine as
+dpkg --print-architecture prints it, and Signed-By) as root with
+'install ... /dev/stdin <file>', giving the content on standard input from
+memory: /etc/apt/keyrings/valise-<id>.gpg and
+/etc/apt/sources.list.d/valise-<id>.sources, mode 0644. It then reads
+them back; when one is not a regular file holding what it wrote, it
+removes the valise-* files it wrote with sudo rm and stops before apt-get
+update. The plan shows the content of each source before you confirm.
+A repository that is already configured on this machine (apt offers its packages from its URIs) is not added again; when the
+packages were not checked (--no-verify, or the package manager could not
+be queried), unpack cannot tell and warns before the confirmation. After
+apt-get update, unpack checks the packages of the new repositories,
+chooses the minor versions asked for and pins them in the install
+command; when a package is not offered, it stops before installing, and
+the repositories added stay. When writing the files or apt-get update
+fails or is interrupted, the files stay too, and unpack shows the sudo rm
+command that removes them.
 
 apt-get install runs with --no-remove: it stops instead of removing a
 package that conflicts. unpack runs apt-get update only when it adds
@@ -74,24 +107,28 @@ only hooks needs no --yes: the hooks have their own confirmation. Before
 each question, what was typed ahead in the terminal is discarded.
 
 unpack refuses, before changing anything, when it runs as root, when
-valise.toml is invalid, when the plan has errors, when the plan adds
-third-party apt repositories (this version cannot add them yet: use
-"system" or remove the tool), when sudo or a program it runs fails the
-checks above and, when there are steps to run, when standard input is not
-a terminal and --yes is not given. Sections other than tools and hooks
-are not applied yet.
+valise.toml is invalid, when the plan has errors, when sudo or a program
+it runs fails the checks above and, when there are steps to run, when
+standard input is not a terminal and --yes is not given. Sections other
+than tools and hooks are not applied yet.
 
-Ctrl-C stops unpack and the program it runs at once: this version prints
-no summary of the steps done and does not drop the sudo credentials then
-(run 'sudo -k' yourself).
+Ctrl-C (SIGINT) or SIGTERM: at a question, it cancels and nothing is
+changed. While a step or a hook runs, the program gets Ctrl-C from the
+terminal, and unpack passes SIGTERM on to it (sudo passes it on to the
+program it runs); unpack waits for the program to end, then stops: it
+lists the steps done, interrupted and not run, and drops the sudo
+credentials (sudo -k) when a step used sudo. A hook gets SIGTERM through
+its shell only: programs the hook started may keep running.
 
 On servers, a security checkpoint will ask how to handle ports, firewall
 and network; in non-interactive mode it will need --security, which is
 accepted but not used yet.
 
 Exit status is 0 when the plan was applied or the confirmation declined,
-3 when the plan has errors or adds repositories, 2 when valise.toml is
-invalid and 1 when a step or a hook fails or unpack cannot run.`,
+3 when the plan has errors (also when a package of a new repository is
+not offered after adding it), 2 when valise.toml is invalid, 130 after
+Ctrl-C (SIGINT), 143 after SIGTERM and 1 when a step or a hook fails or
+unpack cannot run.`,
 		Example: `  valise unpack
   valise unpack -f path/to/valise.toml
   valise unpack --yes                  # in a script: hooks are skipped
@@ -115,7 +152,8 @@ invalid and 1 when a step or a hook fails or unpack cannot run.`,
 
 // runUnpack applies the plan of the manifest at path to the machine of
 // deps, as opts says. The plan, the progress and the programs it runs
-// write to stdout and stderr.
+// write to stdout and stderr. SIGINT and SIGTERM do not end valise while
+// it runs: unpack stops at the next safe point and says what was done.
 func runUnpack(path string, opts unpackOptions, deps dependencies, stdout, stderr io.Writer) error {
 	if deps.euid() == 0 {
 		return &failure{
@@ -128,6 +166,11 @@ func runUnpack(path string, opts unpackOptions, deps dependencies, stdout, stder
 		opts: opts, deps: deps, interactive: deps.interactive(),
 		stdout: stdout, stderr: stderr,
 		out: &lineWriter{w: stdout}, errOut: &lineWriter{w: stderr},
+	}
+	if deps.signals != nil {
+		signals, stop := deps.signals()
+		defer stop()
+		u.signals = signals
 	}
 	return u.run(path)
 }
@@ -145,6 +188,19 @@ type unpacker struct {
 	// sudoDropped is true when the last program run was a successful
 	// sudo -k: nothing ran since the sudo credentials were dropped.
 	sudoDropped bool
+	// planned is the plan being applied. Checking the packages after
+	// adding repositories updates it.
+	planned planned
+	// signals receives SIGINT and SIGTERM; nil when none can arrive.
+	signals <-chan os.Signal
+	// caught is the first signal received, nil before any.
+	caught os.Signal
+	// files are the files that add repositories, in the order written.
+	files []plan.RepoFile
+	// contents is the content of each of files, by path, once its key is
+	// downloaded: what is written as root, from memory, and what each file
+	// must hold when it is read back.
+	contents map[string][]byte
 }
 
 // step is a command of the plan ready to run.
@@ -160,20 +216,38 @@ type step struct {
 	// sudoOptions are the options given to sudo before the program, for a
 	// command that runs as root.
 	sudoOptions []string
+	// updatesLists is true for apt-get update after adding repositories:
+	// the packages of the repositories are checked again after it.
+	updatesLists bool
+	// writes is the path of the repository file the step writes as root,
+	// whose content it reads on standard input; empty for other steps.
+	writes string
+	// checksFiles is true for the last write of a repository file as
+	// root: the files written are read back after it, before apt-get
+	// update.
+	checksFiles bool
+	// leavesFiles is true for the steps that write the repository files
+	// and apt-get update after them: when unpack stops at or right after
+	// one, the files written stay and the hint says how to remove them.
+	leavesFiles bool
 }
+
+// errInterrupted means a signal arrived while unpack waited for an answer.
+var errInterrupted = errors.New("interrupted")
 
 func (u *unpacker) run(path string) error {
 	planned, err := u.prepare(path)
 	if err != nil {
 		return err
 	}
+	u.planned = planned
 	pl := planned.plan
 	if !pl.HasSteps() && len(pl.Hooks) == 0 {
 		u.out.printf("\nNothing was changed.\n")
 		return u.writeErr()
 	}
 	if pl.HasSteps() {
-		applied, err := u.applySteps(pl.Steps(), planned.platform.PackageManager, len(pl.Hooks))
+		applied, err := u.applySteps()
 		if err != nil || !applied {
 			return errors.Join(err, u.writeErr())
 		}
@@ -202,30 +276,13 @@ func (u *unpacker) prepare(path string) (planned, error) {
 		// The exit code alone tells the plan has errors, even if a write failed.
 		return planned, &failure{code: ExitPlanErrors}
 	}
-	if repos := planned.plan.Repos; len(repos) > 0 {
-		return planned, &failure{
-			code: ExitPlanErrors,
-			err: fmt.Errorf("the plan adds third-party apt repositories, for %s; nothing was changed",
-				strings.Join(repoTools(repos), ", ")),
-			hint: `third-party repositories are not supported by unpack yet; use "system" or remove the tool`,
-		}
-	}
 	return planned, nil
 }
 
-// repoTools returns the ids of the tools that need repos, sorted, each once.
-func repoTools(repos []plan.Repo) []string {
-	var tools []string
-	for _, r := range repos {
-		tools = append(tools, r.Tools...)
-	}
-	slices.Sort(tools)
-	return slices.Compact(tools)
-}
-
-// applySteps confirms and runs the commands of the plan, in order. applied
-// is false when the user declined; hooks is how many hooks follow.
-func (u *unpacker) applySteps(commands []plan.Command, pm platform.PackageManager, hooks int) (applied bool, err error) {
+// applySteps confirms and runs the steps of the plan, in order: the ones
+// that add repositories, then the commands of the plan. applied is false
+// when the user declined.
+func (u *unpacker) applySteps() (applied bool, err error) {
 	if !u.opts.yes && !u.interactive {
 		return false, &failure{
 			code: ExitError,
@@ -233,10 +290,29 @@ func (u *unpacker) applySteps(commands []plan.Command, pm platform.PackageManage
 			hint: "pass --yes to apply the plan without asking",
 		}
 	}
-	steps, sudo, err := u.resolve(commands, pm)
+	pl := u.planned.plan
+	files, err := pl.RepoFiles()
+	if err != nil {
+		return false, &failure{code: ExitError, err: fmt.Errorf("cannot add the repositories: %w; nothing was changed", err)}
+	}
+	u.files = files
+	repoSteps := repoCommands(files)
+	steps, sudo, err := u.resolve(append(repoSteps, pl.Steps()...), u.planned.platform.PackageManager)
 	if err != nil {
 		return false, err
 	}
+	if len(repoSteps) > 0 {
+		// The first step creates the keyring directory; each file follows.
+		for i, f := range files {
+			steps[i+1].writes, steps[i+1].leavesFiles = f.Path, true
+		}
+		steps[len(repoSteps)-1].checksFiles = true
+	}
+	if pl.Update != nil {
+		steps[len(repoSteps)].updatesLists = true
+		steps[len(repoSteps)].leavesFiles = len(files) > 0
+	}
+	u.printFiles(files)
 	var check sudoCheck
 	if sudo != "" {
 		check = u.checkSudo()
@@ -247,12 +323,21 @@ func (u *unpacker) applySteps(commands []plan.Command, pm platform.PackageManage
 			}
 		}
 	}
+	if len(pl.Repos) > 0 && !pl.Checked {
+		u.errOut.printf("warning: the packages were not checked, so unpack cannot tell whether these repositories " +
+			"are already configured on this machine; adding one that is, with another keyring, " +
+			"can make apt-get update fail with conflicting Signed-By values\n")
+	}
 	// Never apply a plan that could not be shown.
 	if err := u.writeErr(); err != nil {
 		return false, err
 	}
 	if !u.opts.yes {
 		ok, err := u.confirm("Apply this plan?")
+		if errors.Is(err, errInterrupted) {
+			u.out.printf("Interrupted. Nothing was changed.\n")
+			return false, u.interruptedFailure("nothing was changed")
+		}
 		if err != nil || !ok {
 			if err == nil {
 				u.out.printf("Cancelled. Nothing was changed.\n")
@@ -260,19 +345,259 @@ func (u *unpacker) applySteps(commands []plan.Command, pm platform.PackageManage
 			return false, err
 		}
 	}
-	if err := u.runSteps(steps, sudo, check, hooks); err != nil {
+	if err := u.loadContents(files); err != nil {
+		return false, err
+	}
+	if err := u.runSteps(steps, sudo, check, len(pl.Hooks)); err != nil {
 		return false, err
 	}
 	u.out.printf("\nPlan applied.\n")
 	return true, nil
 }
 
+// repoCommands returns the commands that write files as root, each from
+// its content given on standard input: first the keyring directory, then
+// each file. None without files.
+func repoCommands(files []plan.RepoFile) []plan.Command {
+	if len(files) == 0 {
+		return nil
+	}
+	cmds := []plan.Command{plan.KeyringDirCommand()}
+	for _, f := range files {
+		cmds = append(cmds, plan.InstallFileCommand(f.Path))
+	}
+	return cmds
+}
+
+// printFiles lists the files that add repositories, with the content of
+// the sources and where each key comes from.
+func (u *unpacker) printFiles(files []plan.RepoFile) {
+	if len(files) == 0 {
+		return
+	}
+	u.out.printf("\nFiles to write (sudo):\n")
+	for _, f := range files {
+		u.out.printf("  %s\n", termsafe.Escape(f.Path))
+		if f.Kind == plan.KeyringFile {
+			u.out.printf("    the key %s only, downloaded from %s before the first step\n",
+				termsafe.Escape(f.Repo.Key.Fingerprint), termsafe.Escape(f.Repo.Key.URL))
+			continue
+		}
+		for line := range strings.Lines(f.Content) {
+			u.out.printf("    %s\n", termsafe.Escape(strings.TrimSuffix(line, "\n")))
+		}
+	}
+}
+
+// loadContents downloads the keys of the repositories, keeps only the key
+// with the pinned fingerprint of each, and keeps in memory the content of
+// every file, which the steps write as root. Nothing has changed on the
+// machine when it fails.
+func (u *unpacker) loadContents(files []plan.RepoFile) error {
+	if len(files) == 0 {
+		return nil
+	}
+	keys, err := u.downloadKeys(files)
+	if err != nil {
+		return err
+	}
+	u.contents = map[string][]byte{}
+	for _, f := range files {
+		content := []byte(f.Content)
+		if f.Kind == plan.KeyringFile {
+			content = keys[f.Repo.ID]
+		}
+		u.contents[f.Path] = content
+	}
+	return nil
+}
+
+// stdin returns what the program of s reads: the content of the file it
+// writes, else the standard input of valise.
+func (u *unpacker) stdin(s step) io.Reader {
+	if s.writes == "" {
+		return u.deps.stdin
+	}
+	return bytes.NewReader(u.contents[s.writes])
+}
+
+// checkWritten reads back each file written as root and checks that it is
+// a regular file with the content unpack gave: nothing else may have
+// replaced or changed it.
+func (u *unpacker) checkWritten() error {
+	for _, f := range u.files {
+		if err := u.checkFile(f.Path, u.contents[f.Path]); err != nil {
+			return fmt.Errorf("%s: %w", f.Path, err)
+		}
+	}
+	return nil
+}
+
+// checkFile checks that the file at path is a regular file that holds want.
+func (u *unpacker) checkFile(path string, want []byte) error {
+	info, err := u.deps.files.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("cannot check what was written: %w", err)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return errors.New("a symbolic link was found instead of the file valise wrote")
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("not a regular file")
+	}
+	got, err := u.deps.files.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("cannot check what was written: %w", err)
+	}
+	if !bytes.Equal(got, want) {
+		return errors.New("differs from what valise wrote")
+	}
+	return nil
+}
+
+// removeWritten removes, as root with s's sudo options, the files that add
+// repositories after checkErr found one that is not what valise wrote, and
+// returns the title of the summary and the failure to report, which say
+// whether they were removed.
+func (u *unpacker) removeWritten(sudo string, s step, checkErr error) (title string, failed error) {
+	const stoppedTitle = "Stopped before apt-get update: a repository file written as root is not the one valise wrote."
+	notRemoved := func(err error) (string, error) {
+		return stoppedTitle + " Nothing was rolled back.", &failure{
+			code: ExitError,
+			// One line: errors are printed escaped, newlines included.
+			err:  fmt.Errorf("%w; apt-get update was not run; the files could not be removed: %w", checkErr, err),
+			hint: u.removeFilesHint("check them"),
+		}
+	}
+	// Not rootProgramPath: its errors say that nothing was changed.
+	rm, err := u.deps.runner.LookRootProgram("rm")
+	if err == nil && !filepath.IsAbs(rm) {
+		err = fmt.Errorf("rm was found at %s, which is not an absolute path", rm)
+	}
+	if err != nil {
+		return notRemoved(fmt.Errorf("cannot run rm as root: %w", err))
+	}
+	remove := plan.RemoveFilesCommand(u.files)
+	args := append(slices.Clone(s.sudoOptions), rm)
+	args = append(args, remove.Argv[1:]...)
+	u.out.printf("\n==> %s\n", termsafe.Escape(plan.Command{Sudo: true, Argv: append(slices.Clone(s.sudoOptions), remove.Argv...)}.String()))
+	err = u.exec(sudo, args...)
+	u.noteExit(err)
+	if err != nil {
+		return notRemoved(fmt.Errorf("%s: %w", remove, err))
+	}
+	return stoppedTitle + " The valise-* repository files were removed.", &failure{
+		code: ExitError,
+		err:  fmt.Errorf("%w; the valise-* repository files were removed; apt-get update was not run", checkErr),
+		hint: "something else changed the file as valise wrote it; check this machine before running 'valise unpack' again",
+	}
+}
+
+// removeFilesHint says that the files that add repositories were written
+// and how to remove them; what is the other choice, such as "check them".
+func (u *unpacker) removeFilesHint(what string) string {
+	return fmt.Sprintf("the valise-* repository files were written and stay: %s, or remove them with '%s', "+
+		"then run 'valise unpack' again", what, plan.RemoveFilesCommand(u.files))
+}
+
+// downloadKeys returns the keyring of each repository of files, by
+// repository id. A signal cancels the downloads.
+func (u *unpacker) downloadKeys(files []plan.RepoFile) (map[string][]byte, error) {
+	if u.interrupted() != nil {
+		return nil, u.interruptedFailure("nothing was changed")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// watch cancels the downloads on a signal; it ends when they are done.
+	done := make(chan struct{})
+	caught := make(chan os.Signal, 1)
+	var watch sync.WaitGroup
+	watch.Go(func() {
+		select {
+		case sig := <-u.signals:
+			caught <- sig
+			cancel()
+		case <-done:
+		}
+	})
+	keys, err := u.fetchKeys(ctx, files)
+	close(done)
+	watch.Wait()
+	select {
+	case sig := <-caught:
+		u.caught = sig
+	default:
+	}
+	if u.caught != nil {
+		return nil, u.interruptedFailure("nothing was changed")
+	}
+	return keys, err
+}
+
+// fetchKeys downloads the key of each repository of files and selects the
+// one with its pinned fingerprint.
+func (u *unpacker) fetchKeys(ctx context.Context, files []plan.RepoFile) (map[string][]byte, error) {
+	keys := map[string][]byte{}
+	for _, f := range files {
+		if f.Kind != plan.KeyringFile {
+			continue
+		}
+		key := f.Repo.Key
+		u.out.printf("\n==> download the key of %s: %s\n", termsafe.Escape(f.Repo.ID), termsafe.Escape(key.URL))
+		data, err := u.deps.fetcher.Get(ctx, key.URL)
+		if err != nil {
+			return nil, &failure{
+				code: ExitError,
+				err:  fmt.Errorf("download the key of repository %s from %s: %w; nothing was changed", f.Repo.ID, key.URL, err),
+				hint: "check the network connection and run 'valise unpack' again",
+			}
+		}
+		keyring, err := repokey.Select(data, key.Fingerprint)
+		if err != nil {
+			return nil, &failure{
+				code: ExitError,
+				err:  fmt.Errorf("the key of repository %s from %s: %w; nothing was changed", f.Repo.ID, key.URL, err),
+				hint: selectHint(err),
+			}
+		}
+		u.out.printf("    key %s selected\n", termsafe.Escape(key.Fingerprint))
+		keys[f.Repo.ID] = keyring
+	}
+	return keys, nil
+}
+
+// selectHint says what to do when the key with the pinned fingerprint
+// cannot be selected from the file the vendor publishes.
+func selectHint(err error) string {
+	switch {
+	case errors.Is(err, repokey.ErrExpired):
+		return "the vendor's key has expired; update valise, or report it to valise if the newest version pins it too"
+	case errors.Is(err, repokey.ErrRevoked):
+		return "the vendor revoked this key; update valise, or report it to valise if the newest version pins it too"
+	case errors.Is(err, repokey.ErrDuplicate):
+		return "the vendor's file holds the pinned key more than once, which valise refuses; report it to valise"
+	case errors.Is(err, repokey.ErrPrivateKey):
+		return "the vendor's file holds private key material, which valise refuses; report it to valise"
+	case errors.Is(err, repokey.ErrNoMatch):
+		return "the catalog pins this key by fingerprint and the file does not hold it; " +
+			"the vendor may have changed its key: report it to valise"
+	case errors.Is(err, repokey.ErrUnreadable):
+		return "the file downloaded is not a key, as when a proxy answers instead of the vendor; " +
+			"check the network connection, or report it to valise"
+	}
+	return "report it to valise"
+}
+
+// contentNote follows a command that writes a file from its standard
+// input, whose content unpack listed before.
+const contentNote = "  (content shown above)"
+
 // shown is the command of s with the absolute path of its program, as it
 // runs: "sudo /usr/bin/apt-get install ..." for a command run as root, or
 // "sudo -n /usr/bin/apt-get install ..." without a terminal.
 func (s step) shown() string {
 	if s.command.Sudo {
-		return plan.Command{Sudo: true, Argv: s.args}.String()
+		return plan.Command{Sudo: true, Argv: s.args}.String() + s.note()
 	}
 	return plan.Command{Argv: append([]string{s.name}, s.args...)}.String()
 }
@@ -283,7 +608,15 @@ func (s step) heading() string {
 	if !s.command.Sudo {
 		return s.command.String()
 	}
-	return plan.Command{Sudo: true, Argv: append(slices.Clone(s.sudoOptions), s.command.Argv...)}.String()
+	return plan.Command{Sudo: true, Argv: append(slices.Clone(s.sudoOptions), s.command.Argv...)}.String() + s.note()
+}
+
+// note is contentNote for a step that writes a file, else empty.
+func (s step) note() string {
+	if s.writes == "" {
+		return ""
+	}
+	return contentNote
 }
 
 // rootProgramsHint explains which programs unpack runs as root.
@@ -424,12 +757,15 @@ func (u *unpacker) checkSudo() sudoCheck {
 }
 
 // verifySudo runs the attempts of check with sudo until one succeeds, and
-// fails when none does.
+// fails when none does. It returns errInterrupted when a signal arrived.
 func (u *unpacker) verifySudo(sudo string, check sudoCheck) error {
 	var failed error
 	for _, a := range check.attempts {
 		u.out.printf("\n==> %s\n", a.shown)
 		err := u.exec(sudo, a.args...)
+		if u.noteExit(err) != nil {
+			return errInterrupted
+		}
 		if err == nil {
 			return nil
 		}
@@ -444,10 +780,12 @@ func (u *unpacker) verifySudo(sudo string, check sudoCheck) error {
 }
 
 // runSteps runs steps in order, after check when sudo is not empty, and
-// stops at the first that fails. sudo -k drops the cached sudo credentials
-// right after the last step run as root, or after a step run as root
-// fails, so that nothing run later, hooks included, can use them. hooks is
-// how many hooks would follow.
+// stops at the first that fails, or when a signal arrives. sudo -k drops
+// the cached sudo credentials right after the last step run as root, or
+// when unpack stops before it, so that nothing run later, hooks included,
+// can use them. After apt-get update adds repositories, the packages are
+// checked again and the install commands made again. hooks is how many
+// hooks would follow.
 func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks int) error {
 	lastSudo := -1
 	for i, s := range steps {
@@ -455,28 +793,76 @@ func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks in
 			lastSudo = i
 		}
 	}
+	if u.interrupted() != nil {
+		u.printStopped(steps, stopped{title: "Interrupted. Nothing was changed.", done: 0, hooks: hooks})
+		return u.interruptedFailure("nothing was changed")
+	}
 	if lastSudo >= 0 {
 		if err := u.verifySudo(sudo, check); err != nil {
-			return err
+			if !errors.Is(err, errInterrupted) {
+				return err
+			}
+			dropErr := u.dropSudo(sudo)
+			u.printStopped(steps, stopped{title: "Interrupted. Nothing was changed.", done: 0, hooks: hooks})
+			return withDropErr(u.interruptedFailure("nothing was changed"), dropErr)
 		}
 	}
-	for i, s := range steps {
+	for i := 0; i < len(steps); i++ {
+		if u.interrupted() != nil {
+			var dropErr error
+			if i <= lastSudo {
+				dropErr = u.dropSudo(sudo)
+			}
+			u.printStopped(steps, stopped{title: "Interrupted. Nothing was rolled back.", done: i, hooks: hooks})
+			return withDropErr(u.withFilesHint(u.interruptedFailure("nothing was rolled back"), i > 0 && steps[i-1].leavesFiles), dropErr)
+		}
+		s := steps[i]
 		u.out.printf("\n==> %s\n", termsafe.Escape(s.heading()))
-		err := u.exec(s.name, s.args...)
+		err := u.execWith(u.stdin(s), s.name, s.args...)
+		interrupted := u.noteExit(err) != nil
+		var (
+			checkErr error
+			// checkTitle heads the summary when checkErr is not nil.
+			checkTitle string
+		)
+		switch {
+		case err != nil || interrupted:
+		case s.checksFiles:
+			// The files are removed before sudo -k drops the credentials.
+			if checkErr = u.checkWritten(); checkErr != nil {
+				checkTitle, checkErr = u.removeWritten(sudo, s, checkErr)
+			}
+		case s.updatesLists:
+			checkErr = u.checkAdded(steps[i+1:])
+			interrupted = u.interrupted() != nil
+			checkTitle = "Stopped before installing: the packages of the repositories added cannot be installed. " +
+				"The repositories added stay configured."
+		}
 		var dropErr error
-		if i == lastSudo || (err != nil && i < lastSudo) {
+		if i == lastSudo || ((err != nil || checkErr != nil || interrupted) && i < lastSudo) {
 			dropErr = u.dropSudo(sudo)
 		}
-		if err != nil {
-			u.printStopped(steps, i, hooks)
-			err = fmt.Errorf("%s: %w", s.command, err)
-			if dropErr != nil {
-				// One line: errors are printed escaped, newlines included.
-				err = fmt.Errorf("%w; also %w", err, dropErr)
+		switch {
+		case interrupted:
+			report := stopped{title: "Interrupted. Nothing was rolled back.", done: i + 1, hooks: hooks}
+			if err != nil {
+				report.done, report.current = i, "Interrupted"
 			}
-			return &failure{code: ExitError, err: err, hint: "fix the problem and run 'valise unpack' again"}
-		}
-		if dropErr != nil {
+			u.printStopped(steps, report)
+			return withDropErr(u.withFilesHint(u.interruptedFailure("nothing was rolled back"), s.leavesFiles), dropErr)
+		case err != nil:
+			u.printStopped(steps, stopped{
+				title: "Stopped at a failed step. Nothing was rolled back.", done: i, current: "Failed", hooks: hooks,
+			})
+			hint := "fix the problem and run 'valise unpack' again"
+			if s.leavesFiles {
+				hint = u.removeFilesHint("fix the problem")
+			}
+			return withDropErr(&failure{code: ExitError, err: fmt.Errorf("%s: %w", s.command, err), hint: hint}, dropErr)
+		case checkErr != nil:
+			u.printStopped(steps, stopped{title: checkTitle, done: i + 1, hooks: hooks})
+			return withDropErr(checkErr, dropErr)
+		case dropErr != nil:
 			return &failure{
 				code: ExitError,
 				err: fmt.Errorf("%w; the steps up to %s were applied, but the sudo credentials may still be cached, "+
@@ -485,6 +871,82 @@ func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks in
 			}
 		}
 	}
+	return nil
+}
+
+// withDropErr adds to the failure err that sudo -k failed too, when
+// dropErr is not nil, keeping its hint.
+func withDropErr(err, dropErr error) error {
+	if dropErr == nil {
+		return err
+	}
+	f, ok := errors.AsType[*failure](err)
+	if !ok || f.err == nil {
+		return errors.Join(err, dropErr)
+	}
+	return &failure{
+		code: f.code,
+		// One line: errors are printed escaped, newlines included.
+		err:  fmt.Errorf("%w; also %w; the sudo credentials may still be cached", f.err, dropErr),
+		hint: joinHints(f.hint, "run 'sudo -k' yourself"),
+	}
+}
+
+// withFilesHint adds to the failure err the hint that the repository files
+// written stay and how to remove them, when stay is true.
+func (u *unpacker) withFilesHint(err error, stay bool) error {
+	f, ok := errors.AsType[*failure](err)
+	if !stay || !ok {
+		return err
+	}
+	return &failure{code: f.code, err: f.err, hint: joinHints(f.hint, u.removeFilesHint("check them"))}
+}
+
+// joinHints returns the hints first and then, on one line.
+func joinHints(first, then string) string {
+	if first == "" {
+		return then
+	}
+	return first + "; " + then
+}
+
+// checkAdded checks again the packages of the plan after apt-get update
+// added its repositories, and replaces the install commands at the start
+// of rest with the ones that pin the versions chosen. It does nothing with
+// --no-verify.
+func (u *unpacker) checkAdded(rest []step) error {
+	if !u.opts.verify {
+		return nil
+	}
+	pl := u.planned.plan
+	tool := termsafe.Escape(plan.QueryTool(pl.Target.Manager))
+	u.out.printf("\nChecking the packages of the repositories added with %s.\n", tool)
+	checked, problems := plan.VerifyAdded(pl, u.deps.packages(u.planned.platform))
+	const hint = "the repositories added stay configured; fix the problem and run 'valise unpack' again"
+	if reportProblems(u.errOut, problems) {
+		return &failure{
+			code: ExitPlanErrors,
+			err:  errors.New("some packages cannot be installed from the repositories added; nothing was installed"),
+			hint: hint,
+		}
+	}
+	if !checked.Checked {
+		return &failure{
+			code: ExitError,
+			err:  fmt.Errorf("could not check the packages with %s after adding the repositories; nothing was installed", tool),
+			hint: hint,
+		}
+	}
+	install, _, err := u.resolve(checked.Install, u.planned.platform.PackageManager)
+	if err != nil {
+		return err
+	}
+	if len(install) != len(pl.Install) || len(install) > len(rest) {
+		return &failure{code: ExitError, err: errors.New("the install commands changed after adding the repositories; nothing was installed")}
+	}
+	copy(rest, install)
+	u.planned.plan = checked
+	printPackages(u.out, checked.Packages)
 	return nil
 }
 
@@ -532,10 +994,23 @@ func (u *unpacker) dropSudoBeforeHooks() error {
 	return nil
 }
 
-// printStopped lists the steps done, the one that failed and the ones not
-// run.
-func (u *unpacker) printStopped(steps []step, failed, hooks int) {
-	u.out.printf("\nStopped at a failed step. Nothing was rolled back.\n")
+// stopped says how far the steps got when unpack stopped.
+type stopped struct {
+	// title is printed first.
+	title string
+	// done is how many steps, from the first, were done.
+	done int
+	// current, when not empty, labels the step after the done ones, which
+	// did not complete: "Failed" or "Interrupted".
+	current string
+	// hooks is how many hooks were not run.
+	hooks int
+}
+
+// printStopped lists the steps done, the one that failed or was
+// interrupted, and the ones not run.
+func (u *unpacker) printStopped(steps []step, r stopped) {
+	u.out.printf("\n%s\n", r.title)
 	list := func(title string, steps []step) {
 		if len(steps) == 0 {
 			return
@@ -545,17 +1020,21 @@ func (u *unpacker) printStopped(steps []step, failed, hooks int) {
 			u.out.printf("  %s\n", termsafe.Escape(s.command.String()))
 		}
 	}
-	list("Done", steps[:failed])
-	list("Failed", steps[failed:failed+1])
-	list("Not run", steps[failed+1:])
-	if hooks > 0 {
-		u.out.printf("Hooks not run: %s.\n", plural(hooks, "hook"))
+	list("Done", steps[:r.done])
+	next := r.done
+	if r.current != "" {
+		list(r.current, steps[r.done:r.done+1])
+		next++
+	}
+	list("Not run", steps[next:])
+	if r.hooks > 0 {
+		u.out.printf("Hooks not run: %s.\n", plural(r.hooks, "hook"))
 	}
 }
 
 // runHooks confirms and runs hooks, in order, with the shell of the user,
 // after dropping the cached sudo credentials, and stops at the first that
-// fails.
+// fails or when a signal arrives.
 func (u *unpacker) runHooks(hooks []string) error {
 	if len(hooks) == 0 {
 		return nil
@@ -577,6 +1056,10 @@ func (u *unpacker) runHooks(hooks []string) error {
 			return err
 		}
 		ok, err := u.confirm("Run these hooks?")
+		if errors.Is(err, errInterrupted) {
+			u.out.printf("Interrupted. No hook was run.\n")
+			return u.interruptedFailure("no hook was run")
+		}
 		if err != nil {
 			return err
 		}
@@ -593,8 +1076,17 @@ func (u *unpacker) runHooks(hooks []string) error {
 		return err
 	}
 	for i, h := range hooks {
+		if u.interrupted() != nil {
+			u.out.printf("\nInterrupted; %s not run.\n", plural(len(hooks)-i, "hook"))
+			return u.interruptedFailure("hooks not run")
+		}
 		u.out.printf("\n==> %s\n", termsafe.Escape(h))
-		if err := u.exec(shell, "-c", h); err != nil {
+		err := u.exec(shell, "-c", h)
+		if u.noteExit(err) != nil {
+			u.out.printf("\nInterrupted at a hook; %s not run.\n", plural(len(hooks)-i-1, "hook"))
+			return u.interruptedFailure(fmt.Sprintf("at hooks.post_unpack[%d]", i))
+		}
+		if err != nil {
 			if rest := len(hooks) - i - 1; rest > 0 {
 				u.out.printf("\nStopped at a failed hook; %s not run.\n", plural(rest, "hook"))
 			}
@@ -603,6 +1095,40 @@ func (u *unpacker) runHooks(hooks []string) error {
 	}
 	u.out.printf("\nHooks done.\n")
 	return u.writeErr()
+}
+
+// interrupted returns the first signal received, or nil. It does not
+// wait.
+func (u *unpacker) interrupted() os.Signal {
+	if u.caught == nil {
+		select {
+		case sig := <-u.signals:
+			u.caught = sig
+		default:
+		}
+	}
+	return u.caught
+}
+
+// noteExit records as received the signal that ended the program whose
+// error is err, when it is SIGINT or SIGTERM: the terminal sends Ctrl-C
+// to the program and to valise, and the program may end before valise
+// sees its own. It returns the first signal received, or nil.
+func (u *unpacker) noteExit(err error) os.Signal {
+	if sig, ok := platform.ExitSignal(err); ok && u.caught == nil && (sig == os.Interrupt || sig == syscall.SIGTERM) {
+		u.caught = sig
+	}
+	return u.interrupted()
+}
+
+// interruptedFailure is the failure of unpack stopped by the signal it
+// caught; what says what was left, such as "nothing was changed".
+func (u *unpacker) interruptedFailure(what string) error {
+	code, name := ExitInterrupted, "SIGINT"
+	if u.caught == syscall.SIGTERM {
+		code, name = ExitTerminated, "SIGTERM"
+	}
+	return &failure{code: code, err: fmt.Errorf("interrupted by %s; %s", name, what)}
 }
 
 // fallbackShell runs the hooks when SHELL is not an absolute path.
@@ -618,10 +1144,53 @@ func (u *unpacker) shell() string {
 }
 
 // exec runs the program at the absolute path name with args, connected to
-// the streams of valise.
+// the streams of valise, as execWith.
 func (u *unpacker) exec(name string, args ...string) error {
+	return u.execWith(u.deps.stdin, name, args...)
+}
+
+// execWith runs the program at the absolute path name with args, reading
+// stdin and writing to the output of valise, and records the first signal
+// received while it runs. SIGTERM is passed on to the program, so that
+// unpack does not wait for a program that nothing else would end; sudo
+// passes it on to the program it runs, and a shell does not pass it on to
+// the programs it started. SIGINT is not: Ctrl-C reaches the program from
+// the terminal.
+func (u *unpacker) execWith(stdin io.Reader, name string, args ...string) error {
 	u.sudoDropped = false
-	return u.deps.runner.Run(u.deps.stdin, u.stdout, u.stderr, name, args...)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if u.signals == nil {
+		return u.deps.runner.Run(ctx, stdin, u.stdout, u.stderr, name, args...)
+	}
+	// watch receives the signals while the program runs; it ends after it.
+	done := make(chan struct{})
+	var (
+		first os.Signal
+		watch sync.WaitGroup
+	)
+	watch.Go(func() {
+		for {
+			select {
+			case sig := <-u.signals:
+				if first == nil {
+					first = sig
+				}
+				if sig == syscall.SIGTERM {
+					cancel()
+				}
+			case <-done:
+				return
+			}
+		}
+	})
+	err := u.deps.runner.Run(ctx, stdin, u.stdout, u.stderr, name, args...)
+	close(done)
+	watch.Wait()
+	if u.caught == nil {
+		u.caught = first
+	}
+	return err
 }
 
 // confirm asks question on stdout and reads the answer from stdin. Only
@@ -632,21 +1201,59 @@ func (u *unpacker) confirm(question string) (bool, error) {
 	if err := u.out.err; err != nil {
 		return false, err
 	}
+	if u.interrupted() != nil {
+		u.out.printf("\n")
+		return false, errInterrupted
+	}
 	// Only what is typed after the question answers it.
 	u.deps.flushInput()
-	answer, complete, err := readLine(u.deps.stdin)
-	if err != nil {
-		return false, fmt.Errorf("read the answer: %w", err)
+	a, interrupted := u.readAnswer()
+	if interrupted {
+		u.out.printf("\n")
+		return false, errInterrupted
 	}
-	if !complete {
+	if a.err != nil {
+		return false, fmt.Errorf("read the answer: %w", a.err)
+	}
+	if !a.complete {
 		// End of input: end the prompt line.
 		u.out.printf("\n")
 	}
-	switch strings.ToLower(strings.TrimSpace(answer)) {
+	switch strings.ToLower(strings.TrimSpace(a.line)) {
 	case "y", "yes":
 		return true, nil
 	}
 	return false, nil
+}
+
+// answer is a line read from stdin by readLine.
+type answer struct {
+	line     string
+	complete bool
+	err      error
+}
+
+// readAnswer reads a line from stdin, unless a signal arrives first:
+// interrupted is then true. The read runs in a goroutine that, after a
+// signal, stays blocked on stdin until the next line or the end of input;
+// unpack exits right after a signal, so nothing else reads stdin.
+func (u *unpacker) readAnswer() (a answer, interrupted bool) {
+	if u.signals == nil {
+		line, complete, err := readLine(u.deps.stdin)
+		return answer{line, complete, err}, false
+	}
+	read := make(chan answer, 1)
+	go func() {
+		line, complete, err := readLine(u.deps.stdin)
+		read <- answer{line, complete, err}
+	}()
+	select {
+	case a := <-read:
+		return a, false
+	case sig := <-u.signals:
+		u.caught = sig
+		return answer{}, true
+	}
 }
 
 // maxAnswer bounds how much of an answer readLine keeps.

@@ -29,5 +29,6 @@ In scope, for example:
 
 - `valise pack` writing a secret (key, token, password) to `valise.toml`.
 - `valise unpack` applying something different from what the plan showed.
+- `valise unpack` trusting a third-party apt repository through a key other than the one whose fingerprint is pinned in the catalog.
 - Firewall or network changes that bypass the confirmation, the current-session check or the automatic rollback.
 - Command injection through `valise.toml` or catalog files.

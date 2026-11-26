@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -55,7 +56,7 @@ func (OSSystem) GOARCH() string { return runtime.GOARCH }
 
 // ReadFile reads the file at path with os.ReadFile.
 func (OSSystem) ReadFile(path string) ([]byte, error) {
-	return os.ReadFile(path) //nolint:gosec // detection reads fixed system paths, never user input
+	return os.ReadFile(path) //nolint:gosec // reads fixed system paths, never user input: detection's files, and the /etc/apt files unpack wrote, read back to check them
 }
 
 // LookPath searches PATH with exec.LookPath. Executables found relative to
@@ -67,6 +68,12 @@ func (OSSystem) LookPath(name string) (string, error) {
 // Stat describes the file at path with os.Stat.
 func (OSSystem) Stat(path string) (fs.FileInfo, error) {
 	return os.Stat(path)
+}
+
+// Lstat describes the file at path with os.Lstat: a symbolic link is
+// described, not followed.
+func (OSSystem) Lstat(path string) (fs.FileInfo, error) {
+	return os.Lstat(path)
 }
 
 // Output runs the program at the absolute path name with args and a timeout of
@@ -128,15 +135,27 @@ func (OSSystem) OutputWith(opts CommandOptions, name string, args ...string) ([]
 // and without a timeout, connected to stdin, stdout and stderr, and waits for
 // it to finish. It is meant for programs that talk to the user, such as
 // sudo asking for a password or apt-get showing its progress. A relative
-// name is rejected so PATH is never searched. When the program exits with
-// an error, the error is an *exec.ExitError.
-func (OSSystem) Run(stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
+// name is rejected so PATH is never searched. When ctx is done, the program
+// gets SIGTERM, which sudo passes on to the program it runs, and Run still
+// waits for it to finish: it is never killed, so that it can clean up.
+// Only the program gets SIGTERM: when it is a shell, the programs it
+// started may keep running after it ends. When the program exits with an
+// error, the error is an *exec.ExitError; when it ends on its own with
+// status 0, even after SIGTERM, the error is nil.
+func (OSSystem) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
 	if !filepath.IsAbs(name) {
 		return fmt.Errorf("run %q: program path must be absolute", name)
 	}
-	cmd := exec.Command(name, args...) //nolint:gosec // unpack runs programs resolved to absolute paths with arguments from the plan shown to the user, and the manifest hooks with the user's shell and -c after a separate confirmation
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // unpack runs programs resolved to absolute paths with arguments from the plan shown to the user, and the manifest hooks with the user's shell and -c after a separate confirmation
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	return cmd.Run()
+	err := cmd.Run()
+	// After SIGTERM, os/exec reports the context error even when the
+	// program handled the signal and exited with status 0: it did finish.
+	if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		return nil
+	}
+	return err
 }
