@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/spf13/cobra"
 
@@ -34,9 +35,11 @@ const (
 const DefaultManifestFile = "valise.toml"
 
 // Run executes the valise command line with args (without the program name),
-// writing to stdout and stderr, and returns the process exit code.
-func Run(args []string, stdout, stderr io.Writer) int {
-	return execute(args, stdout, stderr, systemDependencies())
+// reading answers to confirmations from stdin, writing to stdout and stderr,
+// and returns the process exit code. The programs unpack runs share the
+// three streams.
+func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return execute(args, stdout, stderr, systemDependencies(stdin))
 }
 
 // execute is Run with the given dependencies.
@@ -59,15 +62,75 @@ type dependencies struct {
 	// packages returns what asks the package manager of a detected
 	// machine which packages and versions it offers.
 	packages func(platform.Platform) plan.Querier
+
+	// The dependencies below are only used by unpack.
+
+	// stdin is where confirmations are read from and what the programs
+	// unpack runs read from.
+	stdin io.Reader
+	// interactive reports whether stdin is a terminal, so that a person can
+	// answer confirmations.
+	interactive func() bool
+	// flushInput discards what was typed on the terminal of stdin and not
+	// read yet, before a confirmation reads its answer. It is best effort.
+	flushInput func()
+	// euid returns the effective user id of the process.
+	euid func() int
+	// runner finds and runs the programs of unpack.
+	runner commandRunner
+	// getenv returns the value of an environment variable, empty when it
+	// is not set.
+	getenv func(key string) string
+}
+
+// commandRunner finds and runs programs on the machine. platform.OSSystem
+// implements it.
+type commandRunner interface {
+	// LookPath searches for an executable named name in PATH and returns
+	// its path.
+	LookPath(name string) (string, error)
+	// LookRootProgram returns the absolute path of the program name for
+	// running it as root: only from the system directories, never PATH,
+	// and only when it is owned by root and writable by root alone. The
+	// error is a *platform.RootProgramNotFoundError when it is not there.
+	LookRootProgram(name string) (string, error)
+	// Run runs the program at the absolute path name with args, without a
+	// shell, connected to stdin, stdout and stderr, and waits for it.
+	Run(stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
 }
 
 // systemDependencies returns the embedded catalog, the detection of this
-// machine and its package manager.
-func systemDependencies() dependencies {
+// machine, its package manager and the process: stdin, user and
+// environment.
+func systemDependencies(stdin io.Reader) dependencies {
 	return dependencies{
-		catalog:  loadCatalog,
-		platform: func() (platform.Platform, error) { return platform.Detect(platform.OSSystem{}) },
-		packages: func(p platform.Platform) plan.Querier { return pkgquery.For(platform.OSSystem{}, p.PackageManager) },
+		catalog:     loadCatalog,
+		platform:    func() (platform.Platform, error) { return platform.Detect(platform.OSSystem{}) },
+		packages:    func(p platform.Platform) plan.Querier { return pkgquery.For(platform.OSSystem{}, p.PackageManager) },
+		stdin:       stdin,
+		interactive: func() bool { return isTerminal(stdin) },
+		flushInput:  func() { flushTerminalInput(stdin) },
+		euid:        os.Geteuid,
+		runner:      platform.OSSystem{},
+		getenv:      os.Getenv,
+	}
+}
+
+// isTerminal reports whether r is a file open on a terminal. Pipes,
+// regular files and other character devices, such as /dev/null, are not.
+func isTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	return ok && platform.IsTerminal(f)
+}
+
+// flushTerminalInput discards what was typed on the terminal r and not read
+// yet, so that a confirmation is not answered by keys pressed before it was
+// asked. It does nothing when r is not a terminal.
+func flushTerminalInput(r io.Reader) {
+	if f, ok := r.(*os.File); ok && platform.IsTerminal(f) {
+		// Best effort: when the flush fails, the pending input stays and the
+		// confirmation reads it, as it would without the flush.
+		_ = platform.FlushInput(f)
 	}
 }
 

@@ -3,8 +3,8 @@
 //
 // It is an application-level package like catalogcheck: it bridges the
 // manifest and the catalog domains, and only reads them. It runs nothing:
-// commands are data (argument vectors) that a presenter shows and, later,
-// unpack runs. Verify checks the packages against the package manager
+// commands are data (argument vectors) that a presenter shows and unpack
+// runs. Verify checks the packages against the package manager
 // through a Querier, implemented outside this package.
 package plan
 
@@ -50,7 +50,8 @@ type Plan struct {
 	// operating system, sorted.
 	Skipped []string
 	// Hooks are the hooks.post_unpack commands, exactly as written. unpack
-	// asks a separate confirmation before running them.
+	// asks a separate confirmation, or needs --allow-hooks without a
+	// terminal, before running them.
 	Hooks []string
 	// NotPlanned names the manifest sections present in the file that the
 	// plan does not handle yet, such as "shell" or "env_vars".
@@ -63,6 +64,22 @@ type Plan struct {
 // HasSteps reports whether the plan installs or enables anything.
 func (p Plan) HasSteps() bool {
 	return len(p.Repos) > 0 || len(p.Install) > 0 || len(p.Services) > 0
+}
+
+// Steps returns the commands of the plan in the order unpack runs them:
+// apt-get update when repositories are added, the install commands, then
+// the commands that enable services. Adding the repositories themselves
+// comes before them and is not a command of this list.
+func (p Plan) Steps() []Command {
+	var steps []Command
+	if p.Update != nil {
+		steps = append(steps, *p.Update)
+	}
+	steps = append(steps, p.Install...)
+	for _, s := range p.Services {
+		steps = append(steps, s.Command)
+	}
+	return steps
 }
 
 // Repo is a third-party apt repository to add.

@@ -134,7 +134,7 @@ func noSystemdMessage(unit string, wsl bool) string {
 // catalog validates them.
 var (
 	aptUpdate       = []string{"apt-get", "update"}
-	aptInstall      = []string{"apt-get", "install", "-y", "--no-install-recommends"}
+	aptInstall      = []string{"apt-get", "install", "-y", "--no-remove", "--no-install-recommends"}
 	brewInstall     = []string{"brew", "install"}
 	brewInstallCask = []string{"brew", "install", "--cask"}
 )
