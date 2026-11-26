@@ -4,18 +4,24 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
+	"github.com/valise-dev/valise-cli/internal/fetch"
 	"github.com/valise-dev/valise-cli/internal/pkgquery"
 	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
+	"github.com/valise-dev/valise-cli/internal/version"
 )
 
 // Exit codes returned by Run.
@@ -29,6 +35,11 @@ const (
 	// ExitPlanErrors means the plan has errors: the file is valid, but
 	// something in it cannot be installed on this machine.
 	ExitPlanErrors = 3
+	// ExitInterrupted means unpack stopped on SIGINT (Ctrl-C): 128 + 2,
+	// as a shell reports it.
+	ExitInterrupted = 130
+	// ExitTerminated means unpack stopped on SIGTERM: 128 + 15.
+	ExitTerminated = 143
 )
 
 // DefaultManifestFile is the manifest read when --file is not given.
@@ -81,6 +92,20 @@ type dependencies struct {
 	// getenv returns the value of an environment variable, empty when it
 	// is not set.
 	getenv func(key string) string
+	// fetcher downloads the signing keys of third-party repositories.
+	fetcher keyFetcher
+	// files reads back the files unpack wrote as root, to check them.
+	files fileReader
+	// signals starts delivering SIGINT and SIGTERM to the channel it
+	// returns, instead of ending the process, until stop is called. nil
+	// means no signal is ever delivered.
+	signals func() (ch <-chan os.Signal, stop func())
+}
+
+// keyFetcher downloads a file over HTTPS. fetch.Client implements it.
+type keyFetcher interface {
+	// Get returns the content of the https URL url.
+	Get(ctx context.Context, url string) ([]byte, error)
 }
 
 // commandRunner finds and runs programs on the machine. platform.OSSystem
@@ -95,8 +120,18 @@ type commandRunner interface {
 	// error is a *platform.RootProgramNotFoundError when it is not there.
 	LookRootProgram(name string) (string, error)
 	// Run runs the program at the absolute path name with args, without a
-	// shell, connected to stdin, stdout and stderr, and waits for it.
-	Run(stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
+	// shell, connected to stdin, stdout and stderr, and waits for it. When
+	// ctx is done, the program gets SIGTERM and Run still waits for it; a
+	// program that then exits with status 0 is no error.
+	Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
+}
+
+// fileReader reads files of the machine. platform.OSSystem implements it.
+type fileReader interface {
+	// Lstat describes the file at path without following a symbolic link.
+	Lstat(path string) (fs.FileInfo, error)
+	// ReadFile returns the content of the file at path.
+	ReadFile(path string) ([]byte, error)
 }
 
 // systemDependencies returns the embedded catalog, the detection of this
@@ -113,7 +148,21 @@ func systemDependencies(stdin io.Reader) dependencies {
 		euid:        os.Geteuid,
 		runner:      platform.OSSystem{},
 		getenv:      os.Getenv,
+		fetcher:     fetch.New(fetch.Options{UserAgent: "valise/" + version.Version}),
+		files:       platform.OSSystem{},
+		signals:     notifySignals,
 	}
+}
+
+// notifySignals delivers SIGINT and SIGTERM to the returned channel until
+// stop is called, so that unpack can print what it did and drop the sudo
+// credentials before it exits. The programs it runs in the foreground
+// still get Ctrl-C from the terminal themselves; unpack passes SIGTERM on
+// to them.
+func notifySignals() (ch <-chan os.Signal, stop func()) {
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+	return c, func() { signal.Stop(c) }
 }
 
 // isTerminal reports whether r is a file open on a terminal. Pipes,

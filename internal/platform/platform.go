@@ -43,8 +43,17 @@ type Platform struct {
 	// "darwin", "windows", ...).
 	OS string
 	// Arch is the architecture as reported by runtime.GOARCH ("amd64",
-	// "arm64", ...).
+	// "arm64", ...): the one valise was built for.
 	Arch string
+	// DebArch is the Debian architecture of the machine, as dpkg
+	// --print-architecture prints it ("amd64", "armhf", "i386", ...), on
+	// Linux with apt; empty elsewhere. It names the packages apt installs,
+	// which may differ from Arch, such as an armhf system running an arm64
+	// kernel and valise build.
+	DebArch string
+	// DebArchFallback, when not empty, says why DebArch could not be
+	// asked to dpkg and was derived from Arch instead.
+	DebArchFallback string
 	// Distro identifies the Linux distribution, or macOS. It is the zero value
 	// when it cannot be identified.
 	Distro Distro

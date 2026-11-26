@@ -4,7 +4,7 @@
 
 `valise-cli` is an environment setup CLI. It captures, recreates and checks development or server environments from a single `valise.toml` file. The command you type is `valise`.
 
-> **Status:** early development. Today `valise check` validates a `valise.toml` file (and its tools against the catalog), `valise plan` shows what `unpack` would install on this machine, `valise unpack` installs the packages, enables the services and runs the hooks of that plan (not yet third-party apt repositories or the other sections), `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
+> **Status:** early development. Today `valise check` validates a `valise.toml` file (and its tools against the catalog), `valise plan` shows what `unpack` would install on this machine, `valise unpack` adds the third-party apt repositories, installs the packages, enables the services and runs the hooks of that plan (not yet the other sections), `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
 
 ## Commands
 
@@ -12,7 +12,7 @@
 |---|---|
 | `valise init` | Interactive wizard to create a `valise.toml` (planned) |
 | `valise pack` | Scan the current machine and write `valise.toml`, never capturing secrets (planned) |
-| `valise unpack` | Install and configure everything in `valise.toml`, after confirmation. Today it installs packages, enables services and runs hooks; third-party repositories and the other sections are planned |
+| `valise unpack` | Install and configure everything in `valise.toml`, after confirmation. Today it adds third-party apt repositories, installs packages, enables services and runs hooks; the other sections are planned |
 | `valise check` | Report what is missing or different on this machine. Today it validates `valise.toml`, including its tools against the catalog |
 
 Run `valise --help` for the full list, including the advanced commands.
@@ -56,9 +56,9 @@ Exit status: `0` valid (warnings allowed), `2` invalid file, `1` any other error
 
 ### Show the plan
 
-`valise plan` shows what `valise unpack` would do on this machine, without changing anything. It validates `valise.toml` like `check`, resolves its tools against the catalog for this machine and prints, in order: the third-party apt repositories to add (with the URL and pinned fingerprint of their signing key) followed by one `apt-get update`, the command that installs the packages, the services to enable, the tools skipped because their `platforms` leave out this system, the hooks exactly as written (`unpack` asks a separate confirmation, or needs `--allow-hooks` without a terminal, before running them) and the sections `plan` does not handle yet. Steps that run as root are shown with `sudo`.
+`valise plan` shows what `valise unpack` would do on this machine, without changing anything. It validates `valise.toml` like `check`, resolves its tools against the catalog for this machine and prints, in order: the third-party apt repositories to add (with the URL and pinned fingerprint of their signing key, and the two files `unpack` writes for each: `/etc/apt/keyrings/valise-<id>.gpg` and `/etc/apt/sources.list.d/valise-<id>.sources`) followed by one `apt-get update`, the repositories already configured on this machine, which are not added again, the command that installs the packages, the services to enable, the tools skipped because their `platforms` leave out this system, the hooks exactly as written (`unpack` asks a separate confirmation, or needs `--allow-hooks` without a terminal, before running them) and the sections `plan` does not handle yet. Steps that run as root are shown with `sudo`.
 
-`plan` then checks each package with the package manager, without updating its package lists, and shows the version it would install: `apt-cache madison` with apt (it reads only the local lists: the versions of the last `apt-get update`), `brew info --json=v2` with Homebrew (with auto-update and analytics turned off; brew may still download its formula index if it has none cached). A minor version such as `"16.4"` resolves to the newest matching version (`16.4`, `16.4.2` or `16.4-1`, never `16.40`) and is pinned in the install command (`postgresql-16=16.4-2.pgdg13+1`). Like apt by default, a version from a backports suite (such as `trixie-backports`) is chosen only when no other source offers the package, or a version of its minor. A package from a third-party repository that is not configured on this machine yet cannot be checked: `plan` notes that it is checked, and its minor version chosen, after `unpack` adds the repository. `--no-verify` skips these checks.
+`plan` then checks each package with the package manager, without updating its package lists, and shows the version it would install: `apt-cache madison` with apt (it reads only the local lists: the versions of the last `apt-get update`), `brew info --json=v2` with Homebrew (with auto-update and analytics turned off; brew may still download its formula index if it has none cached). A minor version such as `"16.4"` resolves to the newest matching version (`16.4`, `16.4.2` or `16.4-1`, never `16.40`) and is pinned in the install command (`postgresql-16=16.4-2.pgdg13+1`). Like apt by default, a version from a backports suite (such as `trixie-backports`) is chosen only when no other source offers the package, or a version of its minor. A package from a third-party repository that is not configured on this machine yet cannot be checked: `plan` notes that it is checked, and its minor version chosen, after `unpack` adds the repository. When apt already offers the packages of a repository from its URIs, the repository is already configured (by hand, or by an earlier `unpack`): `plan` lists it under `Repositories already configured on this machine, not added again`, and `unpack` writes nothing for it, since a second source with another `Signed-By` would make apt fail with "Conflicting values set for option Signed-By". `--no-verify` skips these checks, so every repository the tools need is listed to add.
 
 ```bash
 valise plan                       # plans ./valise.toml
@@ -77,12 +77,14 @@ Repositories to add (sudo):
     Components:  main
     Key:         https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
     Fingerprint: 6F71F525282841EEDAF851B42F59B5F99B1BE0B4
+    Files:       /etc/apt/keyrings/valise-nodesource.gpg, /etc/apt/sources.list.d/valise-nodesource.sources
   pgdg: PostgreSQL Global Development Group, for postgresql
     URIs:        https://apt.postgresql.org/pub/repos/apt
     Suite:       trixie-pgdg
     Components:  main
     Key:         https://www.postgresql.org/media/keys/ACCC4CF8.asc
     Fingerprint: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+    Files:       /etc/apt/keyrings/valise-pgdg.gpg, /etc/apt/sources.list.d/valise-pgdg.sources
   sudo apt-get update
 
 Packages:
@@ -131,8 +133,8 @@ post_unpack = ["docker ps --format '{{.Names}}'"]
 
 Problems go to stderr as `error: <path>: <message>` or `warning: <path>: <message>`:
 
-- **Errors** make the plan unusable on this machine: a tool not available with its package manager, a minor version with brew, a third-party repository the version needs (`"lts"`, `"16"`) without packages for this release, `"system"` for a tool the distribution does not ship (such as `vscode`, only in Microsoft's repository), a package the package manager does not offer (`error: tools.docker: package docker.io is not available in the configured apt repositories`) or a minor version it does not offer (`error: tools.postgresql.version: no 16.4 version of postgresql-16 is available; available: 16.2, 16.3`). A tool with an error is left out of the plan.
-- **Warnings** do not: `"latest"` of a tool installed from its own repository falls back to the distribution's package when that repository does not publish this release (`docker` installs `docker.io` instead of `docker-ce`; without a distribution package it is an error), services are not enabled when systemd is not running (common on WSL), with the command to enable them by hand, and the package manager could not be queried (`warning: tools: could not check packages with apt-cache: <reason>`): the plan is then shown unchecked.
+- **Errors** make the plan unusable on this machine: a tool not available with its package manager, a minor version with brew, a third-party repository the version needs (`"lts"`, `"16"`) without packages for this release or for the architecture of this machine (`error: tools.postgresql: pgdg has no packages for riscv64 (it publishes amd64, arm64)`), `"system"` for a tool the distribution does not ship (such as `vscode`, only in Microsoft's repository), a package the package manager does not offer (`error: tools.docker: package docker.io is not available in the configured apt repositories`) or a minor version it does not offer (`error: tools.postgresql.version: no 16.4 version of postgresql-16 is available; available: 16.2, 16.3`). A tool with an error is left out of the plan.
+- **Warnings** do not: `"latest"` of a tool installed from its own repository falls back to the distribution's package when that repository does not publish this release or architecture (`docker` installs `docker.io` instead of `docker-ce`; without a distribution package it is an error), services are not enabled when systemd is not running (common on WSL), with the command to enable them by hand, and the package manager could not be queried (`warning: tools: could not check packages with apt-cache: <reason>`): the plan is then shown unchecked.
 
 Only Debian-based Linux with apt and macOS with Homebrew are supported; on any other machine `plan` stops with an error.
 
@@ -140,11 +142,34 @@ Exit status: `0` the plan has no errors (warnings allowed), `3` the plan has err
 
 ### Apply the plan
 
-`valise unpack` makes the same plan as `valise plan` (`--no-verify` works the same way), shows it, lists the steps that run as root with `sudo`, with the absolute path of each program as it will run (`sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git`), and asks `Apply this plan? [y/N]`; only `y` or `yes` goes on, and `--yes` skips the question. It then runs the steps in order: the commands that install the packages, then the ones that enable services. When a step needs root, `sudo -v` asks for your password once, before the first step, and `sudo -k` drops the cached credentials right after the last step that needs root, whether it succeeded or failed. When standard input is not a terminal (`--yes` in a script), `sudo` never asks: `unpack` checks it with `sudo -n true` and, when that fails, `sudo -n -v`, and runs every step with `sudo -n` (the list of steps that run as root shows it: `sudo -n /usr/bin/apt-get install ...`), so a step that would need a password fails at once. `sudo -n true` works when you may run any program without a password; `sudo -n -v` works when all your sudoers entries are `NOPASSWD`, such as rules that allow only `/usr/bin/apt-get` and `/usr/bin/systemctl`; `sudo -v` alone would need a password whenever any entry is not `NOPASSWD`. When `true` cannot run as root, only `sudo -n -v` is tried. When both fail, `unpack` refuses before changing anything and exits with `1`: run it from a terminal, or allow the programs it lists to run with `sudo` without a password (`NOPASSWD` in sudoers). Each command runs without a shell, by absolute path, connected to your terminal, after a `==> <command>` line. At the first step that fails `unpack` stops, lists the steps done, failed and not run, and exits with `1`; nothing is rolled back.
+`valise unpack` makes the same plan as `valise plan` (`--no-verify` works the same way), shows it, lists the files it writes to add repositories and the steps that run as root with `sudo`, with the absolute path of each program as it will run (`sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git`), and asks `Apply this plan? [y/N]`; only `y` or `yes` goes on, and `--yes` skips the question. It then runs the steps in order: the ones that add third-party repositories and `apt-get update`, the commands that install the packages, then the ones that enable services. When a step needs root, `sudo -v` asks for your password once, before the first step, and `sudo -k` drops the cached credentials right after the last step that needs root, whether it succeeded or failed. When standard input is not a terminal (`--yes` in a script), `sudo` never asks: `unpack` checks it with `sudo -n true` and, when that fails, `sudo -n -v`, and runs every step with `sudo -n` (the list of steps that run as root shows it: `sudo -n /usr/bin/apt-get install ...`), so a step that would need a password fails at once. `sudo -n true` works when you may run any program without a password; `sudo -n -v` works when all your sudoers entries are `NOPASSWD`, such as rules that allow only `/usr/bin/apt-get` and `/usr/bin/systemctl`; `sudo -v` alone would need a password whenever any entry is not `NOPASSWD`. When `true` cannot run as root, only `sudo -n -v` is tried. When both fail, `unpack` refuses before changing anything and exits with `1`: run it from a terminal, or allow the programs it lists to run with `sudo` without a password (`NOPASSWD` in sudoers). Each command runs without a shell, by absolute path, connected to your terminal, after a `==> <command>` line. At the first step that fails `unpack` stops, lists the steps done, failed and not run, and exits with `1`; nothing is rolled back.
 
-`sudo` and the programs it runs as root (`apt-get`, `systemctl`) are never taken from `PATH`: `unpack` looks for them only in `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, in this order, and accepts the first one found only when root owns it, every symbolic link on the way to the program (followed one at a time, at most 40) and every directory from `/` down to the program and to each link, and none of them is writable by group or others. Programs that run as your user, such as `brew`, are found as `plan` finds them.
+`sudo` and the programs it runs as root (`apt-get`, `systemctl`, `install`) are never taken from `PATH`: `unpack` looks for them only in `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, in this order, and accepts the first one found only when root owns it, every symbolic link on the way to the program (followed one at a time, at most 40) and every directory from `/` down to the program and to each link, and none of them is writable by group or others. Programs that run as your user, such as `brew`, are found as `plan` finds them.
 
 `apt-get install` runs with `--no-remove`, so apt stops instead of removing a package that conflicts with one to install. `unpack` runs `apt-get update` only when it adds repositories; when the package lists may be old, run `sudo apt-get update` first.
+
+#### Third-party repositories
+
+For each repository to add, `unpack` shows the two files it writes before asking:
+
+```text
+Files to write (sudo):
+  /etc/apt/keyrings/valise-pgdg.gpg
+    the key B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8 only, downloaded from https://www.postgresql.org/media/keys/ACCC4CF8.asc before the first step
+  /etc/apt/sources.list.d/valise-pgdg.sources
+    # Added by valise unpack: repository pgdg.
+    Types: deb
+    URIs: https://apt.postgresql.org/pub/repos/apt
+    Suites: trixie-pgdg
+    Components: main
+    Architectures: amd64
+    Signed-By: /etc/apt/keyrings/valise-pgdg.gpg
+```
+
+- **Key verification.** After you confirm (or with `--yes`), and before any step runs, `unpack` downloads each key over HTTPS only (a redirect to plain HTTP is refused), with a 30-second timeout and a 1 MiB limit, sending `User-Agent: valise/<version>`; proxies come from `HTTPS_PROXY`/`NO_PROXY`. The file may be armored or binary and may hold several keys: only the key whose primary fingerprint is the one pinned in the catalog is kept, exported alone as a binary keyring; the others are discarded. A file without that key, with that fingerprint in more than one key, with that key revoked or expired, with a private key or that is not an OpenPGP key is refused. When any download or check fails, nothing is changed and `unpack` exits with `1`.
+- **Files written.** The keyring and the deb822 source never touch the disk as your user: `unpack` keeps them in memory and writes them as root with `sudo /usr/bin/install -d -m 0755 /etc/apt/keyrings`, then `sudo /usr/bin/install -m 0644 -o root -g root /dev/stdin <destination>` for each file, giving its content on the standard input of that step (the list of steps marks them `(content shown above)`; `sudo` reads a password from the terminal, never from that input). After the last file, `unpack` reads each one back: when one is not a regular file (a symbolic link, for example) or does not hold what `unpack` wrote, it removes the `valise-*` files it wrote with `sudo /usr/bin/rm -f -- <files>` before dropping the sudo credentials, stops before `apt-get update`, says whether they were removed and exits with `1`; when they could not be removed, the hint shows the `sudo rm -f -- /etc/apt/sources.list.d/valise-<id>.sources /etc/apt/keyrings/valise-<id>.gpg` command that removes them. The source lists only the architecture of this machine, as `dpkg --print-architecture` prints it, which the repository must publish; when `dpkg` cannot run and the plan adds repositories, `plan` and `unpack` use the architecture `valise` was built for and print a warning. These steps, and `apt-get update` after them, appear in the list of steps that run as root and in the summary when `unpack` stops. When writing the files or `apt-get update` fails or is interrupted, the files stay, and the hint shows the same `sudo rm` command.
+- **Repositories already configured** are not added again (see `plan` above). When the packages were not checked (`--no-verify`, or the package manager could not be queried), `unpack` cannot tell, and warns before the confirmation that adding a repository already configured with another keyring can make `apt-get update` fail with conflicting `Signed-By` values.
+- **Versions.** After `apt-get update`, `unpack` checks the packages that could not be checked before with the package manager, chooses the minor versions asked for (`"16.4"`) and pins them in the install command (`==> sudo apt-get install ... postgresql-16=16.4-2.pgdg13+1`). When a package or minor version is not offered even then, `unpack` stops before installing anything, lists what was done and exits with `3`; the repositories added stay configured. With `--no-verify` this check is skipped and packages install unpinned.
 
 ```bash
 valise unpack                        # shows the plan and asks before changing anything
@@ -156,19 +181,19 @@ Hooks (`hooks.post_unpack`) run last, only when every step succeeded. They are s
 
 Standard input counts as a terminal only when it really is one (`/dev/null`, pipes and files are not). Before each question, what was typed ahead in the terminal is discarded, so only what you type after the question answers it.
 
-Ctrl-C stops `unpack` and the program it is running at once: this version does not print the summary of the steps done, and does not run `sudo -k`; run it yourself.
+Ctrl-C (SIGINT) and SIGTERM do not kill `unpack` itself. At a question, they cancel: nothing is changed. During the key downloads, they cancel them: nothing is changed. While a step or a hook runs, the program receives Ctrl-C from the terminal, and `unpack` passes SIGTERM on to it (`sudo` passes it on to the program it runs); `unpack` waits for the program to end, then stops: it lists the steps done, the one interrupted and the ones not run, runs `sudo -k` when a step used `sudo`, and runs nothing else. A hook gets SIGTERM through its shell only: programs the hook started in the background, or that the shell does not pass the signal on to, may keep running. The exit status is `130` after SIGINT and `143` after SIGTERM.
 
 `unpack` refuses, before changing anything, when:
 
 - it runs as root (run it as your normal user: steps that need root use `sudo`, and hooks would otherwise run as root);
 - `valise.toml` is invalid (exit `2`) or the plan has errors (exit `3`);
-- the plan adds third-party apt repositories (exit `3`, naming the tools that need them): this version cannot add them yet, so use `"system"` or remove the tool;
+- a repository key cannot be downloaded or does not hold the pinned key (exit `1`, after the confirmation);
 - `sudo` or a program to run as root is not in the system directories or fails the ownership checks above (exit `1`);
 - there are steps to run, standard input is not a terminal and `--yes` is not given (exit `1`).
 
 Tools skipped by `platforms` and services that cannot be enabled without systemd are reported as in `plan`. Sections other than tools and hooks are listed as `Not applied yet`. `--security` is accepted for the server security checkpoint but not used yet.
 
-Exit status: `0` the plan was applied or a confirmation declined, `3` the plan has errors or adds repositories, `2` invalid file, `1` a step or hook failed or `unpack` cannot run (running as root, no terminal without `--yes`, `sudo` needs a password without a terminal, a program not found or not safe to run as root, `sudo -k` failed, the file cannot be read, unsupported machine).
+Exit status: `0` the plan was applied or a confirmation declined, `3` the plan has errors (also a package of an added repository that is not offered after `apt-get update`), `2` invalid file, `130` interrupted by Ctrl-C (SIGINT), `143` stopped by SIGTERM, `1` a step or hook failed or `unpack` cannot run (running as root, no terminal without `--yes`, `sudo` needs a password without a terminal, a program not found or not safe to run as root, `sudo -k` failed, a repository key that cannot be downloaded or verified, the file cannot be read, unsupported machine).
 
 ### Search the tool catalog
 

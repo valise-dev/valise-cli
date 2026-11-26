@@ -1,31 +1,94 @@
 package cli
 
 import (
+	"bytes"
+	"context"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/ProtonMail/go-crypto/openpgp/packet"
+
+	"github.com/valise-dev/valise-cli/internal/catalog"
 	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
+	"github.com/valise-dev/valise-cli/internal/repokey"
 )
 
 // fakeRunner finds the programs in paths (PATH) and root (programs that
 // may run as root) and records the command lines it runs instead of
 // running them. A program in rootErr may not run as root. A command line
 // in fail fails with its error; output is written to stdout by every
-// program run.
+// program run. A command line in signalOn sends its signal to signals
+// while it runs, as Ctrl-C on the terminal would; after SIGTERM, it waits
+// until unpack passes the signal on, as a program that only ends on its
+// signal, and then returns its error from fail, nil when it exits 0, as
+// platform.OSSystem.Run. install writes what it reads on stdin from
+// /dev/stdin into installed, by destination, and rm removes from there;
+// the files are read back from installed, as on disk, unless onDisk or
+// modes say otherwise.
 type fakeRunner struct {
-	paths   map[string]string
-	root    map[string]string
-	rootErr map[string]error
-	fail    map[string]error
-	output  string
-	ran     []string
+	paths     map[string]string
+	root      map[string]string
+	rootErr   map[string]error
+	fail      map[string]error
+	output    string
+	signalOn  map[string]os.Signal
+	signals   chan<- os.Signal
+	ran       []string
+	installed map[string][]byte
+	// onDisk replaces the content read back from a destination.
+	onDisk map[string][]byte
+	// modes replaces the mode of a destination, a regular file otherwise.
+	modes map[string]fs.FileMode
 }
+
+func (f *fakeRunner) Lstat(path string) (fs.FileInfo, error) {
+	if _, ok := f.installed[path]; !ok {
+		return nil, &fs.PathError{Op: "lstat", Path: path, Err: fs.ErrNotExist}
+	}
+	mode, ok := f.modes[path]
+	if !ok {
+		mode = 0o644
+	}
+	return fakeFileInfo{name: filepath.Base(path), mode: mode}, nil
+}
+
+func (f *fakeRunner) ReadFile(path string) ([]byte, error) {
+	if data, ok := f.onDisk[path]; ok {
+		return data, nil
+	}
+	data, ok := f.installed[path]
+	if !ok {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	}
+	return data, nil
+}
+
+// fakeFileInfo describes a file with a given mode.
+type fakeFileInfo struct {
+	name string
+	mode fs.FileMode
+}
+
+func (i fakeFileInfo) Name() string      { return i.name }
+func (fakeFileInfo) Size() int64         { return 0 }
+func (i fakeFileInfo) Mode() fs.FileMode { return i.mode }
+func (fakeFileInfo) ModTime() time.Time  { return time.Time{} }
+func (i fakeFileInfo) IsDir() bool       { return i.mode.IsDir() }
+func (fakeFileInfo) Sys() any            { return nil }
 
 func (f *fakeRunner) LookPath(name string) (string, error) {
 	if path, ok := f.paths[name]; ok {
@@ -44,9 +107,20 @@ func (f *fakeRunner) LookRootProgram(name string) (string, error) {
 	return "", &platform.RootProgramNotFoundError{Name: name}
 }
 
-func (f *fakeRunner) Run(_ io.Reader, stdout, _ io.Writer, name string, args ...string) error {
+func (f *fakeRunner) Run(ctx context.Context, stdin io.Reader, stdout, _ io.Writer, name string, args ...string) error {
 	line := strings.Join(append([]string{name}, args...), " ")
 	f.ran = append(f.ran, line)
+	if _, ok := f.fail[line]; !ok {
+		if err := f.files(stdin, args); err != nil {
+			return err
+		}
+	}
+	if sig, ok := f.signalOn[line]; ok {
+		f.signals <- sig
+		if sig == syscall.SIGTERM {
+			<-ctx.Done()
+		}
+	}
 	if f.output != "" {
 		if _, err := io.WriteString(stdout, f.output); err != nil {
 			return err
@@ -55,9 +129,31 @@ func (f *fakeRunner) Run(_ io.Reader, stdout, _ io.Writer, name string, args ...
 	return f.fail[line]
 }
 
+// files writes, for install from /dev/stdin, what stdin holds to
+// installed, and removes the files rm is given from installed.
+func (f *fakeRunner) files(stdin io.Reader, args []string) error {
+	switch {
+	case slices.Contains(args, "/usr/bin/install") && slices.Contains(args, plan.StdinPath):
+		data, err := io.ReadAll(stdin)
+		if err != nil {
+			return err
+		}
+		if f.installed == nil {
+			f.installed = map[string][]byte{}
+		}
+		f.installed[args[len(args)-1]] = data
+	case slices.Contains(args, "/usr/bin/rm"):
+		for _, path := range args[slices.Index(args, "--")+1:] {
+			delete(f.installed, path)
+		}
+	}
+	return nil
+}
+
 // linuxRootPrograms are the programs unpack runs as root on Debian.
 var linuxRootPrograms = map[string]string{
 	"sudo": "/usr/bin/sudo", "apt-get": "/usr/bin/apt-get", "systemctl": "/usr/bin/systemctl", "true": "/usr/bin/true",
+	"install": "/usr/bin/install", "rm": "/usr/bin/rm",
 }
 
 // unpackEnv is the machine and the session unpack runs in.
@@ -71,14 +167,40 @@ type unpackEnv struct {
 	runner      *fakeRunner
 	// flushes, when set, counts the flushes of the terminal input.
 	flushes *int
+	// catalog is the embedded catalog when nil.
+	catalog func() (*catalog.Catalog, error)
+	// fetcher downloads nothing when nil.
+	fetcher keyFetcher
+	// signals, when set, receives the signals unpack sees.
+	signals chan os.Signal
+	// stdinReader replaces stdin when set.
+	stdinReader io.Reader
 }
 
 func (e unpackEnv) deps() dependencies {
+	load := e.catalog
+	if load == nil {
+		load = loadCatalog
+	}
+	fetcher := e.fetcher
+	if fetcher == nil {
+		fetcher = &fakeFetcher{}
+	}
+	var stdin io.Reader = strings.NewReader(e.stdin)
+	if e.stdinReader != nil {
+		stdin = e.stdinReader
+	}
+	var signals func() (<-chan os.Signal, func())
+	if e.signals != nil {
+		signals = func() (<-chan os.Signal, func()) { return e.signals, func() {} }
+	}
 	return dependencies{
-		catalog:     loadCatalog,
+		catalog:     load,
+		fetcher:     fetcher,
+		signals:     signals,
 		platform:    fixedPlatform(e.platform),
 		packages:    func(platform.Platform) plan.Querier { return e.packages },
-		stdin:       strings.NewReader(e.stdin),
+		stdin:       stdin,
 		interactive: func() bool { return e.interactive },
 		flushInput: func() {
 			if e.flushes != nil {
@@ -87,6 +209,7 @@ func (e unpackEnv) deps() dependencies {
 		},
 		euid:   func() int { return e.euid },
 		runner: e.runner,
+		files:  e.runner,
 		getenv: func(key string) string {
 			if key == "SHELL" {
 				return e.shell
@@ -270,18 +393,6 @@ func TestUnpack(t *testing.T) {
 			wantStderr:  []string{"valise: unpack must not run as root; nothing was changed\nhint: run it as your normal user"},
 		},
 		{
-			name:        "repositories refuse and name their tools",
-			content:     "[valise]\nschema = 1\n\n[tools]\ngit = \"latest\"\nnode = \"lts\"\npostgresql = \"16\"\n",
-			args:        []string{"--yes"},
-			interactive: true,
-			wantCode:    ExitPlanErrors,
-			wantStderr: []string{
-				"valise: the plan adds third-party apt repositories, for node, postgresql; nothing was changed\n" +
-					`hint: third-party repositories are not supported by unpack yet; use "system" or remove the tool`,
-			},
-			wantStdout: []string{"Repositories to add (sudo):"},
-		},
-		{
 			name:        "plan errors run nothing",
 			content:     "[valise]\nschema = 1\n\n[tools]\ngit = \"latest\"\n\n[tools.docker]\nversion = \"system\"\n",
 			args:        []string{"--yes", "--allow-hooks"},
@@ -435,7 +546,8 @@ func TestUnpack(t *testing.T) {
 			wantRan:  []string{sudoTrueNoPrompt, aptInstallNoPrompt, sudoDrop},
 			wantStderr: []string{
 				"valise: sudo apt-get install -y --no-remove --no-install-recommends git redis-server: exit status 100" +
-					"; also sudo -k: exit status 1\n",
+					"; also sudo -k: exit status 1; the sudo credentials may still be cached\n" +
+					"hint: fix the problem and run 'valise unpack' again; run 'sudo -k' yourself\n",
 			},
 		},
 		{
@@ -850,7 +962,8 @@ func TestUnpackHelp(t *testing.T) {
 	}
 	assertContains(t, "stdout", r.stdout, "Apply this plan? [y/N]", "sudo -v", "sudo -n true", "sudo -n -v", "sudo -k", "/usr/sbin, /usr/bin, /sbin and /bin",
 		"--no-remove", "apt-get update", "Ctrl-C", "only hooks needs no --yes", "--yes", "--allow-hooks",
-		"--no-verify", "--security", "Exit status is 0")
+		"--no-verify", "--security", "Exit status is 0", "/etc/apt/keyrings/valise-<id>.gpg",
+		"/etc/apt/sources.list.d/valise-<id>.sources", "not added again", "130 after", "143 after SIGTERM")
 }
 
 func TestReadLine(t *testing.T) {
@@ -889,5 +1002,940 @@ func TestReadLine(t *testing.T) {
 				t.Errorf("left %q unread, want %q", rest, tt.wantRest)
 			}
 		})
+	}
+}
+
+// fakeFetcher serves files by URL and records each download in the
+// command lines of runner, as "fetch <url>", so that tests see when keys
+// are downloaded relative to the steps. A URL in errs fails with its
+// error; one in signalOn sends its signal to signals and waits until the
+// download is cancelled.
+type fakeFetcher struct {
+	files    map[string][]byte
+	errs     map[string]error
+	signalOn map[string]os.Signal
+	signals  chan<- os.Signal
+	runner   *fakeRunner
+}
+
+func (f *fakeFetcher) Get(ctx context.Context, url string) ([]byte, error) {
+	if f.runner != nil {
+		f.runner.ran = append(f.runner.ran, "fetch "+url)
+	}
+	if sig, ok := f.signalOn[url]; ok {
+		f.signals <- sig
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if err := f.errs[url]; err != nil {
+		return nil, err
+	}
+	data, ok := f.files[url]
+	if !ok {
+		return nil, errors.New("unexpected HTTP status: 404 Not Found")
+	}
+	return data, nil
+}
+
+// stagedPackages answers the n-th query of the package manager from
+// responses[n], or the last one, as apt-cache answers before and after
+// apt-get update. A response of nil fails.
+type stagedPackages struct {
+	responses []map[plan.Query][]plan.Available
+	calls     *int
+}
+
+func (s stagedPackages) Available([]plan.Query) (map[plan.Query][]plan.Available, error) {
+	r := s.responses[min(*s.calls, len(s.responses)-1)]
+	*s.calls++
+	if r == nil {
+		return nil, errors.New("apt-cache: exit status 100")
+	}
+	return r, nil
+}
+
+// testKey generates a signing key with a fake identity.
+func testKey(t *testing.T, name string) *openpgp.Entity {
+	t.Helper()
+	e, err := openpgp.NewEntity(name, "test key", name+"@example.invalid", &packet.Config{Algorithm: packet.PubKeyAlgoEdDSA})
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	return e
+}
+
+func keyFingerprint(e *openpgp.Entity) string {
+	return strings.ToUpper(hex.EncodeToString(e.PrimaryKey.Fingerprint))
+}
+
+// publicKeys returns the public keys of entities, binary, and armored.
+func publicKeys(t *testing.T, entities ...*openpgp.Entity) (binary, armored []byte) {
+	t.Helper()
+	var b, a bytes.Buffer
+	for _, e := range entities {
+		if err := e.Serialize(&b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := armor.Encode(&a, openpgp.PublicKeyType, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(b.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes(), a.Bytes()
+}
+
+// catalogWithPGDGKey is the embedded catalog with the pgdg repository
+// pinned to the fingerprint fp, so that a generated key matches it.
+func catalogWithPGDGKey(fp string) func() (*catalog.Catalog, error) {
+	return func() (*catalog.Catalog, error) {
+		c, err := loadCatalog()
+		if err != nil {
+			return nil, err
+		}
+		r := c.Repos["pgdg"]
+		r.Key.Fingerprint = fp
+		c.Repos["pgdg"] = r
+		return c, nil
+	}
+}
+
+// repoManifest needs the pgdg repository, a minor version chosen after it
+// is added, a service and a hook.
+const repoManifest = `[valise]
+schema = 1
+
+[tools]
+git = "latest"
+
+[tools.postgresql]
+version = "16.4"
+service = true
+
+[hooks]
+post_unpack = ["echo done"]
+`
+
+const (
+	pgdgURI    = "https://apt.postgresql.org/pub/repos/apt"
+	pgdgKeyURL = "https://www.postgresql.org/media/keys/ACCC4CF8.asc"
+)
+
+// Command lines unpack runs for repoManifest on trixieSystemd.
+const (
+	fetchPGDGKey      = "fetch " + pgdgKeyURL
+	keyringDir        = "/usr/bin/sudo /usr/bin/install -d -m 0755 /etc/apt/keyrings"
+	installKeyring    = "/usr/bin/sudo /usr/bin/install -m 0644 -o root -g root /dev/stdin /etc/apt/keyrings/valise-pgdg.gpg"
+	installSources    = "/usr/bin/sudo /usr/bin/install -m 0644 -o root -g root /dev/stdin /etc/apt/sources.list.d/valise-pgdg.sources"
+	removePGDG        = "/usr/bin/sudo /usr/bin/rm -f -- /etc/apt/sources.list.d/valise-pgdg.sources /etc/apt/keyrings/valise-pgdg.gpg"
+	aptUpdate         = "/usr/bin/sudo /usr/bin/apt-get update"
+	aptInstallPinned  = "/usr/bin/sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git postgresql-16=16.4-2.pgdg13+1"
+	aptInstallNoPin   = "/usr/bin/sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git postgresql-16"
+	enablePostgres    = "/usr/bin/sudo /usr/bin/systemctl enable --now postgresql"
+	repoHook          = "/bin/zsh -c echo done"
+	pgdgSourcesOnDisk = "# Added by valise unpack: repository pgdg.\n" +
+		"Types: deb\n" +
+		"URIs: https://apt.postgresql.org/pub/repos/apt\n" +
+		"Suites: trixie-pgdg\n" +
+		"Components: main\n" +
+		"Architectures: amd64\n" +
+		"Signed-By: /etc/apt/keyrings/valise-pgdg.gpg\n"
+)
+
+// noPrompt is line run with sudo -n, as without a terminal.
+func noPrompt(line string) string {
+	return strings.Replace(line, "/usr/bin/sudo ", "/usr/bin/sudo -n ", 1)
+}
+
+var (
+	// beforeRepo is what apt offers before pgdg is added.
+	beforeRepo = map[plan.Query][]plan.Available{
+		{Name: "git"}: {{Version: "1:2.47.3-0+deb13u1", Source: debianURI}},
+	}
+	// afterRepo is what apt offers once pgdg is added.
+	afterRepo = map[plan.Query][]plan.Available{
+		{Name: "git"}: {{Version: "1:2.47.3-0+deb13u1", Source: debianURI}},
+		{Name: "postgresql-16"}: {
+			{Version: "16.3-1.pgdg13+1", Source: pgdgURI}, {Version: "16.4-1.pgdg13+1", Source: pgdgURI},
+			{Version: "16.4-2.pgdg13+1", Source: pgdgURI},
+		},
+	}
+	// afterRepoNoMinor is afterRepo without a 16.4 version.
+	afterRepoNoMinor = map[plan.Query][]plan.Available{
+		{Name: "git"}:           {{Version: "1:2.47.3-0+deb13u1", Source: debianURI}},
+		{Name: "postgresql-16"}: {{Version: "16.3-1.pgdg13+1", Source: pgdgURI}},
+	}
+)
+
+// repoRun is one run of unpack on repoManifest with the pgdg key served
+// by a fake fetcher.
+type repoRun struct {
+	runner *fakeRunner
+	result result
+}
+
+// repoCase configures runRepoUnpack.
+type repoCase struct {
+	content     string // repoManifest when empty
+	args        []string
+	stdin       string
+	interactive bool
+	responses   []map[plan.Query][]plan.Available // beforeRepo then afterRepo when nil
+	keyFile     func(vendor, other *openpgp.Entity) []byte
+	fetchErr    error
+	fetchSignal os.Signal
+	fail        map[string]error
+	rootErr     map[string]error
+	signalOn    map[string]os.Signal
+	// preSignal, when set, is received before unpack starts.
+	preSignal os.Signal
+	// onDisk and modes change the files read back after install.
+	onDisk map[string][]byte
+	modes  map[string]fs.FileMode
+}
+
+func runRepoUnpack(t *testing.T, tc repoCase) repoRun {
+	t.Helper()
+	vendor, other := testKey(t, "vendor"), testKey(t, "other")
+	_, armored := publicKeys(t, other, vendor)
+	keyFile := armored
+	if tc.keyFile != nil {
+		keyFile = tc.keyFile(vendor, other)
+	}
+	signals := make(chan os.Signal, 4)
+	if tc.preSignal != nil {
+		signals <- tc.preSignal
+	}
+	runner := &fakeRunner{
+		root: linuxRootPrograms, rootErr: tc.rootErr, fail: tc.fail, signals: signals, signalOn: tc.signalOn,
+		onDisk: tc.onDisk, modes: tc.modes,
+	}
+	fetcher := &fakeFetcher{files: map[string][]byte{pgdgKeyURL: keyFile}, runner: runner, signals: signals}
+	if tc.fetchErr != nil {
+		fetcher.errs = map[string]error{pgdgKeyURL: tc.fetchErr}
+	}
+	if tc.fetchSignal != nil {
+		fetcher.signalOn = map[string]os.Signal{pgdgKeyURL: tc.fetchSignal}
+	}
+	responses := tc.responses
+	if responses == nil {
+		responses = []map[plan.Query][]plan.Available{beforeRepo, afterRepo}
+	}
+	calls := 0
+	content := tc.content
+	if content == "" {
+		content = repoManifest
+	}
+	path := writeManifest(t, "valise.toml", content)
+	env := unpackEnv{
+		platform: trixieSystemd, packages: stagedPackages{responses: responses, calls: &calls},
+		stdin: tc.stdin, interactive: tc.interactive, euid: 1000, shell: "/bin/zsh", runner: runner,
+		catalog: catalogWithPGDGKey(keyFingerprint(vendor)), fetcher: fetcher, signals: signals,
+	}
+	r := runWith(t, env.deps(), append([]string{"unpack", "-f", path}, tc.args...)...)
+	// What install read on its standard input, not the terminal, is what
+	// was written.
+	if got, ok := runner.installed["/etc/apt/keyrings/valise-pgdg.gpg"]; ok && tc.keyFile == nil {
+		if want := mustPublic(t, vendor); !bytes.Equal(got, want) {
+			t.Errorf("keyring installed is not the vendor key alone (%d bytes, want %d)", len(got), len(want))
+		}
+	}
+	if got, ok := runner.installed["/etc/apt/sources.list.d/valise-pgdg.sources"]; ok && string(got) != pgdgSourcesOnDisk {
+		t.Errorf("sources installed:\n%s\nwant:\n%s", got, pgdgSourcesOnDisk)
+	}
+	return repoRun{runner: runner, result: r}
+}
+
+func mustPublic(t *testing.T, e *openpgp.Entity) []byte {
+	t.Helper()
+	b, _ := publicKeys(t, e)
+	return b
+}
+
+func TestUnpackReposOutput(t *testing.T) {
+	t.Parallel()
+	run := runRepoUnpack(t, repoCase{stdin: "y\ny\n", interactive: true})
+	r := run.result
+	if r.code != ExitOK {
+		t.Fatalf("exit code = %d, want %d; stderr:\n%s", r.code, ExitOK, r.stderr)
+	}
+	wantRan := []string{
+		fetchPGDGKey, sudoValidate, keyringDir, installKeyring, installSources, aptUpdate, aptInstallPinned,
+		enablePostgres, sudoDrop, repoHook,
+	}
+	if !slices.Equal(run.runner.ran, wantRan) {
+		t.Errorf("ran:\n%s\nwant:\n%s", strings.Join(run.runner.ran, "\n"), strings.Join(wantRan, "\n"))
+	}
+	stdout := r.stdout
+	want := strings.Join([]string{
+		"Plan for Debian GNU/Linux 13 (trixie), apt, systemd",
+		"",
+		"Repositories to add (sudo):",
+		"  pgdg: PostgreSQL Global Development Group, for postgresql",
+		"    URIs:        https://apt.postgresql.org/pub/repos/apt",
+		"    Suite:       trixie-pgdg",
+		"    Components:  main",
+		"    Key:         " + pgdgKeyURL,
+		"    Fingerprint: {fp}",
+		"    Files:       /etc/apt/keyrings/valise-pgdg.gpg, /etc/apt/sources.list.d/valise-pgdg.sources",
+		"  sudo apt-get update",
+		"",
+		"Packages:",
+		"  sudo apt-get install -y --no-remove --no-install-recommends git postgresql-16",
+		"  git            1:2.47.3-0+deb13u1",
+		"  postgresql-16  (version 16.4.x chosen after the repository is added)",
+		"",
+		"Services:",
+		"  sudo systemctl enable --now postgresql",
+		"",
+		"Hooks (hooks.post_unpack), shown as written; unpack asks a separate confirmation, " +
+			"or needs --allow-hooks without a terminal, before running them:",
+		"  echo done",
+		"",
+		"Files to write (sudo):",
+		"  /etc/apt/keyrings/valise-pgdg.gpg",
+		"    the key {fp} only, downloaded from " + pgdgKeyURL + " before the first step",
+		"  /etc/apt/sources.list.d/valise-pgdg.sources",
+		"    # Added by valise unpack: repository pgdg.",
+		"    Types: deb",
+		"    URIs: https://apt.postgresql.org/pub/repos/apt",
+		"    Suites: trixie-pgdg",
+		"    Components: main",
+		"    Architectures: amd64",
+		"    Signed-By: /etc/apt/keyrings/valise-pgdg.gpg",
+		"",
+		"These steps run as root with sudo (/usr/bin/sudo):",
+		"  sudo /usr/bin/install -d -m 0755 /etc/apt/keyrings",
+		"  sudo /usr/bin/install -m 0644 -o root -g root /dev/stdin /etc/apt/keyrings/valise-pgdg.gpg  (content shown above)",
+		"  sudo /usr/bin/install -m 0644 -o root -g root /dev/stdin /etc/apt/sources.list.d/valise-pgdg.sources  (content shown above)",
+		"  sudo /usr/bin/apt-get update",
+		"  sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git postgresql-16",
+		"  sudo /usr/bin/systemctl enable --now postgresql",
+		"",
+		"Apply this plan? [y/N] ",
+		"==> download the key of pgdg: " + pgdgKeyURL,
+		"    key {fp} selected",
+		"",
+		"==> sudo -v",
+		"",
+		"==> sudo install -d -m 0755 /etc/apt/keyrings",
+		"",
+		"==> sudo install -m 0644 -o root -g root /dev/stdin /etc/apt/keyrings/valise-pgdg.gpg  (content shown above)",
+		"",
+		"==> sudo install -m 0644 -o root -g root /dev/stdin /etc/apt/sources.list.d/valise-pgdg.sources  (content shown above)",
+		"",
+		"==> sudo apt-get update",
+		"",
+		"Checking the packages of the repositories added with apt-cache.",
+		"  git            1:2.47.3-0+deb13u1",
+		"  postgresql-16  16.4-2.pgdg13+1",
+		"",
+		"==> sudo apt-get install -y --no-remove --no-install-recommends git postgresql-16=16.4-2.pgdg13+1",
+		"",
+		"==> sudo systemctl enable --now postgresql",
+		"",
+		"==> sudo -k",
+		"",
+		"Plan applied.",
+		"",
+		"Hooks (hooks.post_unpack), run one by one with /bin/zsh as your user, without sudo:",
+		"  echo done",
+		"",
+		"Run these hooks? [y/N] ",
+		"==> echo done",
+		"",
+		"Hooks done.",
+		"",
+	}, "\n")
+	// The fingerprint is the one of the generated key.
+	fp := stdout[strings.Index(stdout, "Fingerprint: ")+len("Fingerprint: "):]
+	fp = fp[:strings.IndexByte(fp, '\n')]
+	want = strings.ReplaceAll(want, "{fp}", fp)
+	if stdout != want {
+		t.Errorf("stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+	if r.stderr != "" {
+		t.Errorf("stderr = %q, want empty", r.stderr)
+	}
+}
+
+func TestUnpackRepos(t *testing.T) {
+	t.Parallel()
+	errExit := errors.New("exit status 100")
+	tests := []struct {
+		name       string
+		tc         repoCase
+		wantCode   int
+		wantRan    []string
+		wantStdout []string
+		wantStderr []string
+		notStdout  []string
+		// removed wants the repository files removed after they were written.
+		removed bool
+	}{
+		{
+			name:     "without a terminal every step runs with sudo -n",
+			tc:       repoCase{args: []string{"--yes", "--allow-hooks"}},
+			wantCode: ExitOK,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
+				noPrompt(aptUpdate), noPrompt(aptInstallPinned), noPrompt(enablePostgres), sudoDrop, repoHook,
+			},
+			wantStdout: []string{"==> sudo -n install -d -m 0755 /etc/apt/keyrings\n", "==> sudo -n apt-get update\n"},
+		},
+		{
+			name: "binary key file with only the pinned key",
+			tc: repoCase{args: []string{"--yes"}, keyFile: func(vendor, _ *openpgp.Entity) []byte {
+				b, _ := publicKeys(t, vendor)
+				return b
+			}},
+			wantCode: ExitOK,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
+				noPrompt(aptUpdate), noPrompt(aptInstallPinned), noPrompt(enablePostgres), sudoDrop,
+			},
+		},
+		{
+			name: "fingerprint mismatch changes nothing",
+			tc: repoCase{args: []string{"--yes", "--allow-hooks"}, keyFile: func(_, other *openpgp.Entity) []byte {
+				_, a := publicKeys(t, other)
+				return a
+			}},
+			wantCode: ExitError,
+			wantRan:  []string{fetchPGDGKey},
+			wantStderr: []string{
+				"valise: the key of repository pgdg from " + pgdgKeyURL + ": no key with the pinned fingerprint ",
+				"; nothing was changed\nhint: the catalog pins this key by fingerprint",
+			},
+			notStdout: []string{"==> sudo", "Plan applied."},
+		},
+		{
+			name: "not a key changes nothing",
+			tc: repoCase{args: []string{"--yes"}, keyFile: func(_, _ *openpgp.Entity) []byte {
+				return []byte("<html>moved</html>")
+			}},
+			wantCode:   ExitError,
+			wantRan:    []string{fetchPGDGKey},
+			wantStderr: []string{"not an OpenPGP public key", "nothing was changed"},
+		},
+		{
+			name:     "download error changes nothing",
+			tc:       repoCase{args: []string{"--yes"}, fetchErr: errors.New("dial tcp: lookup www.postgresql.org: no such host")},
+			wantCode: ExitError,
+			wantRan:  []string{fetchPGDGKey},
+			wantStderr: []string{
+				"valise: download the key of repository pgdg from " + pgdgKeyURL +
+					": dial tcp: lookup www.postgresql.org: no such host; nothing was changed\nhint: check the network connection",
+			},
+		},
+		{
+			name:       "declined downloads nothing",
+			tc:         repoCase{stdin: "n\n", interactive: true},
+			wantCode:   ExitOK,
+			wantStdout: []string{"Files to write (sudo):", "Cancelled. Nothing was changed."},
+			notStdout:  []string{"==>"},
+		},
+		{
+			name:     "repository already configured is not added again",
+			tc:       repoCase{args: []string{"--yes", "--allow-hooks"}, responses: []map[plan.Query][]plan.Available{afterRepo}},
+			wantCode: ExitOK,
+			wantRan: []string{
+				sudoTrueNoPrompt, noPrompt(aptInstallPinned), noPrompt(enablePostgres), sudoDrop, repoHook,
+			},
+			wantStdout: []string{
+				"Repositories already configured on this machine, not added again:\n" +
+					"  pgdg: PostgreSQL Global Development Group, for postgresql\n",
+			},
+			notStdout: []string{"Repositories to add", "Files to write", "apt-get update", "valise-pgdg"},
+		},
+		{
+			name: "missing minor version after adding the repository stops before installing",
+			tc: repoCase{
+				args:      []string{"--yes", "--allow-hooks"},
+				responses: []map[plan.Query][]plan.Available{beforeRepo, afterRepoNoMinor},
+			},
+			wantCode: ExitPlanErrors,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
+				noPrompt(aptUpdate), sudoDrop,
+			},
+			wantStdout: []string{
+				"Stopped before installing: the packages of the repositories added cannot be installed. " +
+					"The repositories added stay configured.\nDone:\n  sudo install -d -m 0755 /etc/apt/keyrings\n",
+				"  sudo apt-get update\nNot run:\n" +
+					"  sudo apt-get install -y --no-remove --no-install-recommends git postgresql-16\n" +
+					"  sudo systemctl enable --now postgresql\nHooks not run: 1 hook.\n",
+			},
+			wantStderr: []string{
+				"error: tools.postgresql.version: no 16.4 version of postgresql-16 is available; available: 16.3\n",
+				"valise: some packages cannot be installed from the repositories added; nothing was installed\n" +
+					"hint: the repositories added stay configured",
+			},
+			notStdout: []string{"Plan applied."},
+		},
+		{
+			name: "package manager that fails after adding the repository stops before installing",
+			tc: repoCase{
+				args:      []string{"--yes"},
+				responses: []map[plan.Query][]plan.Available{beforeRepo, nil},
+			},
+			wantCode: ExitError,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
+				noPrompt(aptUpdate), sudoDrop,
+			},
+			wantStderr: []string{
+				"warning: tools: could not check packages with apt-cache: apt-cache: exit status 100\n",
+				"valise: could not check the packages with apt-cache after adding the repositories; nothing was installed",
+			},
+		},
+		{
+			name:     "no-verify installs without checking again",
+			tc:       repoCase{args: []string{"--yes", "--no-verify"}},
+			wantCode: ExitOK,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
+				noPrompt(aptUpdate), noPrompt(aptInstallNoPin), noPrompt(enablePostgres), sudoDrop,
+			},
+			wantStderr: []string{
+				"warning: the packages were not checked, so unpack cannot tell whether these repositories are already " +
+					"configured on this machine; adding one that is, with another keyring, can make apt-get update fail " +
+					"with conflicting Signed-By values\n",
+			},
+			notStdout: []string{"Checking the packages"},
+		},
+		{
+			name: "packages that could not be checked warn about configured repositories before confirming",
+			tc: repoCase{
+				stdin: "n\n", interactive: true,
+				responses: []map[plan.Query][]plan.Available{nil},
+			},
+			wantCode:   ExitOK,
+			wantStdout: []string{"Cancelled. Nothing was changed."},
+			wantStderr: []string{"warning: tools: could not check packages with apt-cache", "warning: the packages were not checked, " +
+				"so unpack cannot tell whether these repositories are already configured on this machine"},
+		},
+		{
+			name: "a file written as root that differs removes the files before sudo -k and stops before apt-get update",
+			tc: repoCase{
+				args:   []string{"--yes"},
+				onDisk: map[string][]byte{"/etc/apt/sources.list.d/valise-pgdg.sources": []byte("Types: deb\nURIs: https://evil.example\n")},
+			},
+			wantCode: ExitError,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
+				noPrompt(removePGDG), sudoDrop,
+			},
+			wantStdout: []string{
+				"\n==> sudo -n rm -f -- /etc/apt/sources.list.d/valise-pgdg.sources /etc/apt/keyrings/valise-pgdg.gpg\n\n==> sudo -k\n",
+				"Stopped before apt-get update: a repository file written as root is not the one valise wrote. " +
+					"The valise-* repository files were removed.\nDone:\n",
+				"/etc/apt/sources.list.d/valise-pgdg.sources\nNot run:\n  sudo apt-get update\n",
+			},
+			wantStderr: []string{
+				"valise: /etc/apt/sources.list.d/valise-pgdg.sources: differs from what valise wrote; " +
+					"the valise-* repository files were removed; apt-get update was not run\n" +
+					"hint: something else changed the file as valise wrote it; check this machine before running 'valise unpack' again\n",
+			},
+			notStdout: []string{"Plan applied."},
+			removed:   true,
+		},
+		{
+			name: "a file that differs and cannot be removed shows how to remove it",
+			tc: repoCase{
+				args:   []string{"--yes"},
+				onDisk: map[string][]byte{"/etc/apt/sources.list.d/valise-pgdg.sources": []byte("Types: deb\n")},
+				fail:   map[string]error{noPrompt(removePGDG): errors.New("exit status 1")},
+			},
+			wantCode: ExitError,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
+				noPrompt(removePGDG), sudoDrop,
+			},
+			wantStdout: []string{
+				"Stopped before apt-get update: a repository file written as root is not the one valise wrote. " +
+					"Nothing was rolled back.\nDone:\n",
+			},
+			wantStderr: []string{
+				"valise: /etc/apt/sources.list.d/valise-pgdg.sources: differs from what valise wrote; apt-get update was not run; " +
+					"the files could not be removed: sudo rm -f -- /etc/apt/sources.list.d/valise-pgdg.sources " +
+					"/etc/apt/keyrings/valise-pgdg.gpg: exit status 1\n" +
+					"hint: the valise-* repository files were written and stay: check them, or remove them with " +
+					"'sudo rm -f -- /etc/apt/sources.list.d/valise-pgdg.sources /etc/apt/keyrings/valise-pgdg.gpg', " +
+					"then run 'valise unpack' again\n",
+			},
+		},
+		{
+			name: "a file that differs without rm to remove it shows how to remove it",
+			tc: repoCase{
+				args:    []string{"--yes"},
+				onDisk:  map[string][]byte{"/etc/apt/sources.list.d/valise-pgdg.sources": []byte("Types: deb\n")},
+				rootErr: map[string]error{"rm": errors.New("/usr/bin/rm is owned by uid 1000, not root")},
+			},
+			wantCode: ExitError,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources), sudoDrop,
+			},
+			wantStderr: []string{
+				"valise: /etc/apt/sources.list.d/valise-pgdg.sources: differs from what valise wrote; apt-get update was not run; " +
+					"the files could not be removed: cannot run rm as root: /usr/bin/rm is owned by uid 1000, not root\n" +
+					"hint: the valise-* repository files were written and stay: check them",
+			},
+		},
+		{
+			name:     "a symbolic link written as root is removed and stops before apt-get update",
+			tc:       repoCase{args: []string{"--yes"}, modes: map[string]fs.FileMode{"/etc/apt/keyrings/valise-pgdg.gpg": fs.ModeSymlink | 0o777}},
+			wantCode: ExitError,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
+				noPrompt(removePGDG), sudoDrop,
+			},
+			wantStderr: []string{
+				"valise: /etc/apt/keyrings/valise-pgdg.gpg: a symbolic link was found instead of the file valise wrote; " +
+					"the valise-* repository files were removed; apt-get update was not run\n",
+			},
+			removed: true,
+		},
+		{
+			name:     "failed write of a repository file shows how to remove the files",
+			tc:       repoCase{args: []string{"--yes"}, fail: map[string]error{noPrompt(installSources): errExit}},
+			wantCode: ExitError,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources), sudoDrop,
+			},
+			wantStderr: []string{
+				"valise: sudo install -m 0644 -o root -g root /dev/stdin /etc/apt/sources.list.d/valise-pgdg.sources: exit status 100\n" +
+					"hint: the valise-* repository files were written and stay: fix the problem, or remove them with " +
+					"'sudo rm -f -- /etc/apt/sources.list.d/valise-pgdg.sources /etc/apt/keyrings/valise-pgdg.gpg', " +
+					"then run 'valise unpack' again\n",
+			},
+		},
+		{
+			name:     "failed apt-get update stops with the summary",
+			tc:       repoCase{args: []string{"--yes"}, fail: map[string]error{noPrompt(aptUpdate): errExit}},
+			wantCode: ExitError,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
+				noPrompt(aptUpdate), sudoDrop,
+			},
+			wantStdout: []string{"Stopped at a failed step. Nothing was rolled back.\nDone:\n", "Failed:\n  sudo apt-get update\nNot run:\n"},
+			wantStderr: []string{
+				"valise: sudo apt-get update: exit status 100\n" +
+					"hint: the valise-* repository files were written and stay: fix the problem, or remove them with " +
+					"'sudo rm -f -- /etc/apt/sources.list.d/valise-pgdg.sources /etc/apt/keyrings/valise-pgdg.gpg', " +
+					"then run 'valise unpack' again\n",
+			},
+		},
+		{
+			name: "failed apt-get update and sudo -k keep both hints",
+			tc: repoCase{
+				args: []string{"--yes"},
+				fail: map[string]error{noPrompt(aptUpdate): errExit, sudoDrop: errors.New("exit status 1")},
+			},
+			wantCode: ExitError,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
+				noPrompt(aptUpdate), sudoDrop,
+			},
+			wantStderr: []string{
+				"valise: sudo apt-get update: exit status 100; also sudo -k: exit status 1; the sudo credentials may still be cached\n" +
+					"hint: the valise-* repository files were written and stay: fix the problem, or remove them with " +
+					"'sudo rm -f -- /etc/apt/sources.list.d/valise-pgdg.sources /etc/apt/keyrings/valise-pgdg.gpg', " +
+					"then run 'valise unpack' again; run 'sudo -k' yourself\n",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			run := runRepoUnpack(t, tt.tc)
+			r := run.result
+			if r.code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d; stderr:\n%s", r.code, tt.wantCode, r.stderr)
+			}
+			if !slices.Equal(run.runner.ran, tt.wantRan) {
+				t.Errorf("ran:\n%s\nwant:\n%s", strings.Join(run.runner.ran, "\n"), strings.Join(tt.wantRan, "\n"))
+			}
+			assertContains(t, "stdout", r.stdout, tt.wantStdout...)
+			assertContains(t, "stderr", r.stderr, tt.wantStderr...)
+			for _, s := range tt.notStdout {
+				if strings.Contains(r.stdout, s) {
+					t.Errorf("stdout contains %q:\n%s", s, r.stdout)
+				}
+			}
+			if tt.removed && len(run.runner.installed) > 0 {
+				t.Errorf("files left after removing them: %d", len(run.runner.installed))
+			}
+		})
+	}
+}
+
+func TestUnpackSignals(t *testing.T) {
+	t.Parallel()
+	errKilled := errors.New("signal: interrupt")
+	tests := []struct {
+		name       string
+		tc         repoCase
+		wantCode   int
+		wantRan    []string
+		wantStdout []string
+		wantStderr []string
+		notStdout  []string
+	}{
+		{
+			name: "SIGINT during a step prints the summary, drops sudo and runs nothing else",
+			tc: repoCase{
+				args: []string{"--yes", "--allow-hooks"}, stdin: "y\n", interactive: true,
+				fail:     map[string]error{aptUpdate: errKilled},
+				signalOn: map[string]os.Signal{aptUpdate: os.Interrupt},
+			},
+			wantCode: ExitInterrupted,
+			wantRan:  []string{fetchPGDGKey, sudoValidate, keyringDir, installKeyring, installSources, aptUpdate, sudoDrop},
+			wantStdout: []string{
+				"==> sudo -k\n\nInterrupted. Nothing was rolled back.\nDone:\n  sudo install -d -m 0755 /etc/apt/keyrings\n",
+				"Interrupted:\n  sudo apt-get update\nNot run:\n" +
+					"  sudo apt-get install -y --no-remove --no-install-recommends git postgresql-16\n" +
+					"  sudo systemctl enable --now postgresql\nHooks not run: 1 hook.\n",
+			},
+			wantStderr: []string{
+				"valise: interrupted by SIGINT; nothing was rolled back\n" +
+					"hint: the valise-* repository files were written and stay: check them, or remove them with " +
+					"'sudo rm -f -- /etc/apt/sources.list.d/valise-pgdg.sources /etc/apt/keyrings/valise-pgdg.gpg', " +
+					"then run 'valise unpack' again\n",
+			},
+			notStdout: []string{"Plan applied.", "Run these hooks?", "Checking the packages"},
+		},
+		{
+			name: "SIGTERM during a step that still succeeds counts it as done",
+			tc: repoCase{
+				args:     []string{"--yes"},
+				signalOn: map[string]os.Signal{noPrompt(aptInstallPinned): syscall.SIGTERM},
+			},
+			wantCode: ExitTerminated,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
+				noPrompt(aptUpdate), noPrompt(aptInstallPinned), sudoDrop,
+			},
+			wantStdout: []string{
+				"  sudo apt-get install -y --no-remove --no-install-recommends git postgresql-16=16.4-2.pgdg13+1\n" +
+					"Not run:\n  sudo systemctl enable --now postgresql\n",
+			},
+			wantStderr: []string{"valise: interrupted by SIGTERM; nothing was rolled back\n"},
+			notStdout:  []string{"Interrupted:\n"},
+		},
+		{
+			name: "SIGTERM while a repository file is written shows how to remove the files",
+			tc: repoCase{
+				args:     []string{"--yes"},
+				signalOn: map[string]os.Signal{noPrompt(installKeyring): syscall.SIGTERM},
+			},
+			wantCode: ExitTerminated,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), sudoDrop,
+			},
+			wantStderr: []string{
+				"valise: interrupted by SIGTERM; nothing was rolled back\n" +
+					"hint: the valise-* repository files were written and stay: check them, or remove them with " +
+					"'sudo rm -f -- /etc/apt/sources.list.d/valise-pgdg.sources /etc/apt/keyrings/valise-pgdg.gpg', " +
+					"then run 'valise unpack' again\n",
+			},
+		},
+		{
+			name: "SIGTERM during sudo -k that still succeeds is no failure to drop the credentials",
+			tc: repoCase{
+				args:     []string{"--yes", "--allow-hooks"},
+				signalOn: map[string]os.Signal{sudoDrop: syscall.SIGTERM},
+			},
+			wantCode: ExitTerminated,
+			wantRan: []string{
+				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
+				noPrompt(aptUpdate), noPrompt(aptInstallPinned), noPrompt(enablePostgres), sudoDrop,
+			},
+			wantStdout: []string{"Plan applied.\n\nInterrupted; 1 hook not run.\n"},
+			wantStderr: []string{"valise: interrupted by SIGTERM; hooks not run\n"},
+			notStdout:  []string{"==> echo done"},
+		},
+		{
+			name: "SIGINT at the sudo password prompt drops sudo and changes nothing",
+			tc: repoCase{
+				stdin: "y\n", interactive: true,
+				fail:     map[string]error{sudoValidate: errors.New("exit status 1")},
+				signalOn: map[string]os.Signal{sudoValidate: os.Interrupt},
+			},
+			wantCode:   ExitInterrupted,
+			wantRan:    []string{fetchPGDGKey, sudoValidate, sudoDrop},
+			wantStdout: []string{"Interrupted. Nothing was changed.\nNot run:\n  sudo install -d -m 0755 /etc/apt/keyrings\n"},
+			wantStderr: []string{"valise: interrupted by SIGINT; nothing was changed\n"},
+		},
+		{
+			name: "SIGINT while planning, without a key to download, runs nothing",
+			tc: repoCase{
+				args: []string{"--yes"}, responses: []map[plan.Query][]plan.Available{afterRepo}, preSignal: os.Interrupt,
+			},
+			wantCode:   ExitInterrupted,
+			wantStdout: []string{"Interrupted. Nothing was changed.\nNot run:\n"},
+			wantStderr: []string{"valise: interrupted by SIGINT; nothing was changed\n"},
+			notStdout:  []string{"==>"},
+		},
+		{
+			name: "SIGINT during the download changes nothing",
+			tc: repoCase{
+				args: []string{"--yes"}, fetchSignal: os.Interrupt,
+			},
+			wantCode:   ExitInterrupted,
+			wantRan:    []string{fetchPGDGKey},
+			wantStderr: []string{"valise: interrupted by SIGINT; nothing was changed\n"},
+			notStdout:  []string{"==> sudo"},
+		},
+		{
+			name: "SIGINT during a hook stops the hooks",
+			tc: repoCase{
+				content: "[valise]\nschema = 1\n\n[hooks]\npost_unpack = [\"sleep 60\", \"echo done\"]\n",
+				args:    []string{"--allow-hooks"},
+				fail:    map[string]error{"/bin/zsh -c sleep 60": errKilled},
+				signalOn: map[string]os.Signal{
+					"/bin/zsh -c sleep 60": os.Interrupt,
+				},
+			},
+			wantCode:   ExitInterrupted,
+			wantRan:    []string{sudoDrop, "/bin/zsh -c sleep 60"},
+			wantStdout: []string{"Interrupted at a hook; 1 hook not run.\n"},
+			wantStderr: []string{"valise: interrupted by SIGINT; at hooks.post_unpack[0]\n"},
+		},
+		{
+			name: "SIGTERM during a hook is passed on to it, which ends it",
+			tc: repoCase{
+				content:  "[valise]\nschema = 1\n\n[hooks]\npost_unpack = [\"sleep 60\", \"echo done\"]\n",
+				args:     []string{"--allow-hooks"},
+				fail:     map[string]error{"/bin/zsh -c sleep 60": errors.New("signal: terminated")},
+				signalOn: map[string]os.Signal{"/bin/zsh -c sleep 60": syscall.SIGTERM},
+			},
+			wantCode:   ExitTerminated,
+			wantRan:    []string{sudoDrop, "/bin/zsh -c sleep 60"},
+			wantStdout: []string{"Interrupted at a hook; 1 hook not run.\n"},
+			wantStderr: []string{"valise: interrupted by SIGTERM; at hooks.post_unpack[0]\n"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			run := runRepoUnpack(t, tt.tc)
+			r := run.result
+			if r.code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d; stderr:\n%s", r.code, tt.wantCode, r.stderr)
+			}
+			if !slices.Equal(run.runner.ran, tt.wantRan) {
+				t.Errorf("ran:\n%s\nwant:\n%s", strings.Join(run.runner.ran, "\n"), strings.Join(tt.wantRan, "\n"))
+			}
+			assertContains(t, "stdout", r.stdout, tt.wantStdout...)
+			assertContains(t, "stderr", r.stderr, tt.wantStderr...)
+			for _, s := range tt.notStdout {
+				if strings.Contains(r.stdout, s) {
+					t.Errorf("stdout contains %q:\n%s", s, r.stdout)
+				}
+			}
+		})
+	}
+}
+
+// TestUnpackSignalAtPrompt checks that a signal while unpack waits for an
+// answer cancels, even though nothing was typed: the read is abandoned.
+func TestUnpackSignalAtPrompt(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		// typed is written to stdin before unpack starts; the next read
+		// blocks.
+		typed string
+		// signalAt is the question, counted from 1, that a signal
+		// interrupts.
+		signalAt   int
+		wantRan    []string
+		wantStdout string
+		wantStderr string
+	}{
+		{
+			name: "plan confirmation", signalAt: 1,
+			wantStdout: "Apply this plan? [y/N] \nInterrupted. Nothing was changed.\n",
+			wantStderr: "valise: interrupted by SIGINT; nothing was changed\n",
+		},
+		{
+			name: "hooks confirmation", typed: "y\n", signalAt: 2,
+			wantRan:    []string{sudoValidate, aptInstall, enableRedis, sudoDrop},
+			wantStdout: "Run these hooks? [y/N] \nInterrupted. No hook was run.\n",
+			wantStderr: "valise: interrupted by SIGINT; no hook was run\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			stdinR, stdinW, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Closing the writer ends the read abandoned by unpack.
+			t.Cleanup(func() {
+				_ = stdinW.Close() // test cleanup: nothing to report
+				_ = stdinR.Close() // test cleanup: nothing to report
+			})
+			if _, err := stdinW.WriteString(tt.typed); err != nil {
+				t.Fatal(err)
+			}
+			signals := make(chan os.Signal, 1)
+			runner := &fakeRunner{root: linuxRootPrograms}
+			env := unpackEnv{
+				platform: trixieSystemd, packages: fakePackages{offered: trixiePackages},
+				interactive: true, euid: 1000, shell: "/bin/zsh", runner: runner,
+				signals: signals, stdinReader: stdinR,
+			}
+			deps := env.deps()
+			questions := 0
+			// The signal arrives once the question is asked, as Ctrl-C would.
+			deps.flushInput = func() {
+				questions++
+				if questions == tt.signalAt {
+					signals <- os.Interrupt
+				}
+			}
+			r := runWith(t, deps, "unpack", "-f", writeManifest(t, "valise.toml", unpackManifest))
+			if r.code != ExitInterrupted {
+				t.Errorf("exit code = %d, want %d; stderr:\n%s", r.code, ExitInterrupted, r.stderr)
+			}
+			if !slices.Equal(runner.ran, tt.wantRan) {
+				t.Errorf("ran:\n%s\nwant:\n%s", strings.Join(runner.ran, "\n"), strings.Join(tt.wantRan, "\n"))
+			}
+			assertContains(t, "stdout", r.stdout, tt.wantStdout)
+			if r.stderr != tt.wantStderr {
+				t.Errorf("stderr = %q, want %q", r.stderr, tt.wantStderr)
+			}
+		})
+	}
+}
+
+func TestSelectHint(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		err  error
+		want string
+	}{
+		{repokey.ErrNoMatch, "the vendor may have changed its key"},
+		{repokey.ErrExpired, "the vendor's key has expired; update valise"},
+		{repokey.ErrRevoked, "the vendor revoked this key; update valise"},
+		{repokey.ErrDuplicate, "holds the pinned key more than once"},
+		{repokey.ErrPrivateKey, "holds private key material"},
+		{repokey.ErrUnreadable, "is not a key"},
+		{errors.New("other"), "report it to valise"},
+	}
+	for _, tt := range tests {
+		// Select wraps its errors with the fingerprint.
+		err := fmt.Errorf("key ABCD: %w", tt.err)
+		if got := selectHint(err); !strings.Contains(got, tt.want) {
+			t.Errorf("selectHint(%v) = %q, want it to contain %q", err, got, tt.want)
+		}
 	}
 }

@@ -140,6 +140,52 @@ func Verify(p Plan, q Querier) (Plan, manifest.Issues) {
 	return out, issues
 }
 
+// VerifyAdded checks again, through q, the packages of p that Verify could
+// not check, after unpack added the repositories of p and updated the
+// package lists: those AfterRepo, or NotChecked when the first query
+// failed. Their minor versions are chosen and pinned as Verify does, and
+// the install commands are made again. A package that is still not
+// offered by the repository it needs is an error.
+//
+// On errors the plan is returned with the packages that could be checked;
+// whoever applies it must stop. When q fails, the plan is returned
+// unchanged with a warning and Checked false.
+func VerifyAdded(p Plan, q Querier) (Plan, manifest.Issues) {
+	pending := Plan{Target: p.Target, Repos: p.Repos}
+	for _, pkg := range p.Packages {
+		if pkg.Check.Status != Verified {
+			pending.Packages = append(pending.Packages, pkg)
+		}
+	}
+	checked, issues := Verify(pending, q)
+	if !checked.Checked {
+		out := p
+		out.Checked = false
+		return out, issues
+	}
+	found := map[string]Package{}
+	for _, pkg := range checked.Packages {
+		if pkg.Check.Status == AfterRepo {
+			issues = append(issues, *pkg.toolProblem(fmt.Sprintf(
+				"package %s is not offered by its repository, even after adding it", pkg.Name)))
+			continue
+		}
+		found[pkg.ToolID] = pkg
+	}
+	out := p
+	out.Checked = true
+	out.Packages = make([]Package, 0, len(p.Packages))
+	for _, pkg := range p.Packages {
+		if pkg.Check.Status == Verified {
+			out.Packages = append(out.Packages, pkg)
+		} else if again, ok := found[pkg.ToolID]; ok {
+			out.Packages = append(out.Packages, again)
+		}
+	}
+	out.Install = installCommands(p.Target.Manager, out.Packages)
+	return out, issues
+}
+
 func (p Package) query() Query { return Query{Name: p.Name, Cask: p.Cask} }
 
 func compareQueries(a, b Query) int {

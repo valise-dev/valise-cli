@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"strings"
 )
 
@@ -42,6 +43,9 @@ func Detect(sys System) (Platform, error) {
 		p.WSL = isWSL(sys)
 		p.Systemd = isSystemdBooted(sys)
 		p.PackageManager, p.Others = linuxPackageManagers(sys, distro)
+		if p.PackageManager.Name == ManagerAPT {
+			p.DebArch, p.DebArchFallback = debianArchitecture(sys, p.Arch)
+		}
 	case OSDarwin:
 		p.Distro = macOSDistro(sys)
 		p.PackageManager = findBrew(sys, p.Arch)
@@ -113,6 +117,59 @@ func linuxPackageManagers(sys System, d Distro) (use PackageManager, others []Pa
 		}
 	}
 	return use, others
+}
+
+// dpkgCommand prints the Debian architecture of the machine.
+const dpkgCommand = "dpkg"
+
+// debArchPattern is a Debian architecture name, such as "amd64",
+// "ppc64el" or "hurd-i386".
+var debArchPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// debianArchitecture returns the Debian architecture of the machine from
+// dpkg --print-architecture. When dpkg is not found, fails or prints
+// something that is not an architecture name, it returns the Debian name
+// of goarch, the architecture valise was built for, and why in fallback.
+func debianArchitecture(sys System, goarch string) (arch, fallback string) {
+	reason := func(err error) (string, string) {
+		return DebianArch(goarch), fmt.Sprintf("%s --print-architecture: %s", dpkgCommand, err)
+	}
+	path, err := sys.LookPath(dpkgCommand)
+	if err != nil {
+		return reason(err)
+	}
+	out, err := sys.Output(path, "--print-architecture")
+	if err != nil {
+		return reason(err)
+	}
+	arch = strings.TrimSpace(string(out))
+	if !debArchPattern.MatchString(arch) {
+		return reason(fmt.Errorf("unexpected output %q", arch))
+	}
+	return arch, ""
+}
+
+// debianArchOfGo maps the Go architectures (runtime.GOARCH) whose Debian
+// name differs.
+var debianArchOfGo = map[string]string{
+	"386":      "i386",
+	"arm":      "armhf",
+	"mips64le": "mips64el",
+	"mipsle":   "mipsel",
+	"ppc64le":  "ppc64el",
+}
+
+// DebianArch returns the Debian architecture name, as dpkg prints it, of
+// the Go architecture goarch: "armhf" for "arm", "i386" for "386",
+// "ppc64el" for "ppc64le", "mips64el" for "mips64le", "mipsel" for
+// "mipsle", and goarch itself otherwise ("amd64", "arm64", "riscv64",
+// "s390x"...). Empty stays empty. It is a guess: an armhf system may run
+// an arm64 kernel, and dpkg knows better.
+func DebianArch(goarch string) string {
+	if a, ok := debianArchOfGo[goarch]; ok {
+		return a
+	}
+	return goarch
 }
 
 // macOSDistro describes macOS. The version is left empty when sw_vers fails:

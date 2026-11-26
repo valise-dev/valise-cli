@@ -42,6 +42,14 @@ var trixieSystemd = func() platform.Platform {
 	return p
 }()
 
+// riscvTrixie is trixieSystemd on an architecture the third-party
+// repositories do not publish.
+var riscvTrixie = func() platform.Platform {
+	p := trixieSystemd
+	p.Arch, p.DebArch = "riscv64", "riscv64"
+	return p
+}()
+
 // fakePackages answers the package queries of plan from offered, or fails
 // with err. It counts its calls in asked, when set.
 type fakePackages struct {
@@ -106,12 +114,14 @@ func TestPlan(t *testing.T) {
 				"    Components:  main",
 				"    Key:         https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key",
 				"    Fingerprint: 6F71F525282841EEDAF851B42F59B5F99B1BE0B4",
+				"    Files:       /etc/apt/keyrings/valise-nodesource.gpg, /etc/apt/sources.list.d/valise-nodesource.sources",
 				"  pgdg: PostgreSQL Global Development Group, for postgresql",
 				"    URIs:        https://apt.postgresql.org/pub/repos/apt",
 				"    Suite:       trixie-pgdg",
 				"    Components:  main",
 				"    Key:         https://www.postgresql.org/media/keys/ACCC4CF8.asc",
 				"    Fingerprint: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8",
+				"    Files:       /etc/apt/keyrings/valise-pgdg.gpg, /etc/apt/sources.list.d/valise-pgdg.sources",
 				"  sudo apt-get update",
 				"",
 				"Packages:",
@@ -224,6 +234,7 @@ func TestPlan(t *testing.T) {
 				"    Components:  main",
 				"    Key:         https://www.postgresql.org/media/keys/ACCC4CF8.asc",
 				"    Fingerprint: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8",
+				"    Files:       /etc/apt/keyrings/valise-pgdg.gpg, /etc/apt/sources.list.d/valise-pgdg.sources",
 				"  sudo apt-get update",
 				"",
 				"Packages:",
@@ -236,6 +247,104 @@ func TestPlan(t *testing.T) {
 			},
 			wantStderr: []string{
 				"warning: tools: could not check packages with apt-cache: apt-cache not found",
+			},
+		},
+		{
+			name:     "repository already configured",
+			platform: trixieSystemd,
+			packages: fakePackages{offered: map[plan.Query][]plan.Available{
+				{Name: "git"}:           {{Version: "1:2.47.3-0+deb13u1", Source: debianURI}},
+				{Name: "postgresql-16"}: {{Version: "16.4-1.pgdg13+1", Source: "https://apt.postgresql.org/pub/repos/apt"}},
+			}},
+			content:  "[valise]\nschema = 1\n\n[tools]\ngit = \"latest\"\npostgresql = \"16.4\"\n",
+			wantCode: ExitOK,
+			wantStdout: []string{
+				"Plan for Debian GNU/Linux 13 (trixie), apt, systemd",
+				"",
+				"Repositories already configured on this machine, not added again:",
+				"  pgdg: PostgreSQL Global Development Group, for postgresql",
+				"",
+				"Packages:",
+				"  sudo apt-get install -y --no-remove --no-install-recommends git postgresql-16=16.4-1.pgdg13+1",
+				"  git            1:2.47.3-0+deb13u1",
+				"  postgresql-16  16.4-1.pgdg13+1",
+				"",
+				"Nothing was changed. Run 'valise unpack' to apply this plan.",
+			},
+		},
+		{
+			name:     "repository without the architecture",
+			platform: riscvTrixie,
+			packages: fakePackages{offered: trixiePackages},
+			content:  "[valise]\nschema = 1\n\n[tools]\ngit = \"latest\"\npostgresql = \"16\"\n",
+			wantCode: ExitPlanErrors,
+			wantStdout: []string{
+				"Plan for Debian GNU/Linux 13 (trixie), apt, systemd",
+				"",
+				"Packages:",
+				"  sudo apt-get install -y --no-remove --no-install-recommends git",
+				"  git  1:2.47.3-0+deb13u1",
+				"",
+				"Nothing was changed. Fix the errors of this plan before applying it with 'valise unpack'.",
+			},
+			wantStderr: []string{
+				"error: tools.postgresql: pgdg has no packages for riscv64 (it publishes amd64, arm64)",
+				"the plan has 1 error, 0 warnings",
+			},
+		},
+		{
+			name: "architecture not given by dpkg, without repositories",
+			platform: func() platform.Platform {
+				p := riscvTrixie
+				p.DebArchFallback = "dpkg --print-architecture: exit status 2"
+				return p
+			}(),
+			packages: fakePackages{offered: trixiePackages},
+			content:  "[valise]\nschema = 1\n\n[tools]\ngit = \"latest\"\n",
+			wantCode: ExitOK,
+			wantStdout: []string{
+				"Plan for Debian GNU/Linux 13 (trixie), apt, systemd",
+				"",
+				"Packages:",
+				"  sudo apt-get install -y --no-remove --no-install-recommends git",
+				"  git  1:2.47.3-0+deb13u1",
+				"",
+				"Nothing was changed. Run 'valise unpack' to apply this plan.",
+			},
+		},
+		{
+			name: "architecture not given by dpkg, with a repository",
+			platform: func() platform.Platform {
+				p := trixieSystemd
+				p.DebArchFallback = "dpkg --print-architecture: exit status 2"
+				return p
+			}(),
+			args:     []string{"--no-verify"},
+			content:  "[valise]\nschema = 1\n\n[tools]\npostgresql = \"16\"\n",
+			wantCode: ExitOK,
+			wantStdout: []string{
+				"Plan for Debian GNU/Linux 13 (trixie), apt, systemd",
+				"",
+				"Repositories to add (sudo):",
+				"  pgdg: PostgreSQL Global Development Group, for postgresql",
+				"    URIs:        https://apt.postgresql.org/pub/repos/apt",
+				"    Suite:       trixie-pgdg",
+				"    Components:  main",
+				"    Key:         https://www.postgresql.org/media/keys/ACCC4CF8.asc",
+				"    Fingerprint: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8",
+				"    Files:       /etc/apt/keyrings/valise-pgdg.gpg, /etc/apt/sources.list.d/valise-pgdg.sources",
+				"  sudo apt-get update",
+				"",
+				"Packages:",
+				"  sudo apt-get install -y --no-remove --no-install-recommends postgresql-16",
+				"",
+				"Packages were not checked with apt-cache (--no-verify).",
+				"",
+				"Nothing was changed. Run 'valise unpack' to apply this plan.",
+			},
+			wantStderr: []string{
+				"warning: cannot get the architecture of this machine (dpkg --print-architecture: exit status 2); " +
+					"using amd64, the one valise was built for",
 			},
 		},
 		{
