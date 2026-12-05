@@ -1,0 +1,6 @@
+# Invalid on any machine: the tool is not in the catalog (exit 2).
+[valise]
+schema = 1
+
+[tools]
+nosuchtool = "latest"

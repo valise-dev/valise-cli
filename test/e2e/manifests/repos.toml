@@ -1,0 +1,9 @@
+# Third-party repositories: NodeSource (node LTS) and GitHub CLI (gh),
+# plus git from the distribution. Needs network access to the vendors.
+[valise]
+schema = 1
+
+[tools]
+node = "lts"
+gh = "latest"
+git = "latest"

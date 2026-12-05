@@ -1,0 +1,7 @@
+# Only a hook: nothing to install, so no --yes is needed, but the hook
+# needs --allow-hooks without a terminal. It must run as the user.
+[valise]
+schema = 1
+
+[hooks]
+post_unpack = ['echo "hook ran as $(id -un)"']

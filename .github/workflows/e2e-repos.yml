@@ -1,0 +1,41 @@
+name: e2e repos
+
+# Container tests with third-party apt repositories (NodeSource, GitHub CLI).
+# They depend on those vendors being reachable and publishing, so they do
+# not run on pull requests and never block them: only on push to main and
+# by hand.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-repos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repos:
+    name: e2e repos (debian-trixie)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Pinned by the digest of the multi-arch index, checked 2026-12-05;
+      # keep it in step with the matrix of ci.yml.
+      IMAGE: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Same mise and Go as ci.yml; only Go is needed.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: 2026.11.10
+          sha256: b603a4f48563fc379a794d9ea2cf9f709ed276c9141068604cb0c59fa3e674a9
+          install_args: go
+
+      - name: Container tests with third-party repositories
+        run: make e2e IMAGE="$IMAGE" SUITE=repos

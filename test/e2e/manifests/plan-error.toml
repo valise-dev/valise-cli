@@ -1,0 +1,8 @@
+# A valid file whose plan has an error on apt: vscode is only in
+# Microsoft's repository, so "system" has no distribution package.
+# plan and unpack exit 3 without touching the network or the machine.
+[valise]
+schema = 1
+
+[tools]
+vscode = "system"
