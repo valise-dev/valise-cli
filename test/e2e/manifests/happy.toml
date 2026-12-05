@@ -1,0 +1,18 @@
+# Distribution packages only, one service and one hook. The packages exist
+# on Debian 12 (bookworm), Debian 13 (trixie) and Ubuntu 24.04 (noble).
+# The containers run no systemd, so the redis service is not enabled and
+# not compared; the package is still installed.
+[valise]
+schema = 1
+
+[tools]
+jq = "latest"
+tmux = "latest"
+htop = "latest"
+
+[tools.redis]
+service = true
+
+[hooks]
+# Runs after the packages are installed, so jq must be on PATH.
+post_unpack = ["jq --version"]

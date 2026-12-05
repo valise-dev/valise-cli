@@ -52,3 +52,39 @@ jobs:
 
       - name: Build
         run: make build
+
+  e2e:
+    # Container tests (test/e2e/run.sh): check, plan and unpack on stock
+    # images as a user whose only sudo rule is NOPASSWD. Distribution
+    # packages only; third-party repositories run in e2e-repos.yml.
+    name: e2e (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pinned by the digest of the multi-arch index, checked 2026-12-05.
+        # Update with: docker buildx imagetools inspect <image>:<tag>
+        include:
+          - name: debian-trixie
+            image: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+          - name: debian-bookworm
+            image: debian:bookworm@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+          - name: ubuntu-24.04
+            image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Same mise and Go as the check job; only Go is needed.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: 2026.11.10
+          sha256: b603a4f48563fc379a794d9ea2cf9f709ed276c9141068604cb0c59fa3e674a9
+          install_args: go
+
+      - name: Container tests
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: make e2e IMAGE="$IMAGE" SUITE=distro

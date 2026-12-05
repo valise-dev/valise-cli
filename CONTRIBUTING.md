@@ -26,9 +26,29 @@ Without mise, install the Go, golangci-lint, gitleaks and govulncheck versions l
 | `make lint` | `golangci-lint` (config in `.golangci.yml`) |
 | `make vuln` | `govulncheck`: known vulnerabilities in dependencies and the Go toolchain (needs `mise install`) |
 | `make secrets` | `gitleaks`: scans the git history for committed secrets (needs `mise install`) |
+| `make e2e` | Container tests of `check`, `plan` and `unpack` (needs Docker; see below) |
 | `make fmt` | Format the code |
 
-CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint`, `secrets`, `vuln` and `build` on every pull request.
+CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint`, `secrets`, `vuln` and `build` on every pull request, and the container tests on every pull request and push to `main`.
+
+### Container tests
+
+`test/e2e/run.sh` runs a static `valise` binary inside a fresh container of a stock image, as a user `tester` that has no password and whose only sudo rule is `NOPASSWD: ALL`, and checks exit codes and key output lines. It prints `PASS` or `FAIL` per scenario and exits 1 when any fails (2 on a usage or setup error). The container is removed at the end; nothing runs on your machine outside Docker.
+
+```bash
+make e2e                               # debian:trixie, distro suite
+make e2e IMAGE=ubuntu:24.04
+make e2e IMAGE=debian:trixie SUITE=repos
+```
+
+`make e2e` builds `bin/valise-e2e` (`CGO_ENABLED=0 GOOS=linux`, `-trimpath`) and calls `test/e2e/run.sh [--suite distro|repos] <image> <binary>`. The manifests are in `test/e2e/manifests/`.
+
+| Suite | Scenarios | In CI |
+|---|---|---|
+| `distro` | invalid file (exit 2); `unpack` as root refused (exit 1); a plan error, `vscode = "system"`, in `plan` and `unpack` (exit 3); `check` before `unpack` (exit 4); `plan` lists the packages; `unpack --yes --allow-hooks` installs jq, tmux, htop and redis and runs a hook; `check` after it (exit 0, "This machine matches the file."); a hooks-only file runs its hook as the user | `ci.yml`, job `e2e`: `debian:trixie`, `debian:bookworm`, `ubuntu:24.04`, on every pull request and push to `main`; blocks |
+| `repos` | `unpack --yes` with node LTS (NodeSource), gh (GitHub CLI) and git, then `check` (exit 0) | `e2e-repos.yml`: `debian:trixie`, on push to `main` and by hand (`workflow_dispatch`); never runs on pull requests |
+
+The containers run no systemd, so services are not enabled or compared. The sudo credentials check before hooks (`sudo -k`) is not tested: with `NOPASSWD` there are no credentials to drop. In CI the images are pinned by digest; update them with `docker buildx imagetools inspect <image>:<tag>`.
 
 ## Project layout
 
@@ -54,6 +74,7 @@ CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint`, `secrets`, `vuln` and `
 | `internal/suggest/` | `Closest`: "did you mean" suggestions by edit distance, shared by the catalog and the manifest reader |
 | `internal/termsafe/` | Makes text safe to print: `String` returns printable file names unchanged and Go-quotes the others; `Escape` escapes control characters in any text |
 | `internal/version/` | Build version injected with `-ldflags` |
+| `test/e2e/` | Container tests: `run.sh` and the manifests it uses (see [Container tests](#container-tests)) |
 
 Direct dependencies are kept to a minimum: cobra (commands), go-toml (TOML) and `github.com/ProtonMail/go-crypto` (OpenPGP parsing in `internal/repokey`, chosen over running `gpg` and over an own parser; see [ADR 0002](docs/adr/0002-third-party-repositories.md)). Adding one needs an issue first.
 
