@@ -17,6 +17,7 @@ import (
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
 	"github.com/valise-dev/valise-cli/internal/fetch"
+	"github.com/valise-dev/valise-cli/internal/machinecheck"
 	"github.com/valise-dev/valise-cli/internal/pkgquery"
 	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
@@ -35,6 +36,10 @@ const (
 	// ExitPlanErrors means the plan has errors: the file is valid, but
 	// something in it cannot be installed on this machine.
 	ExitPlanErrors = 3
+	// ExitMachineDiffers means check found this machine different from
+	// the valid valise.toml file: a tool missing or with another version,
+	// or a service not enabled or not running.
+	ExitMachineDiffers = 4
 	// ExitInterrupted means unpack stopped on SIGINT (Ctrl-C): 128 + 2,
 	// as a shell reports it.
 	ExitInterrupted = 130
@@ -73,6 +78,9 @@ type dependencies struct {
 	// packages returns what asks the package manager of a detected
 	// machine which packages and versions it offers.
 	packages func(platform.Platform) plan.Querier
+	// machine returns what reads the installed packages, the services and
+	// PATH of a detected machine, for check.
+	machine func(platform.Platform) machinecheck.Machine
 
 	// The dependencies below are only used by unpack.
 
@@ -135,13 +143,16 @@ type fileReader interface {
 }
 
 // systemDependencies returns the embedded catalog, the detection of this
-// machine, its package manager and the process: stdin, user and
-// environment.
+// machine, its package manager, what is installed on it and the process:
+// stdin, user and environment.
 func systemDependencies(stdin io.Reader) dependencies {
 	return dependencies{
-		catalog:     loadCatalog,
-		platform:    func() (platform.Platform, error) { return platform.Detect(platform.OSSystem{}) },
-		packages:    func(p platform.Platform) plan.Querier { return pkgquery.For(platform.OSSystem{}, p.PackageManager) },
+		catalog:  loadCatalog,
+		platform: func() (platform.Platform, error) { return platform.Detect(platform.OSSystem{}) },
+		packages: func(p platform.Platform) plan.Querier { return pkgquery.For(platform.OSSystem{}, p.PackageManager) },
+		machine: func(p platform.Platform) machinecheck.Machine {
+			return pkgquery.MachineFor(platform.OSSystem{}, p.PackageManager)
+		},
 		stdin:       stdin,
 		interactive: func() bool { return isTerminal(stdin) },
 		flushInput:  func() { flushTerminalInput(stdin) },

@@ -2,11 +2,18 @@
 // of packages it offers: apt-cache madison with apt, brew info with
 // Homebrew. It implements plan.Querier.
 //
-// Queries never update the package indexes: apt-cache reads only the local
-// lists and never touches the network, and brew runs with auto-update
-// turned off, although it may download its formula index if it has none
-// cached. Programs are run by absolute path, without a shell, with a
-// timeout, and package names are never taken as options.
+// It also reads what is installed, for valise check: the installed
+// packages with dpkg-query (apt) or brew info (Homebrew), the state of
+// services with systemctl is-enabled and is-active (systemd) or brew
+// services info, and commands in PATH. MachineFor implements
+// machinecheck.Machine with them.
+//
+// Queries only read and never update the package indexes: apt-cache and
+// dpkg-query read only local files and never touch the network, and brew
+// runs with auto-update turned off, although it may download its formula
+// index if it has none cached. Programs are run by absolute path, without
+// a shell, with a timeout, and package and service names are never taken
+// as options.
 package pkgquery
 
 import (
@@ -28,6 +35,16 @@ type Runner interface {
 	// without a shell, and returns its standard output. An
 	// *exec.ExitError reports a program that exited with an error.
 	OutputWith(opts platform.CommandOptions, name string, args ...string) ([]byte, error)
+}
+
+// SystemRunner runs programs that must come from the system directories,
+// never from PATH. platform.OSSystem implements it.
+type SystemRunner interface {
+	Runner
+	// LookRootProgram returns the absolute path of the program name, found
+	// only in /usr/sbin, /usr/bin, /sbin and /bin, owned by root and
+	// writable by root alone.
+	LookRootProgram(name string) (string, error)
 }
 
 // For returns the Querier of the package manager pm, which runs its

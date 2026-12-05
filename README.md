@@ -4,7 +4,7 @@
 
 `valise-cli` is an environment setup CLI. It captures, recreates and checks development or server environments from a single `valise.toml` file. The command you type is `valise`.
 
-> **Status:** early development. Today `valise check` validates a `valise.toml` file (and its tools against the catalog), `valise plan` shows what `unpack` would install on this machine, `valise unpack` adds the third-party apt repositories, installs the packages, enables the services and runs the hooks of that plan (not yet the other sections), `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
+> **Status:** early development. Today `valise check` validates a `valise.toml` file (and its tools against the catalog) and compares this machine with its tools and services, `valise plan` shows what `unpack` would install on this machine, `valise unpack` adds the third-party apt repositories, installs the packages, enables the services and runs the hooks of that plan (not yet the other sections), `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
 
 ## Commands
 
@@ -13,7 +13,7 @@
 | `valise init` | Interactive wizard to create a `valise.toml` (planned) |
 | `valise pack` | Scan the current machine and write `valise.toml`, never capturing secrets (planned) |
 | `valise unpack` | Install and configure everything in `valise.toml`, after confirmation. Today it adds third-party apt repositories, installs packages, enables services and runs hooks; the other sections are planned |
-| `valise check` | Report what is missing or different on this machine. Today it validates `valise.toml`, including its tools against the catalog |
+| `valise check` | Report what is missing or different on this machine. Today it validates `valise.toml`, including its tools against the catalog, and compares the tools and services with this machine; the other sections are not compared yet |
 
 Run `valise --help` for the full list, including the advanced commands.
 
@@ -52,7 +52,42 @@ valise.toml is invalid: 1 error, 1 warning
 
 If the file has tools and this machine cannot be detected or is not supported (only Debian-based Linux with apt and macOS with Homebrew are), `check` prints `warning: cannot check tools against this platform: <reason>`, skips the machine-specific warnings and still reports the rest.
 
-Exit status: `0` valid (warnings allowed), `2` invalid file, `1` any other error (for example, the file cannot be read or the catalog cannot be loaded).
+When the file is valid and this machine is supported, `check` then compares the machine with it. It only reads: it changes nothing and runs no `sudo`. Each tool maps to the same package and service as in `valise plan`. `check` asks the package manager which packages are installed, `dpkg-query -W` with apt (it reads the local dpkg database) and `brew list --versions` with Homebrew (it reads the Cellar; auto-update off), and prints one line per tool, sorted by id:
+
+| Status | Meaning |
+|---|---|
+| `ok` | Installed with the version asked for. `"latest"` and `"system"` accept any version; `"lts"`, `"22"` or `"16.4"` need the installed version to start with that number (the Debian epoch and brew revision are ignored) |
+| `missing` | The package is not installed |
+| `different version` | Installed with another version, shown next to the one requested |
+| `not managed` | The package is not installed, but the program of the tool was found in `PATH`; `check` does not say how it got there. Only a warning; it does not change the exit status. Tools whose catalog entry has no `command` are never reported this way |
+| `skipped` | The tool's `platforms` leave out this system |
+| `not available` | The tool cannot be installed on this machine; the warning above says why |
+
+Services (`service = true`) are checked with `systemctl is-enabled` and `systemctl is-active` on Linux, and `brew services info --json` on macOS: `ok` when enabled and running, otherwise `not enabled`, `not running` or both, with what the service manager answered. When systemd is not running (common on WSL), one warning says so and services are not compared. `dpkg-query` and `systemctl` are taken only from `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, never from `PATH`. With apt the comparison uses no network, and with Homebrew `brew list` uses none either; but on older Homebrew versions, where `brew services` comes from the `homebrew/services` tap, `brew services info` may first install that tap, which downloads it. The other sections present in the file (`shell`, `git`, `folders`, `env_vars`, `dotfiles`, `ports`, `firewall`, `network`) are listed as not compared yet.
+
+```text
+$ valise check
+valise.toml is valid
+
+Tools:
+  fzf      skipped (its platforms leave out linux)
+  git      ok (1:2.47.3-0+deb13u1)
+  jq       missing (package jq)
+  node     different version: requested 22, installed 20.19.2+dfsg-1+deb13u2
+  redis    ok (5:8.0.2-3)
+  ripgrep  not managed (package ripgrep is not installed; rg found at /home/me/.cargo/bin/rg)
+
+Services:
+  redis  not running (redis-server: enabled, inactive)
+
+Not compared yet: shell. This version of check only compares tools and services.
+
+This machine differs from the file: 2 tools, 1 service.
+```
+
+The warning for `ripgrep` goes to standard error: `warning: tools.ripgrep: package ripgrep is not installed, but rg was found at /home/me/.cargo/bin/rg`. When the installed packages or the state of a service cannot be read, an `error: ` line on standard error says why, the affected lines read `not checked (see the error)`, the summary still counts the differences found and `check` exits with `1`. When this machine cannot be detected or is not supported, nothing is compared.
+
+Exit status: `0` valid (warnings allowed) and this machine matches it, or cannot be compared; `4` valid, but a tool is missing or has a different version, or a service is not enabled or not running; `2` invalid file; `1` any other error (for example, the file cannot be read, the catalog cannot be loaded, or the installed packages or a service cannot be read).
 
 ### Show the plan
 

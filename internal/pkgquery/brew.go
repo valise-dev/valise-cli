@@ -37,7 +37,9 @@ var unknownNameMessages = []string{
 	"is unavailable",
 }
 
-// Brew queries Homebrew with brew info --json=v2.
+// Brew queries Homebrew with brew info --json=v2 for the versions it offers
+// (plan.Querier), and with brew list --versions for the installed ones
+// (Installed, in brewlist.go).
 //
 // brew info fails as a whole when one of the names it is given is unknown,
 // so Brew asks for all formulae in one run and all casks in another, and

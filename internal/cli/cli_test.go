@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
+	"github.com/valise-dev/valise-cli/internal/machinecheck"
 	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
 	"github.com/valise-dev/valise-cli/internal/version"
@@ -41,12 +42,13 @@ func runWith(t *testing.T, deps dependencies, args ...string) result {
 
 // testDependencies are the embedded catalog and a Debian trixie machine
 // with apt, whatever machine runs the tests, whose package manager offers
-// no package, used by a normal user without a terminal and where no
-// program can be found or run.
+// no package and has none installed, used by a normal user without a
+// terminal and where no program can be found or run.
 func testDependencies() dependencies {
 	return dependencies{
 		catalog: loadCatalog, platform: fixedPlatform(debianTrixie),
 		packages:    func(platform.Platform) plan.Querier { return fakePackages{} },
+		machine:     func(platform.Platform) machinecheck.Machine { return fakeMachine{} },
 		stdin:       strings.NewReader(""),
 		interactive: func() bool { return false },
 		flushInput:  func() {},
@@ -234,7 +236,8 @@ func TestCheck(t *testing.T) {
 			wantCode: ExitOK,
 			wantStdout: []string{
 				"{file} is valid",
-				"Comparing this machine with the file arrives in a later version.",
+				"",
+				"No tools to compare.",
 			},
 		},
 		{
@@ -244,7 +247,10 @@ func TestCheck(t *testing.T) {
 			wantCode: ExitOK,
 			wantStdout: []string{
 				"{file} is valid (1 warning)",
-				"Comparing this machine with the file arrives in a later version.",
+				"",
+				"Not compared yet: firewall. This version of check only compares tools and services.",
+				"",
+				"No tools to compare.",
 			},
 			wantStderr: []string{
 				"warning: {file}:5:1: firewall: incoming traffic is denied and port 22/tcp is not allowed; you may lose SSH access",
@@ -377,7 +383,8 @@ func TestCheckEscapesControlCharacters(t *testing.T) {
 			wantCode: ExitOK,
 			wantStdout: []string{
 				"{file} is valid",
-				"Comparing this machine with the file arrives in a later version.",
+				"",
+				"No tools to compare.",
 			},
 		},
 		{
