@@ -9,6 +9,7 @@ name = "nginx"
 description = "HTTP server and reverse proxy"
 homepage = "https://nginx.org/"
 category = "web-server"
+command = "nginx"
 
 [versions]
 default = "latest"

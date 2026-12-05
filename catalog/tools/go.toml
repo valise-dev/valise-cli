@@ -9,6 +9,7 @@ name = "Go"
 description = "Go toolchain: compiler, go command and standard library"
 homepage = "https://go.dev/"
 category = "runtime"
+command = "go"
 
 [versions]
 default = "system"

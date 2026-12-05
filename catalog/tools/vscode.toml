@@ -12,6 +12,7 @@ name = "Visual Studio Code"
 description = "Source code editor"
 homepage = "https://code.visualstudio.com/"
 category = "editor"
+command = "code"
 
 [versions]
 default = "latest"

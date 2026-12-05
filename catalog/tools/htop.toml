@@ -7,6 +7,7 @@ name = "htop"
 description = "Interactive process viewer"
 homepage = "https://htop.dev/"
 category = "utility"
+command = "htop"
 
 [versions]
 default = "latest"

@@ -1,3 +1,3 @@
 # Release of the tool catalog shipped with this valise build.
 # Format: YEAR.MONTH.PATCH. Bump it whenever a file under catalog/ changes.
-version = "2026.11.2"
+version = "2026.12.0"

@@ -158,6 +158,9 @@ func (l *loader) tool(file string) (catalog.Tool, bool) {
 	if !l.decode(file, &dto) || !l.section(file, "tool", dto.Tool != nil) {
 		return catalog.Tool{}, false
 	}
+	if c := dto.Tool.Command; c != nil && *c == "" {
+		l.add(file, "tool.command", "must not be empty; remove it when the tool puts no single program in PATH")
+	}
 	return dto.toDomain(), true
 }
 
@@ -204,6 +207,9 @@ type toolDTO struct {
 	Description string `toml:"description"`
 	Homepage    string `toml:"homepage"`
 	Category    string `toml:"category"`
+	// Command is a pointer so that command = "" is reported rather than
+	// taken for no command.
+	Command *string `toml:"command"`
 }
 
 type versionsDTO struct {
@@ -241,6 +247,9 @@ func (d toolFileDTO) toDomain() catalog.Tool {
 		Homepage:    d.Tool.Homepage,
 		Category:    catalog.Category(d.Tool.Category),
 		Versions:    catalog.Versions{Default: catalog.DefaultLatest},
+	}
+	if d.Tool.Command != nil {
+		t.Command = *d.Tool.Command
 	}
 	if d.Versions != nil {
 		t.Versions.Majors = d.Versions.Majors

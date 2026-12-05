@@ -24,6 +24,9 @@ var (
 	aptNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]*[a-z0-9+]$`)
 	// brewNamePattern is the format of brew formulae, casks and services.
 	brewNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9+._@-]*[a-z0-9]$`)
+	// commandPattern is the format of the program a tool puts in PATH: a
+	// plain file name, never a path or an option.
+	commandPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 	// unitPattern is the format of systemd unit names.
 	unitPattern        = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9@._:-]*$`)
 	fingerprintPattern = regexp.MustCompile(`^[0-9A-F]{40}$`)
@@ -39,10 +42,13 @@ var (
 const (
 	// maxTextLen is the maximum length of names and descriptions, in
 	// characters.
-	maxTextLen   = 80
-	idRule       = "use lowercase letters and digits separated by single hyphens"
-	aptNameRule  = "use lowercase letters, digits and + . -, starting with a letter or digit and ending with a letter, digit or +"
-	brewNameRule = "use lowercase letters, digits and + . _ @ -, starting and ending with a letter or digit"
+	maxTextLen = 80
+	// maxCommandLen is the maximum length of a command name, in bytes.
+	maxCommandLen = 64
+	idRule        = "use lowercase letters and digits separated by single hyphens"
+	commandRule   = "use a program name of letters, digits and . _ + -, starting with a letter or digit, without a path"
+	aptNameRule   = "use lowercase letters, digits and + . -, starting with a letter or digit and ending with a letter, digit or +"
+	brewNameRule  = "use lowercase letters, digits and + . _ @ -, starting and ending with a letter or digit"
 )
 
 var (
@@ -169,6 +175,9 @@ func validateTool(file, stem string, t Tool, repos map[string]Repo) Problems {
 	} else {
 		oneOf(v, "tool.category", t.Category, categories...)
 	}
+	if t.Command != "" {
+		v.command("tool.command", t.Command)
+	}
 	v.versions(t)
 	if t.Service != nil {
 		v.service(*t.Service)
@@ -204,6 +213,17 @@ func (v *validator) versions(t Tool) {
 	}
 	if t.Brew != nil && !brewVersioned {
 		v.errorf("versions.lts", "requires brew.versioned")
+	}
+}
+
+// command checks the name of the program a tool puts in PATH.
+func (v *validator) command(path, s string) {
+	if len(s) > maxCommandLen {
+		v.errorf(path, "must be at most %d characters long, got %d", maxCommandLen, len(s))
+		return
+	}
+	if !commandPattern.MatchString(s) {
+		v.errorf(path, "invalid command %q; %s", s, commandRule)
 	}
 }
 

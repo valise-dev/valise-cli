@@ -92,6 +92,7 @@ id = "node"
 name = "Node.js"
 description = "JavaScript runtime"
 category = "runtime"
+command = "node"
 
 [versions]
 majors = true
@@ -261,10 +262,11 @@ func pgdg(replace ...string) []edit {
 }
 
 const (
-	aptRule  = "use lowercase letters, digits and + . -, starting with a letter or digit and ending with a letter, digit or +"
-	brewRule = "use lowercase letters, digits and + . _ @ -, starting and ending with a letter or digit"
-	unitRule = "use letters, digits and @ . _ : -, starting with a letter or digit"
-	urlRule  = "use an https:// URL without credentials, query or fragment"
+	aptRule     = "use lowercase letters, digits and + . -, starting with a letter or digit and ending with a letter, digit or +"
+	brewRule    = "use lowercase letters, digits and + . _ @ -, starting and ending with a letter or digit"
+	unitRule    = "use letters, digits and @ . _ : -, starting with a letter or digit"
+	commandRule = "use a program name of letters, digits and . _ + -, starting with a letter or digit, without a path"
+	urlRule     = "use an https:// URL without credentials, query or fragment"
 )
 
 func TestLoadValid(t *testing.T) {
@@ -285,6 +287,12 @@ func TestLoadValid(t *testing.T) {
 	n, _ := c.Tool("node")
 	if n.Versions.Default != catalog.DefaultLatest {
 		t.Errorf("node default = %q, want the implicit %q", n.Versions.Default, catalog.DefaultLatest)
+	}
+	if n.Command != "node" {
+		t.Errorf("node command = %q, want node", n.Command)
+	}
+	if pg, _ := c.Tool("postgresql"); pg.Command != "" {
+		t.Errorf("postgresql command = %q, want none", pg.Command)
 	}
 	if n.APT.Latest != catalog.LatestFromDistro {
 		t.Errorf("node apt.latest = %q, want the implicit %q", n.APT.Latest, catalog.LatestFromDistro)
@@ -332,6 +340,22 @@ func TestLoadToolRules(t *testing.T) {
 			[]string{file + `tool.category: invalid value "databse"; use "runtime", "database", "editor", "container", "vcs", "shell", "utility", "build" or "web-server"`}},
 		{"missing category", pg(`category = "database"`, ``),
 			[]string{file + `tool.category: is required`}},
+		{"command", pg(`category = "database"`, "category = \"database\"\ncommand = \"psql\""), nil},
+		{"command with digits and dots", pg(`category = "database"`, "category = \"database\"\ncommand = \"python3.13\""), nil},
+		{"empty command", pg(`category = "database"`, "category = \"database\"\ncommand = \"\""),
+			[]string{file + `tool.command: must not be empty; remove it when the tool puts no single program in PATH`}},
+		{"command with a path", pg(`category = "database"`, "category = \"database\"\ncommand = \"/usr/bin/psql\""),
+			[]string{file + `tool.command: invalid command "/usr/bin/psql"; ` + commandRule}},
+		{"command starting with dash is an option", pg(`category = "database"`, "category = \"database\"\ncommand = \"-psql\""),
+			[]string{file + `tool.command: invalid command "-psql"; ` + commandRule}},
+		{"command with a space", pg(`category = "database"`, "category = \"database\"\ncommand = \"psql x\""),
+			[]string{file + `tool.command: invalid command "psql x"; ` + commandRule}},
+		{"command with a control character", pg(`category = "database"`, "category = \"database\"\ncommand = \"psql\\u0007\""),
+			[]string{file + `tool.command: invalid command "psql\a"; ` + commandRule}},
+		{"command dot-dot", pg(`category = "database"`, "category = \"database\"\ncommand = \"..\""),
+			[]string{file + `tool.command: invalid command ".."; ` + commandRule}},
+		{"long command", pg(`category = "database"`, "category = \"database\"\ncommand = \""+strings.Repeat("a", 65)+"\""),
+			[]string{file + `tool.command: must be at most 64 characters long, got 65`}},
 		{"unknown default", pg(`default = "latest"`, `default = "stable"`),
 			[]string{file + `versions.default: invalid value "stable"; use "latest" or "system"`}},
 		{"system default", pg(`default = "latest"`, `default = "system"`), nil},

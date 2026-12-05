@@ -102,6 +102,11 @@ type Tool struct {
 	// Homepage is an https URL, or empty.
 	Homepage string
 	Category Category
+	// Command is the program the tool puts in PATH, such as "rg" for
+	// ripgrep, or empty when it has no single one. check looks for it in
+	// PATH to tell a tool installed without the package manager ("not
+	// managed").
+	Command  string
 	Versions Versions
 	// Service is nil when the tool does not run as a service.
 	Service *Service

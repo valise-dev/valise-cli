@@ -23,6 +23,7 @@ name = "Docker"
 description = "Container engine; on macOS, Docker Desktop (paid plan for large companies)"
 homepage = "https://www.docker.com/"
 category = "container"
+command = "docker"
 
 [versions]
 default = "latest"

@@ -1,6 +1,8 @@
 # Debian/Ubuntu meta-package with gcc, g++, make and libc headers. No brew
 # equivalent: on macOS the toolchain comes from the Xcode Command Line Tools.
 # Verified 2026-11-16 with apt-cache policy on Debian 13 (trixie).
+# No tool.command: it installs several programs (gcc, make) that other
+# packages also ship, so none tells whether it is installed.
 
 [tool]
 id = "build-essential"

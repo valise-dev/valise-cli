@@ -9,6 +9,7 @@ name = "Redis"
 description = "In-memory key-value database"
 homepage = "https://redis.io/"
 category = "database"
+command = "redis-server"
 
 [versions]
 default = "latest"
