@@ -7,6 +7,7 @@ name = "fish"
 description = "User-friendly command-line shell"
 homepage = "https://fishshell.com"
 category = "shell"
+command = "fish"
 
 [versions]
 default = "latest"

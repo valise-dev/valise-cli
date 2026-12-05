@@ -6,13 +6,17 @@ import (
 	"io"
 	"io/fs"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
 	"github.com/valise-dev/valise-cli/internal/catalogcheck"
+	"github.com/valise-dev/valise-cli/internal/machinecheck"
 	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/manifest/tomlfile"
+	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
 )
@@ -23,9 +27,8 @@ func newCheckCommand(global *globalOptions, deps dependencies) *cobra.Command {
 		Short: "Report what is missing or different on this machine",
 		Long: `Report what is missing or different on this machine.
 
-For now check validates valise.toml and prints every problem as
-"file:line:column: path: message". Comparing this machine with the file
-arrives in a later version.
+check first validates valise.toml and prints every problem as
+"file:line:column: path: message".
 
 The tools are checked against the tool catalog: an unknown tool, "lts" on
 a tool without LTS, a version prefix on a tool without versions or a
@@ -39,8 +42,42 @@ distribution's package is installed instead. If this machine
 cannot be detected or is not supported, one warning says so (when the
 file has tools) and those checks are skipped.
 
-Exit status is 0 when the file is valid (warnings allowed), 2 when it is
-invalid and 1 when it cannot be read or the catalog cannot be loaded.`,
+When the file is valid and this machine is supported, check then compares
+the machine with the file. It only reads: it changes nothing and runs no
+sudo. Each tool maps to the same package and service as in 'valise plan'.
+The package manager says which packages are installed: dpkg-query, which
+reads the local dpkg database, with apt; brew list --versions, which reads
+the Cellar, with Homebrew (auto-update off). check prints one line per
+tool, sorted by id:
+
+  ok                 installed with the version asked for: any version
+                     for "latest" and "system"; for "lts", "22" or "16.4"
+                     the installed version starts with that number
+  missing            not installed
+  different version  installed with another version
+  not managed        the package is not installed, but the program of
+                     the tool is in PATH; only a warning
+  skipped            its platforms leave out this system
+  not available      cannot be installed on this machine (see the warning)
+
+Services (service = true) are checked with systemctl is-enabled and
+is-active, or brew services info on macOS: ok when enabled and running,
+otherwise not enabled or not running. When systemd is not running, one
+warning says so and services are not compared. Other sections of the file,
+such as shell or git, are listed as not compared yet.
+
+dpkg-query and systemctl are taken only from /usr/sbin, /usr/bin, /sbin
+and /bin, never from PATH. With apt the comparison uses no network. With
+Homebrew, brew list uses none either; but on older Homebrew versions,
+where brew services comes from the homebrew/services tap, brew services
+info may first install that tap, which downloads it.
+
+Exit status is 0 when the file is valid (warnings allowed) and this
+machine matches it, or cannot be compared because it is not detected or
+not supported; 4 when a tool is missing or has a different version, or a
+service is not enabled or not running; 2 when the file is invalid; and 1
+when it cannot be read, the catalog cannot be loaded or what is installed
+cannot be read.`,
 		GroupID: groupCore,
 		Args:    usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -50,23 +87,29 @@ invalid and 1 when it cannot be read or the catalog cannot be loaded.`,
 }
 
 // runCheck validates the manifest at path, with its tools checked against
-// the catalog and the platform of deps. Diagnostics go to stderr in the
-// order the parser reports them, followed by a warning when the file has
-// tools and the platform checks were skipped; the verdict goes to stdout when the file is valid and
-// to stderr when it is not.
+// the catalog and the platform of deps, then compares the machine with it.
+// Diagnostics go to stderr in the order the parser reports them, followed
+// by a warning when the file has tools and the platform checks were
+// skipped; the verdict goes to stdout when the file is valid and to stderr
+// when it is not. The machine is compared only when the file is valid and
+// the platform is supported.
 func runCheck(path string, deps dependencies, stdout, stderr io.Writer) error {
 	c, err := deps.catalog()
 	if err != nil {
 		return err
 	}
-	target, platformErr := detectTarget(deps.platform)
-	checker := catalogcheck.Checker{Catalog: c, Target: target}
+	p, platformErr := detectSupported(deps.platform)
+	checker := catalogcheck.Checker{Catalog: c}
+	if platformErr == nil {
+		t := catalog.TargetOf(p)
+		checker.Target = &t
+	}
 	hasTools := false
 	checkTools := func(m *manifest.Manifest) manifest.Issues {
 		hasTools = len(m.Tools) > 0
 		return checker.Check(m)
 	}
-	_, diags, err := tomlfile.Load(path, checkTools)
+	m, diags, err := tomlfile.Load(path, checkTools)
 	if err != nil {
 		return readFailure(path, err)
 	}
@@ -92,20 +135,169 @@ func runCheck(path string, deps dependencies, stdout, stderr io.Writer) error {
 	} else {
 		out.printf("%s is valid\n", shown)
 	}
-	out.printf("Comparing this machine with the file arrives in a later version.\n")
+	if platformErr != nil {
+		return errors.Join(errOut.err, out.err)
+	}
+	return compareMachine(m, c, p, deps.machine(p), out, errOut)
+}
+
+// compareMachine compares the machine p, read through machine, with the
+// valid manifest m, its tools resolved against the catalog c as plan does,
+// and prints the result: one line per tool and per service to out, then
+// the sections not compared and a summary; warnings and errors to errOut.
+// It returns a failure with ExitError when something could not be read,
+// with ExitMachineDiffers when the machine differs from m.
+func compareMachine(m *manifest.Manifest, c *catalog.Catalog, p platform.Platform, machine machinecheck.Machine, out, errOut *lineWriter) error {
+	// The problems of the plan are already reported by the catalog checks,
+	// as warnings. Services are always planned: without systemd, check
+	// skips them below with one warning instead of one per service.
+	pl, _ := plan.Build(m, c, catalog.TargetOf(p), plan.Facts{Systemd: true, WSL: p.WSL})
+	expected := machinecheck.Expect(m, c, pl)
+	if p.PackageManager.Name == platform.ManagerAPT && !p.Systemd && len(expected.Services) > 0 {
+		ids := make([]string, len(expected.Services))
+		for i, s := range expected.Services {
+			ids[i] = s.ToolID
+		}
+		errOut.printf("warning: systemd is not running, so services are not compared: %s\n", termsafe.Escape(strings.Join(ids, ", ")))
+		expected.Services = nil
+	}
+	report := machinecheck.Compare(expected, machinecheck.Inspect(expected, machine))
+
+	printToolResults(out, errOut, p, report)
+	printServiceResults(out, errOut, report.Services)
+	if len(report.NotCompared) > 0 {
+		out.printf("\nNot compared yet: %s. This version of check only compares tools and services.\n",
+			termsafe.Escape(strings.Join(report.NotCompared, ", ")))
+	}
+	tools, services := report.Differences()
+	differs := tools > 0 || services > 0
+	if differs {
+		var parts []string
+		if tools > 0 {
+			parts = append(parts, plural(tools, "tool"))
+		}
+		if services > 0 {
+			parts = append(parts, plural(services, "service"))
+		}
+		out.printf("\nThis machine differs from the file: %s.\n", strings.Join(parts, ", "))
+	}
+	// The exit code alone tells what happened, even if a write failed. A
+	// query error wins over the differences: the comparison is incomplete.
+	switch {
+	case report.Failed():
+		if differs {
+			out.printf("Could not compare everything; see the errors.\n")
+		} else {
+			out.printf("\nCould not compare everything; see the errors.\n")
+		}
+		return &failure{code: ExitError}
+	case differs:
+		return &failure{code: ExitMachineDiffers}
+	case len(report.Tools) == 0:
+		out.printf("\nNo tools to compare.\n")
+	default:
+		out.printf("\nThis machine matches the file.\n")
+	}
 	return errors.Join(errOut.err, out.err)
 }
 
-// detectTarget returns the platform to resolve tools for, or an error
-// saying why there is none: detection failed or valise does not support the
-// machine.
-func detectTarget(detect func() (platform.Platform, error)) (*catalog.Target, error) {
-	p, err := detectSupported(detect)
-	if err != nil {
-		return nil, err
+// printToolResults writes one line per tool, with the ids aligned, and the
+// warnings and errors they raise. Every string is escaped: ids come from
+// the manifest, versions and paths from the machine.
+func printToolResults(out, errOut *lineWriter, p platform.Platform, r machinecheck.Report) {
+	if r.InstalledErr != nil {
+		errOut.printf("error: tools: could not read the installed packages: %s\n", termsafe.Escape(r.InstalledErr.Error()))
 	}
-	t := catalog.TargetOf(p)
-	return &t, nil
+	if len(r.Tools) == 0 {
+		return
+	}
+	width := 0
+	for _, t := range r.Tools {
+		width = max(width, utf8.RuneCountInString(termsafe.Escape(t.Tool.ID)))
+	}
+	out.printf("\nTools:\n")
+	for _, t := range r.Tools {
+		id := termsafe.Escape(t.Tool.ID)
+		out.printf("  %-*s  %s\n", width, id, toolStatus(t, p))
+		if t.Status == machinecheck.NotManaged {
+			errOut.printf("warning: tools.%s: %s is not installed, but %s was found at %s\n",
+				termsafe.Escape(manifest.QuoteKey(t.Tool.ID)), packageLabel(t.Tool.Package, p.PackageManager.Name),
+				termsafe.Escape(t.Tool.Command), termsafe.Escape(t.CommandPath))
+		}
+	}
+}
+
+// toolStatus is what is shown next to a tool, escaped.
+func toolStatus(t machinecheck.ToolResult, p platform.Platform) string {
+	switch t.Status {
+	case machinecheck.OK:
+		return "ok (" + termsafe.Escape(t.Installed) + ")"
+	case machinecheck.Missing:
+		return "missing (" + packageLabel(t.Tool.Package, p.PackageManager.Name) + ")"
+	case machinecheck.DifferentVersion:
+		return "different version: requested " + termsafe.Escape(t.Tool.Requested) + ", installed " + termsafe.Escape(t.Installed)
+	case machinecheck.NotManaged:
+		return "not managed (" + packageLabel(t.Tool.Package, p.PackageManager.Name) + " is not installed; " +
+			termsafe.Escape(t.Tool.Command) + " found at " + termsafe.Escape(t.CommandPath) + ")"
+	case machinecheck.Skipped:
+		return "skipped (its platforms leave out " + termsafe.Escape(p.OS) + ")"
+	case machinecheck.NotAvailable:
+		return "not available on this machine (see the warning)"
+	}
+	return "not checked (see the error)"
+}
+
+// packageLabel names the package of a tool for manager, escaped, such as
+// "package postgresql-16", "formula node@22" or "cask docker-desktop".
+func packageLabel(q plan.Query, manager platform.ManagerName) string {
+	kind := "package"
+	switch {
+	case q.Cask:
+		kind = "cask"
+	case manager == platform.ManagerBrew:
+		kind = "formula"
+	}
+	return kind + " " + termsafe.Escape(q.Name)
+}
+
+// printServiceResults writes one line per service, named by its tool, with
+// the ids aligned, and an error for each service whose state could not be
+// read.
+func printServiceResults(out, errOut *lineWriter, services []machinecheck.ServiceResult) {
+	if len(services) == 0 {
+		return
+	}
+	width := 0
+	for _, s := range services {
+		width = max(width, utf8.RuneCountInString(termsafe.Escape(s.Service.ToolID)))
+	}
+	out.printf("\nServices:\n")
+	for _, s := range services {
+		id, name := termsafe.Escape(s.Service.ToolID), termsafe.Escape(s.Service.Name)
+		if s.Err != nil {
+			errOut.printf("error: %s: could not read the state of %s: %s\n",
+				termsafe.Escape(catalogcheck.ServicePath(s.Service.ToolID)), name, termsafe.Escape(s.Err.Error()))
+			out.printf("  %-*s  not checked (see the error)\n", width, id)
+			continue
+		}
+		out.printf("  %-*s  %s (%s: %s)\n", width, id, serviceStatus(s), name, termsafe.Escape(s.State.Detail))
+	}
+}
+
+// serviceStatus is "ok" for a service enabled and running, otherwise what
+// it is not.
+func serviceStatus(s machinecheck.ServiceResult) string {
+	if s.OK() {
+		return "ok"
+	}
+	var problems []string
+	if !s.State.Enabled {
+		problems = append(problems, "not enabled")
+	}
+	if !s.State.Running {
+		problems = append(problems, "not running")
+	}
+	return strings.Join(problems, ", ")
 }
 
 // detectSupported returns the platform detected, or an error saying why

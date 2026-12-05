@@ -260,7 +260,7 @@ func checkPackage(manager platform.ManagerName, pkg Package, offered []Available
 		return Check{Status: Verified, Version: newest(preferred(versions)).raw}, nil
 	}
 	matching := slices.DeleteFunc(slices.Clone(versions), func(v debianVersion) bool {
-		return !matchesPrefix(v.raw, pkg.MinorPrefix)
+		return !MatchesPrefix(v.raw, pkg.MinorPrefix)
 	})
 	if len(matching) == 0 {
 		return Check{}, pkg.versionProblem(fmt.Sprintf("no %s version of %s is available; available: %s",
@@ -345,10 +345,11 @@ func offeredBy(offered []Available, uris []string) bool {
 	return false
 }
 
-// matchesPrefix reports whether the Debian version v, without its epoch,
+// MatchesPrefix reports whether the Debian version v, without its epoch,
 // starts with prefix followed by a component boundary: '.', '-', '~', '+'
-// or the end. So "16.4" matches 16.4, 16.4.2 and 16.4-1, not 16.40.
-func matchesPrefix(v, prefix string) bool {
+// or the end. So "16.4" matches 16.4, 16.4.2 and 16.4-1, not 16.40. A
+// version without epoch, such as one of brew, is matched as it is.
+func MatchesPrefix(v, prefix string) bool {
 	if i := strings.IndexByte(v, ':'); i >= 0 {
 		v = v[i+1:]
 	}

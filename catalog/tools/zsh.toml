@@ -7,6 +7,7 @@ name = "Zsh"
 description = "Z shell, an extended Bourne-compatible shell"
 homepage = "https://www.zsh.org/"
 category = "shell"
+command = "zsh"
 
 [versions]
 default = "latest"

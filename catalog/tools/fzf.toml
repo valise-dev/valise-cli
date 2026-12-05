@@ -7,6 +7,7 @@ name = "fzf"
 description = "Command-line fuzzy finder"
 homepage = "https://junegunn.github.io/fzf/"
 category = "utility"
+command = "fzf"
 
 [versions]
 default = "latest"

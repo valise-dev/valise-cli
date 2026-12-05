@@ -11,6 +11,7 @@ name = "GitHub CLI"
 description = "GitHub on the command line"
 homepage = "https://cli.github.com"
 category = "vcs"
+command = "gh"
 
 [versions]
 default = "latest"

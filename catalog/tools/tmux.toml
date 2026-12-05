@@ -7,6 +7,7 @@ name = "tmux"
 description = "Terminal multiplexer"
 homepage = "https://tmux.github.io/"
 category = "utility"
+command = "tmux"
 
 [versions]
 default = "latest"

@@ -9,6 +9,7 @@ name = "Python"
 description = "Python 3 interpreter"
 homepage = "https://www.python.org/"
 category = "runtime"
+command = "python3"
 
 [versions]
 default = "system"

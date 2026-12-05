@@ -17,6 +17,7 @@ name = "Node.js"
 description = "JavaScript runtime"
 homepage = "https://nodejs.org/"
 category = "runtime"
+command = "node"
 
 [versions]
 default = "latest"

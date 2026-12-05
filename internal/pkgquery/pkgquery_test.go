@@ -28,11 +28,21 @@ type reply struct {
 }
 
 // fakeRunner answers command lines ("path arg ...") from replies and
-// records the runs.
+// records the runs. It finds programs in PATH from onPath and in the
+// system directories from inSystem.
 type fakeRunner struct {
-	onPath  map[string]string
-	replies map[string]reply
-	calls   *[]call
+	onPath map[string]string
+	// inSystem are the programs found in the system directories.
+	inSystem map[string]string
+	replies  map[string]reply
+	calls    *[]call
+}
+
+func (f fakeRunner) LookRootProgram(name string) (string, error) {
+	if p, ok := f.inSystem[name]; ok {
+		return p, nil
+	}
+	return "", &platform.RootProgramNotFoundError{Name: name}
 }
 
 func (f fakeRunner) LookPath(name string) (string, error) {
@@ -52,7 +62,9 @@ func (f fakeRunner) OutputWith(opts platform.CommandOptions, name string, args .
 	case !ok:
 		return nil, errors.New("unexpected command " + strings.Join(argv, " "))
 	case r.exit:
-		return nil, &exec.ExitError{Stderr: []byte(r.stderr)}
+		// Like exec.Cmd.Output, the standard output read so far comes with
+		// the error.
+		return []byte(r.out), &exec.ExitError{Stderr: []byte(r.stderr)}
 	}
 	return []byte(r.out), r.err
 }

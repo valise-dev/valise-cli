@@ -11,6 +11,9 @@
 # postgresql@17 exist, postgresql@14 is deprecated and postgresql@13 disabled.
 # Each has a brew service named like the formula, hence service.brew =
 # "{formula}" (the formula actually installed).
+#
+# No tool.command: on Debian the server programs are not in PATH, and psql
+# also comes with the client package alone.
 
 [tool]
 id = "postgresql"

@@ -8,6 +8,7 @@ name = "curl"
 description = "Command-line tool for transferring data with URLs"
 homepage = "https://curl.se"
 category = "utility"
+command = "curl"
 
 [versions]
 default = "latest"
