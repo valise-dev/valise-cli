@@ -294,7 +294,7 @@ Exit status: `0` the list was printed, `1` usage error (any argument) or the cat
 
 ## Build from source
 
-Requires the Go version pinned in [`mise.toml`](mise.toml).
+There are no prebuilt binaries yet: build `valise` from source. It requires the Go version pinned in [`mise.toml`](mise.toml) (also the `toolchain` line of `go.mod`).
 
 ```bash
 git clone git@github.com:valise-dev/valise-cli.git
