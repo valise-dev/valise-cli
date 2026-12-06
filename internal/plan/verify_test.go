@@ -224,6 +224,84 @@ func TestVerifyAPT(t *testing.T) {
 	}
 }
 
+// indexQuerier is a fakeQuerier whose package manager reports whether its
+// package lists are empty.
+type indexQuerier struct {
+	fakeQuerier
+	empty bool
+}
+
+func (q indexQuerier) IndexEmpty() bool { return q.empty }
+
+func TestVerifyEmptyPackageLists(t *testing.T) {
+	t.Parallel()
+	c := embeddedCatalog(t)
+	tools := map[string]manifest.Tool{"git": short("latest"), "jq": short("latest")}
+	notAvailable := func(name string) manifest.Issue {
+		return manifest.Issue{Severity: manifest.Error, Path: "tools." + name,
+			Message: "package " + name + " is not available in the configured apt repositories"}
+	}
+	hint := manifest.Issue{Severity: manifest.Error, Path: "tools",
+		Message: "the apt package lists are empty; run 'sudo apt-get update' first"}
+	gitOnly := map[plan.Query][]plan.Available{apt("git"): offer(debianURI, "1:2.47.3-0+deb13u1")}
+	tests := []struct {
+		name   string
+		target catalog.Target
+		q      plan.Querier
+		issues manifest.Issues
+	}{
+		{
+			name:   "apt with empty lists: one hint after the packages",
+			target: trixie,
+			q:      indexQuerier{empty: true},
+			issues: manifest.Issues{notAvailable("git"), notAvailable("jq"), hint},
+		},
+		{
+			name:   "apt with lists: no hint",
+			target: trixie,
+			q:      indexQuerier{fakeQuerier: fakeQuerier{offered: gitOnly}},
+			issues: manifest.Issues{notAvailable("jq")},
+		},
+		{
+			name:   "apt without a way to tell: no hint",
+			target: trixie,
+			q:      fakeQuerier{},
+			issues: manifest.Issues{notAvailable("git"), notAvailable("jq")},
+		},
+		{
+			name:   "apt with every package offered: no hint",
+			target: trixie,
+			q: indexQuerier{empty: true, fakeQuerier: fakeQuerier{offered: map[plan.Query][]plan.Available{
+				apt("git"): offer(debianURI, "1:2.47.3-0+deb13u1"), apt("jq"): offer(debianURI, "1.7.1-6"),
+			}}},
+		},
+		{
+			name:   "dnf: the apt hint never applies",
+			target: fedora,
+			q:      indexQuerier{empty: true},
+			issues: manifest.Issues{
+				{Severity: manifest.Error, Path: "tools.git", Message: "package git is not available in the dnf repositories; " +
+					"valise reads the dnf metadata cache; if the package should exist, refresh it with 'sudo dnf makecache'"},
+				{Severity: manifest.Error, Path: "tools.jq", Message: "package jq is not available in the dnf repositories; " +
+					"valise reads the dnf metadata cache; if the package should exist, refresh it with 'sudo dnf makecache'"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			built, buildIssues := plan.Build(&manifest.Manifest{Tools: tools}, c, tt.target, withSystemd)
+			if len(buildIssues) > 0 {
+				t.Fatalf("Build issues: %+v", buildIssues)
+			}
+			_, issues := plan.Verify(built, tt.q)
+			if !slices.Equal(issues, tt.issues) {
+				t.Errorf("issues =\n%+v\nwant\n%+v", issues, tt.issues)
+			}
+		})
+	}
+}
+
 func TestVerifyBrew(t *testing.T) {
 	t.Parallel()
 	c := embeddedCatalog(t)

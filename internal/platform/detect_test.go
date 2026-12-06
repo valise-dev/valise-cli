@@ -76,6 +76,95 @@ func TestDetect(t *testing.T) {
 			wantString: "Ubuntu 24.04 (linux/amd64, WSL), package manager: apt",
 		},
 		{
+			name: "ubuntu on WSL2 with systemd, which names WSL as its container",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files: map[string]string{
+					etcOSRelease: fx("ubuntu-24.04"), kernelReleasePath: wsl2Kernel, "/run/systemd/container": "wsl\n",
+				},
+				stats:  map[string]fs.FileMode{systemdRuntimeDir: modeDir},
+				onPath: map[string]string{"apt-get": "/usr/bin/apt-get"},
+			},
+			wantDistro: "ubuntu",
+			wantWSL:    true,
+			wantPM:     apt,
+			wantString: "Ubuntu 24.04 (linux/amd64, WSL), package manager: apt",
+		},
+		{
+			name: "docker container on WSL2 is not WSL",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files:  map[string]string{etcOSRelease: fx("ubuntu-24.04"), kernelReleasePath: wsl2Kernel},
+				stats:  map[string]fs.FileMode{"/.dockerenv": modeReadOnly},
+				onPath: map[string]string{"apt-get": "/usr/bin/apt-get"},
+			},
+			wantDistro: "ubuntu",
+			wantPM:     apt,
+			wantString: "Ubuntu 24.04 (linux/amd64), package manager: apt",
+		},
+		{
+			name: "podman container on WSL2 is not WSL",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files:  map[string]string{etcOSRelease: fx("ubuntu-24.04"), kernelReleasePath: wsl2Kernel},
+				stats:  map[string]fs.FileMode{"/run/.containerenv": modeReadOnly},
+				onPath: map[string]string{"apt-get": "/usr/bin/apt-get"},
+			},
+			wantDistro: "ubuntu",
+			wantPM:     apt,
+			wantString: "Ubuntu 24.04 (linux/amd64), package manager: apt",
+		},
+		{
+			name: "systemd-nspawn container on WSL2 is not WSL",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files: map[string]string{
+					etcOSRelease: fx("ubuntu-24.04"), kernelReleasePath: wsl2Kernel, "/run/systemd/container": "systemd-nspawn\n",
+				},
+				onPath: map[string]string{"apt-get": "/usr/bin/apt-get"},
+			},
+			wantDistro: "ubuntu",
+			wantPM:     apt,
+			wantString: "Ubuntu 24.04 (linux/amd64), package manager: apt",
+		},
+		{
+			name: "container variable on WSL2 is not WSL",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files:  map[string]string{etcOSRelease: fx("ubuntu-24.04"), kernelReleasePath: wsl2Kernel},
+				env:    map[string]string{"container": "podman"},
+				onPath: map[string]string{"apt-get": "/usr/bin/apt-get"},
+			},
+			wantDistro: "ubuntu",
+			wantPM:     apt,
+			wantString: "Ubuntu 24.04 (linux/amd64), package manager: apt",
+		},
+		{
+			name: "container variable naming WSL is WSL",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files:  map[string]string{etcOSRelease: fx("ubuntu-24.04"), kernelReleasePath: wsl2Kernel},
+				env:    map[string]string{"container": "wsl"},
+				onPath: map[string]string{"apt-get": "/usr/bin/apt-get"},
+			},
+			wantDistro: "ubuntu",
+			wantWSL:    true,
+			wantPM:     apt,
+			wantString: "Ubuntu 24.04 (linux/amd64, WSL), package manager: apt",
+		},
+		{
+			name: "docker container on a native kernel is not WSL",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files:  map[string]string{etcOSRelease: fx("ubuntu-24.04"), kernelReleasePath: nativeKernel},
+				stats:  map[string]fs.FileMode{"/.dockerenv": modeReadOnly},
+				onPath: map[string]string{"apt-get": "/usr/bin/apt-get"},
+			},
+			wantDistro: "ubuntu",
+			wantPM:     apt,
+			wantString: "Ubuntu 24.04 (linux/amd64), package manager: apt",
+		},
+		{
 			name: "/proc/version mentioning Microsoft is not WSL",
 			sys: fakeSystem{
 				goos: "linux", goarch: "amd64",

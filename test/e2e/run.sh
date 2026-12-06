@@ -219,6 +219,17 @@ distro_suite() {
 	expect_code 0
 	expect_line "hook ran as $E2E_USER"
 	finish
+
+	# Last: it removes the apt package lists, which the scenarios above need.
+	if [[ $family == apt ]]; then
+		start "plan: empty apt package lists exit 3 with a hint"
+		docker exec "$container" sh -c 'rm -rf /var/lib/apt/lists/*' ||
+			problems+=("cannot remove the apt package lists")
+		run_as "$E2E_USER" plan -f "$happy"
+		expect_code 3
+		expect_line "the apt package lists are empty; run 'sudo apt-get update' first"
+		finish
+	fi
 }
 
 repos_suite() {

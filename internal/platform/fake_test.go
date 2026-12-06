@@ -29,6 +29,8 @@ type fakeSystem struct {
 	stats map[string]fs.FileMode
 	// outputs maps a command line ("name arg ...") to its output.
 	outputs map[string]string
+	// env maps an environment variable to its value.
+	env map[string]string
 }
 
 var _ System = fakeSystem{}
@@ -71,6 +73,8 @@ func (s fakeSystem) Output(name string, args ...string) ([]byte, error) {
 	}
 	return nil, &exec.Error{Name: name, Err: exec.ErrNotFound}
 }
+
+func (s fakeSystem) Getenv(key string) string { return s.env[key] }
 
 // fakeFileInfo describes a file with a given mode.
 type fakeFileInfo struct {

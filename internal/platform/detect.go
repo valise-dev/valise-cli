@@ -97,11 +97,19 @@ func readOSRelease(sys System) (Distro, error) {
 	return Distro{}, nil
 }
 
-// isWSL reports whether Linux runs on the kernel shipped by Windows Subsystem
-// for Linux, whose release names Microsoft: "4.4.0-19041-Microsoft" on WSL1,
-// "6.6.36.6-microsoft-standard-WSL2" on WSL2. Containers share the kernel of
-// their host, so it is also true inside a container running on WSL2, such as
-// Docker Desktop on Windows.
+// isWSL reports whether Linux runs inside Windows Subsystem for Linux: the
+// kernel is the one WSL ships, whose release names Microsoft
+// ("4.4.0-19041-Microsoft" on WSL1, "6.6.36.6-microsoft-standard-WSL2" on
+// WSL2), and the process is not in a container. Containers share the kernel
+// of their host, so a Docker or Podman container on WSL2, such as Docker
+// Desktop on Windows, sees the same release, but it is not the WSL
+// distribution: it has no /etc/wsl.conf that WSL reads, nor its systemd
+// setting.
+//
+// Markers only WSL sets, such as WSL_DISTRO_NAME, /run/WSL or the
+// WSLInterop binfmt entry, are not required: the variable is missing in
+// SSH sessions, sudo and services, and interop can be turned off, so real
+// WSL would be missed. The markers of a container are more reliable.
 //
 // /proc/version is not used: it also names the user and host that built the
 // kernel, which could mention Microsoft on other systems. Any read error means
@@ -111,7 +119,46 @@ func isWSL(sys System) bool {
 	if err != nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(string(data)), "microsoft")
+	return strings.Contains(strings.ToLower(string(data)), "microsoft") && !inContainer(sys)
+}
+
+// containerMarkers are files that only exist inside a container: Docker
+// creates /.dockerenv and Podman /run/.containerenv.
+var containerMarkers = []string{"/.dockerenv", "/run/.containerenv"}
+
+// systemdContainerPath holds, when systemd runs in a container, the name
+// of the container manager that started it ("systemd-nspawn", "lxc"...).
+// systemd also writes "wsl" there on WSL, which it treats as a container.
+const systemdContainerPath = "/run/systemd/container"
+
+// containerEnv is the variable container managers set to their name
+// ("podman", "systemd-nspawn", "lxc"...), as the Container Interface of
+// systemd documents. "wsl", the name systemd gives WSL, is not a
+// container.
+const containerEnv = "container"
+
+// inContainer reports whether the process runs in a container other than
+// WSL itself, from the marker files and variable container managers set.
+// /proc/1/cgroup is not used: with cgroup v2 it reads "0::/" both inside a
+// container and on the host. /proc/self/mountinfo is not used either: an
+// overlay root is only a guess, also found on live systems. A marker that
+// cannot be read counts as missing, so detection never fails because of
+// it.
+func inContainer(sys System) bool {
+	if v := sys.Getenv(containerEnv); v != "" && v != "wsl" {
+		return true
+	}
+	for _, path := range containerMarkers {
+		if _, err := sys.Stat(path); err == nil {
+			return true
+		}
+	}
+	data, err := sys.ReadFile(systemdContainerPath)
+	if err != nil {
+		return false
+	}
+	manager := strings.TrimSpace(string(data))
+	return manager != "" && manager != "wsl"
 }
 
 // isSystemdBooted reports whether systemd is the running init system: its

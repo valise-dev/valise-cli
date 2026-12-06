@@ -64,7 +64,8 @@ type Platform struct {
 	// Distro identifies the Linux distribution, or macOS. It is the zero value
 	// when it cannot be identified.
 	Distro Distro
-	// WSL is true when Linux runs inside Windows Subsystem for Linux.
+	// WSL is true when Linux runs inside Windows Subsystem for Linux, and
+	// not in a container running on its kernel.
 	WSL bool
 	// ImageBased is true when Linux runs from a read-only system image that
 	// its package manager does not change in place: an ostree deployment

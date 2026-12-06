@@ -3,6 +3,7 @@ package pkgquery
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -22,15 +23,52 @@ const aptTimeout = 10 * time.Second
 // aptEnv makes apt-cache print untranslated output in a fixed format.
 var aptEnv = []string{"LC_ALL=C"}
 
+// aptListsDir holds the package lists apt-get update downloads.
+const aptListsDir = "/var/lib/apt/lists"
+
+// aptPackagesIndex is in the name of every list of binary packages, such
+// as "deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages.lz4".
+const aptPackagesIndex = "_Packages"
+
+// DirReader lists directories. platform.OSSystem implements it.
+type DirReader interface {
+	// ReadDir returns the entries of the directory at path. A missing
+	// directory is reported with an error wrapping fs.ErrNotExist.
+	ReadDir(path string) ([]fs.DirEntry, error)
+}
+
 // APT queries apt with apt-cache madison, which lists every version of a
 // package in the configured repositories with the repository it comes
 // from. It reads the local package lists: the versions are those of the
 // last apt-get update.
 type APT struct {
 	Runner Runner
+	// Lists reads the directory of the package lists, for IndexEmpty;
+	// nil means it cannot be told.
+	Lists DirReader
 }
 
-var _ plan.Querier = APT{}
+var (
+	_ plan.Querier      = APT{}
+	_ plan.IndexChecker = APT{}
+)
+
+// IndexEmpty reports whether apt has no list of binary packages, as on a
+// fresh Debian or Ubuntu image or after they were removed: then apt-cache
+// madison finds no package at all. A missing lists directory counts as
+// empty; any other error reading it means it cannot be told, so false.
+func (a APT) IndexEmpty() bool {
+	if a.Lists == nil {
+		return false
+	}
+	entries, err := a.Lists.ReadDir(aptListsDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	return !slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return strings.Contains(e.Name(), aptPackagesIndex)
+	})
+}
 
 // Available runs apt-cache madison once for all queries. Unknown packages,
 // and virtual packages without versions, are absent from the result.
