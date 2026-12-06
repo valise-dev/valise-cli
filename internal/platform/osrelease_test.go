@@ -40,7 +40,15 @@ func TestParseOSReleaseFixtures(t *testing.T) {
 		}},
 		{"fedora-41", Distro{
 			ID: "fedora", Name: "Fedora Linux", VersionID: "41",
-			PrettyName: "Fedora Linux 41 (Workstation Edition)",
+			PrettyName: "Fedora Linux 41 (Workstation Edition)", VariantID: "workstation",
+		}},
+		{"fedora-silverblue-43", Distro{
+			ID: "fedora", Name: "Fedora Linux", VersionID: "43",
+			PrettyName: "Fedora Linux 43.20261201.0 (Silverblue)", VariantID: "silverblue",
+		}},
+		{"steamos", Distro{
+			ID: "steamos", IDLike: []string{"arch"}, Name: "SteamOS", VersionID: "3.7.13", VersionCodename: "holo",
+			PrettyName: "SteamOS", VariantID: "steamdeck",
 		}},
 		{"arch", Distro{ID: "arch", Name: "Arch Linux", PrettyName: "Arch Linux"}},
 		{"alpine", Distro{

@@ -45,6 +45,30 @@ func TestPlatformSupported(t *testing.T) {
 			wantReason: "no supported package manager found (found: zypper, dnf)",
 		},
 		{
+			name:       "fedora without dnf",
+			p:          Platform{OS: "linux", Distro: Distro{ID: "fedora"}},
+			wantReason: "dnf not found on Fedora",
+		},
+		{
+			name:       "manjaro without pacman",
+			p:          Platform{OS: "linux", Distro: Distro{ID: "manjaro", IDLike: []string{"arch"}}},
+			wantReason: "pacman not found on an Arch-based system",
+		},
+		{
+			name: "rocky with dnf",
+			p: Platform{
+				OS: "linux", Distro: Distro{ID: "rocky", IDLike: []string{"rhel", "centos", "fedora"}},
+				Others: []PackageManager{{Name: ManagerDNF}},
+			},
+			wantReason: "no supported package manager found (found: dnf)",
+		},
+		{
+			name:       "linux with dnf",
+			p:          Platform{OS: "linux", Distro: Distro{ID: "fedora"}, PackageManager: PackageManager{Name: ManagerDNF, Supported: true}},
+			wantOK:     true,
+			wantReason: "",
+		},
+		{
 			name:       "darwin without brew",
 			p:          Platform{OS: "darwin", Distro: Distro{ID: "macos"}},
 			wantReason: "brew not found; install Homebrew from https://brew.sh",
@@ -86,10 +110,19 @@ func TestPlatformString(t *testing.T) {
 			name: "rolling release without version",
 			p: Platform{
 				OS: "linux", Arch: "arm64",
-				Distro: Distro{Name: "Arch Linux"},
-				Others: []PackageManager{{Name: ManagerPacman}},
+				Distro:         Distro{Name: "Arch Linux"},
+				PackageManager: PackageManager{Name: ManagerPacman, Supported: true},
 			},
-			want: "Arch Linux (linux/arm64), package manager: none (found: pacman, unsupported)",
+			want: "Arch Linux (linux/arm64), package manager: pacman",
+		},
+		{
+			name: "unsupported manager listed",
+			p: Platform{
+				OS: "linux", Arch: "amd64",
+				Distro: Distro{Name: "Rocky Linux", VersionID: "9.5"},
+				Others: []PackageManager{{Name: ManagerDNF}},
+			},
+			want: "Rocky Linux 9.5 (linux/amd64), package manager: none (found: dnf, unsupported)",
 		},
 		{
 			name: "used manager hides the others",
@@ -143,6 +176,87 @@ func TestDistroIsDebianBased(t *testing.T) {
 	for _, tt := range tests {
 		if got := tt.d.IsDebianBased(); got != tt.want {
 			t.Errorf("%+v.IsDebianBased() = %v, want %v", tt.d, got, tt.want)
+		}
+	}
+}
+
+func TestDistroFamilies(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		d            Distro
+		fedora, arch bool
+	}{
+		{d: Distro{ID: "fedora"}, fedora: true},
+		{d: Distro{ID: "rocky", IDLike: []string{"rhel", "centos", "fedora"}}},
+		{d: Distro{ID: "almalinux", IDLike: []string{"rhel", "centos", "fedora"}}},
+		{d: Distro{ID: "nobara", IDLike: []string{"fedora"}}},
+		{d: Distro{ID: "arch"}, arch: true},
+		{d: Distro{ID: "manjaro", IDLike: []string{"arch"}}, arch: true},
+		{d: Distro{ID: "endeavouros", IDLike: []string{"arch"}}, arch: true},
+		{d: Distro{ID: "archarm"}},
+		{d: Distro{ID: "debian"}},
+		{d: Distro{}},
+	}
+	for _, tt := range tests {
+		if got := tt.d.IsFedora(); got != tt.fedora {
+			t.Errorf("%+v.IsFedora() = %v, want %v", tt.d, got, tt.fedora)
+		}
+		if got := tt.d.IsArchBased(); got != tt.arch {
+			t.Errorf("%+v.IsArchBased() = %v, want %v", tt.d, got, tt.arch)
+		}
+	}
+}
+
+func TestImageBasedDistros(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		d                     Distro
+		fedoraAtomic, steamOS bool
+	}{
+		{d: Distro{ID: "fedora", VariantID: "silverblue"}, fedoraAtomic: true},
+		{d: Distro{ID: "fedora", VariantID: "kinoite"}, fedoraAtomic: true},
+		{d: Distro{ID: "fedora", VariantID: "coreos"}, fedoraAtomic: true},
+		{d: Distro{ID: "fedora", VariantID: "iot"}, fedoraAtomic: true},
+		{d: Distro{ID: "fedora", VariantID: "budgie-atomic"}, fedoraAtomic: true},
+		{d: Distro{ID: "fedora", VariantID: "workstation"}},
+		{d: Distro{ID: "fedora", VariantID: "container"}},
+		{d: Distro{ID: "fedora"}},
+		{d: Distro{ID: "bazzite", IDLike: []string{"fedora"}, VariantID: "kinoite"}},
+		{d: Distro{ID: "steamos", IDLike: []string{"arch"}}, steamOS: true},
+		{d: Distro{ID: "arch"}},
+	}
+	for _, tt := range tests {
+		if got := tt.d.IsFedoraAtomic(); got != tt.fedoraAtomic {
+			t.Errorf("%+v.IsFedoraAtomic() = %v, want %v", tt.d, got, tt.fedoraAtomic)
+		}
+		if got := tt.d.IsSteamOS(); got != tt.steamOS {
+			t.Errorf("%+v.IsSteamOS() = %v, want %v", tt.d, got, tt.steamOS)
+		}
+	}
+}
+
+func TestManagesSystemdUnits(t *testing.T) {
+	t.Parallel()
+	for _, m := range []ManagerName{ManagerAPT, ManagerDNF, ManagerPacman} {
+		if !m.ManagesSystemdUnits() {
+			t.Errorf("%s.ManagesSystemdUnits() = false, want true", m)
+		}
+	}
+	for _, m := range []ManagerName{ManagerBrew, ManagerYum, ManagerZypper, ManagerAPK, ""} {
+		if m.ManagesSystemdUnits() {
+			t.Errorf("%q.ManagesSystemdUnits() = true, want false", m)
+		}
+	}
+}
+
+func TestRPMArch(t *testing.T) {
+	t.Parallel()
+	for goarch, want := range map[string]string{
+		"amd64": "x86_64", "arm64": "aarch64", "386": "i686", "arm": "armv7hl",
+		"ppc64le": "ppc64le", "s390x": "s390x", "riscv64": "riscv64", "": "",
+	} {
+		if got := RPMArch(goarch); got != want {
+			t.Errorf("RPMArch(%q) = %q, want %q", goarch, got, want)
 		}
 	}
 }

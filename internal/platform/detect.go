@@ -18,12 +18,29 @@ const kernelReleasePath = "/proc/sys/kernel/osrelease"
 // init system: this is the check sd_booted(3) documents.
 const systemdRuntimeDir = "/run/systemd/system"
 
-// aptCommand is the apt executable meant for scripts.
-const aptCommand = "apt-get"
+// linuxManager is a Linux package manager valise can use, on the
+// distributions of one family.
+type linuxManager struct {
+	name ManagerName
+	// command is the executable looked up in PATH: apt-get, the apt
+	// executable meant for scripts, for apt; the name of the manager
+	// otherwise.
+	command string
+	// supports reports whether the manager is the one of the distribution.
+	supports func(Distro) bool
+}
+
+// linuxManagers are the Linux package managers valise can use, in the
+// order they are looked up and reported.
+var linuxManagers = []linuxManager{
+	{name: ManagerAPT, command: "apt-get", supports: Distro.IsDebianBased},
+	{name: ManagerDNF, command: string(ManagerDNF), supports: Distro.IsFedora},
+	{name: ManagerPacman, command: string(ManagerPacman), supports: Distro.IsArchBased},
+}
 
 // unsupportedLinuxManagers are the Linux package managers valise recognises
 // but cannot use yet, in the order they are reported.
-var unsupportedLinuxManagers = []ManagerName{ManagerDNF, ManagerYum, ManagerPacman, ManagerZypper, ManagerAPK}
+var unsupportedLinuxManagers = []ManagerName{ManagerYum, ManagerZypper, ManagerAPK}
 
 // swVers prints the macOS version.
 const swVers = "/usr/bin/sw_vers"
@@ -43,6 +60,13 @@ func Detect(sys System) (Platform, error) {
 		p.WSL = isWSL(sys)
 		p.Systemd = isSystemdBooted(sys)
 		p.PackageManager, p.Others = linuxPackageManagers(sys, distro)
+		p.ImageBased = isImageBased(sys, distro)
+		if p.ImageBased && p.PackageManager.Name != "" {
+			// Found, but not usable: reported with the others.
+			pm := p.PackageManager
+			pm.Supported = false
+			p.PackageManager, p.Others = PackageManager{}, append([]PackageManager{pm}, p.Others...)
+		}
 		if p.PackageManager.Name == ManagerAPT {
 			p.DebArch, p.DebArchFallback = debianArchitecture(sys, p.Arch)
 		}
@@ -93,22 +117,42 @@ func isWSL(sys System) bool {
 // isSystemdBooted reports whether systemd is the running init system: its
 // runtime directory exists. Any error, a missing directory included, means
 // it is not, so detection never fails because of /run.
+// ostreeBootedPath exists when Linux was booted from an ostree deployment,
+// such as Fedora Silverblue or Fedora CoreOS.
+const ostreeBootedPath = "/run/ostree-booted"
+
+// isImageBased reports whether Linux runs from a read-only system image:
+// an ostree deployment, a Fedora Atomic edition or SteamOS.
+func isImageBased(sys System, d Distro) bool {
+	if d.IsSteamOS() || d.IsFedoraAtomic() {
+		return true
+	}
+	_, err := sys.Stat(ostreeBootedPath)
+	return err == nil
+}
+
 func isSystemdBooted(sys System) bool {
 	info, err := sys.Stat(systemdRuntimeDir)
 	return err == nil && info.IsDir()
 }
 
 // linuxPackageManagers returns the package manager valise uses, if any, and
-// the other ones found. apt is only used on Debian-based distributions; an
-// apt-get on any other distribution is reported in others.
+// the other ones found. Each manager is only used on the distributions of
+// its family: apt on Debian-based ones, dnf on Fedora, pacman on Arch-based
+// ones. One found on any other distribution, such as dnf on Rocky Linux, is
+// reported in others.
 func linuxPackageManagers(sys System, d Distro) (use PackageManager, others []PackageManager) {
-	if path, err := sys.LookPath(aptCommand); err == nil {
-		apt := PackageManager{Name: ManagerAPT, Path: path}
-		if d.IsDebianBased() {
-			apt.Supported = true
-			use = apt
+	for _, m := range linuxManagers {
+		path, err := sys.LookPath(m.command)
+		if err != nil {
+			continue
+		}
+		pm := PackageManager{Name: m.name, Path: path}
+		if use.Name == "" && m.supports(d) {
+			pm.Supported = true
+			use = pm
 		} else {
-			others = append(others, apt)
+			others = append(others, pm)
 		}
 	}
 	for _, name := range unsupportedLinuxManagers {
@@ -167,6 +211,26 @@ var debianArchOfGo = map[string]string{
 // an arm64 kernel, and dpkg knows better.
 func DebianArch(goarch string) string {
 	if a, ok := debianArchOfGo[goarch]; ok {
+		return a
+	}
+	return goarch
+}
+
+// rpmArchOfGo maps the Go architectures (runtime.GOARCH) whose RPM name
+// differs.
+var rpmArchOfGo = map[string]string{
+	"386":   "i686",
+	"amd64": "x86_64",
+	"arm":   "armv7hl",
+	"arm64": "aarch64",
+}
+
+// RPMArch returns the RPM architecture name, as dnf shows it, of the Go
+// architecture goarch: "x86_64" for "amd64", "aarch64" for "arm64",
+// "i686" for "386", "armv7hl" for "arm", and goarch itself otherwise
+// ("ppc64le", "s390x", "riscv64"...). Empty stays empty.
+func RPMArch(goarch string) string {
+	if a, ok := rpmArchOfGo[goarch]; ok {
 		return a
 	}
 	return goarch

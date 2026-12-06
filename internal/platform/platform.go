@@ -21,21 +21,28 @@ const (
 // ManagerName identifies a package manager.
 type ManagerName string
 
-// Package managers valise supports: apt on Debian-based Linux and Homebrew on
-// macOS.
+// Package managers valise supports: apt on Debian-based Linux, dnf on
+// Fedora, pacman on Arch-based Linux and Homebrew on macOS.
 const (
-	ManagerAPT  ManagerName = "apt"
-	ManagerBrew ManagerName = "brew"
+	ManagerAPT    ManagerName = "apt"
+	ManagerDNF    ManagerName = "dnf"
+	ManagerPacman ManagerName = "pacman"
+	ManagerBrew   ManagerName = "brew"
 )
 
 // Package managers valise recognises but cannot use yet.
 const (
-	ManagerDNF    ManagerName = "dnf"
 	ManagerYum    ManagerName = "yum"
-	ManagerPacman ManagerName = "pacman"
 	ManagerZypper ManagerName = "zypper"
 	ManagerAPK    ManagerName = "apk"
 )
+
+// ManagesSystemdUnits reports whether m is a Linux package manager whose
+// tools run as systemd units (apt, dnf, pacman), managed with systemctl.
+// Homebrew services are managed with brew services instead.
+func (m ManagerName) ManagesSystemdUnits() bool {
+	return m == ManagerAPT || m == ManagerDNF || m == ManagerPacman
+}
 
 // Platform describes the machine valise runs on.
 type Platform struct {
@@ -59,19 +66,25 @@ type Platform struct {
 	Distro Distro
 	// WSL is true when Linux runs inside Windows Subsystem for Linux.
 	WSL bool
+	// ImageBased is true when Linux runs from a read-only system image that
+	// its package manager does not change in place: an ostree deployment
+	// (Fedora Atomic desktops such as Silverblue, Fedora CoreOS and IoT) or
+	// SteamOS. valise installs nothing there.
+	ImageBased bool
 	// Systemd is true when Linux was booted with systemd as its init
 	// system, so services can be managed with systemctl. It is false on
 	// macOS, and on Linux without systemd, such as WSL with systemd turned
 	// off or most containers.
 	Systemd bool
 	// PackageManager is the package manager valise uses: apt on Debian-based
-	// Linux or brew on macOS. It is the zero value when none is usable, so a
-	// non-empty Name means valise can install packages with it.
+	// Linux, dnf on Fedora, pacman on Arch-based Linux or brew on macOS. It
+	// is the zero value when none is usable, so a non-empty Name means valise
+	// can install packages with it.
 	PackageManager PackageManager
 	// Others lists the package managers found that valise does not use, all
-	// with Supported false: dnf, yum, pacman, zypper, apk, or apt-get on a
-	// distribution that is not Debian-based. They explain why the platform
-	// is not supported.
+	// with Supported false: yum, zypper, apk, or apt-get, dnf or pacman on a
+	// distribution of another family (such as dnf on Rocky Linux). They
+	// explain why the platform is not supported.
 	Others []PackageManager
 }
 
@@ -93,6 +106,9 @@ type Distro struct {
 	VersionCodename string
 	// PrettyName is the full name for display, such as "Ubuntu 24.04.1 LTS".
 	PrettyName string
+	// VariantID is the lowercase edition or variant, such as "workstation"
+	// or "silverblue" on Fedora. It may be empty.
+	VariantID string
 }
 
 // PackageManager is a package manager found on the machine.
@@ -100,7 +116,8 @@ type PackageManager struct {
 	// Name identifies the package manager.
 	Name ManagerName
 	// Path is the absolute path of its executable. For apt it is the path of
-	// apt-get, the command meant for scripts.
+	// apt-get, the command meant for scripts; for dnf the path of dnf, which
+	// is dnf5 on current Fedora releases.
 	Path string
 	// Supported is true when valise can install packages with it.
 	Supported bool
@@ -112,11 +129,68 @@ var debianFamily = []string{"debian", "ubuntu"}
 // IsDebianBased reports whether the distribution is Debian, Ubuntu or derives
 // from one of them.
 func (d Distro) IsDebianBased() bool {
-	if slices.Contains(debianFamily, d.ID) {
+	return d.isOrDerivesFrom(debianFamily)
+}
+
+// fedoraID is the os-release ID of Fedora Linux.
+const fedoraID = "fedora"
+
+// IsFedora reports whether the distribution is Fedora Linux itself. Its
+// derivatives are not: RHEL, CentOS, Rocky Linux and AlmaLinux name fedora
+// in ID_LIKE but have other repositories (and EPEL), with other package
+// names and versions.
+func (d Distro) IsFedora() bool {
+	return d.ID == fedoraID
+}
+
+// steamOSID is the os-release ID of SteamOS, which derives from Arch Linux.
+const steamOSID = "steamos"
+
+// IsSteamOS reports whether the distribution is SteamOS, whose system image
+// is read-only: pacman cannot install packages there durably.
+func (d Distro) IsSteamOS() bool {
+	return d.ID == steamOSID
+}
+
+// fedoraAtomicVariants are the VARIANT_ID values of the Fedora editions
+// that run from an ostree image; others end in "-atomic", such as
+// "budgie-atomic".
+var fedoraAtomicVariants = []string{"silverblue", "kinoite", "sericea", "onyx", "coreos", "iot"}
+
+// IsFedoraAtomic reports whether the distribution is an image-based
+// edition of Fedora, by its VARIANT_ID, such as Silverblue or CoreOS. dnf
+// cannot install packages there; rpm-ostree layers them into the image.
+func (d Distro) IsFedoraAtomic() bool {
+	return d.IsFedora() && (slices.Contains(fedoraAtomicVariants, d.VariantID) || strings.HasSuffix(d.VariantID, "-atomic"))
+}
+
+// imageBasedReason says why valise does not support an image-based system.
+func imageBasedReason(d Distro) string {
+	const container = "; use a container such as toolbox or distrobox instead"
+	if d.IsSteamOS() {
+		return "SteamOS runs from a read-only system image, which pacman does not change durably" + container
+	}
+	return "this system runs from a read-only ostree image, such as Fedora Silverblue or CoreOS, which valise " +
+		"does not change" + container
+}
+
+// archFamily holds the IDs that make a distribution Arch-based.
+var archFamily = []string{"arch"}
+
+// IsArchBased reports whether the distribution is Arch Linux or derives
+// from it, such as Manjaro or EndeavourOS (ID_LIKE=arch).
+func (d Distro) IsArchBased() bool {
+	return d.isOrDerivesFrom(archFamily)
+}
+
+// isOrDerivesFrom reports whether the ID of the distribution, or one of
+// its ID_LIKE, is in family.
+func (d Distro) isOrDerivesFrom(family []string) bool {
+	if slices.Contains(family, d.ID) {
 		return true
 	}
 	return slices.ContainsFunc(d.IDLike, func(id string) bool {
-		return slices.Contains(debianFamily, id)
+		return slices.Contains(family, id)
 	})
 }
 
@@ -140,8 +214,14 @@ func (p Platform) Supported() (bool, string) {
 		reason = "brew not found; install Homebrew from https://brew.sh"
 	case p.Distro.ID == "":
 		reason = "cannot identify the Linux distribution: no os-release file found"
+	case p.ImageBased:
+		reason = imageBasedReason(p.Distro)
 	case p.Distro.IsDebianBased():
 		reason = "apt not found on a Debian-based system"
+	case p.Distro.IsFedora():
+		reason = "dnf not found on Fedora"
+	case p.Distro.IsArchBased():
+		reason = "pacman not found on an Arch-based system"
 	default:
 		reason = "no supported package manager found"
 	}
@@ -162,7 +242,7 @@ func (p Platform) otherNames() string {
 
 // String describes the platform in one line, such as
 // "Ubuntu 24.04 (linux/amd64, WSL), package manager: apt" or
-// "Fedora Linux 41 (linux/amd64), package manager: none (found: dnf, unsupported)".
+// "Rocky Linux 9.5 (linux/amd64), package manager: none (found: dnf, unsupported)".
 func (p Platform) String() string {
 	target := p.OS + "/" + p.Arch
 	if p.WSL {
