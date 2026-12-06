@@ -17,6 +17,18 @@ func postgresqlTool() Tool {
 	}
 }
 
+// nativeTool has [dnf] and [pacman] sections: a versioned package and a
+// unit on dnf only.
+func nativeTool() Tool {
+	return Tool{
+		ID:       "redis",
+		Versions: Versions{Default: DefaultLatest, Majors: true},
+		Service:  &Service{},
+		DNF:      &NativePackage{Package: "valkey", Versioned: "valkey{major}", Service: "valkey"},
+		Pacman:   &NativePackage{Package: "valkey"},
+	}
+}
+
 func TestCatalogTool(t *testing.T) {
 	t.Parallel()
 	c := &Catalog{Tools: map[string]Tool{"zsh": {ID: "zsh"}, "git": {ID: "git"}, "node": {ID: "node"}}}
@@ -56,7 +68,12 @@ func TestToolSupports(t *testing.T) {
 		{"cask on darwin", cask, platform.ManagerBrew, platform.OSDarwin, true},
 		{"cask on linux", cask, platform.ManagerBrew, platform.OSLinux, false},
 		{"linux-only apt on darwin", cask, platform.ManagerAPT, platform.OSDarwin, false},
-		{"unsupported manager", postgresqlTool(), platform.ManagerDNF, platform.OSLinux, false},
+		{"unsupported manager", postgresqlTool(), platform.ManagerYum, platform.OSLinux, false},
+		{"no dnf section", postgresqlTool(), platform.ManagerDNF, platform.OSLinux, false},
+		{"dnf section", nativeTool(), platform.ManagerDNF, platform.OSLinux, true},
+		{"pacman section", nativeTool(), platform.ManagerPacman, platform.OSLinux, true},
+		{"pacman on darwin", nativeTool(), platform.ManagerPacman, platform.OSDarwin, false},
+		{"no apt section", nativeTool(), platform.ManagerAPT, platform.OSLinux, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -87,7 +104,11 @@ func TestToolServiceName(t *testing.T) {
 		{"fixed brew name", redis, platform.ManagerBrew, "redis", "redis", true},
 		{"no brew service", docker, platform.ManagerBrew, "docker-desktop", "", false},
 		{"no service", Tool{}, platform.ManagerAPT, "", "", false},
-		{"unsupported manager", redis, platform.ManagerDNF, "", "", false},
+		{"unsupported manager", redis, platform.ManagerYum, "", "", false},
+		{"no dnf section", redis, platform.ManagerDNF, "", "", false},
+		{"dnf unit", nativeTool(), platform.ManagerDNF, "", "valkey", true},
+		{"pacman without unit", nativeTool(), platform.ManagerPacman, "", "", false},
+		{"apt unit is not the dnf one", nativeTool(), platform.ManagerAPT, "", "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -165,7 +186,10 @@ func TestToolVersionedPackage(t *testing.T) {
 		{"node brew", node, platform.ManagerBrew, "24", "node@24", true},
 		{"no versioned package", git, platform.ManagerAPT, "2", "", false},
 		{"no section", Tool{APT: &APTPackage{Package: "build-essential"}}, platform.ManagerBrew, "12", "", false},
-		{"unsupported manager", postgresqlTool(), platform.ManagerDNF, "16", "", false},
+		{"unsupported manager", postgresqlTool(), platform.ManagerYum, "16", "", false},
+		{"no dnf section", postgresqlTool(), platform.ManagerDNF, "16", "", false},
+		{"dnf template", nativeTool(), platform.ManagerDNF, "9", "valkey9", true},
+		{"pacman without versioned package", nativeTool(), platform.ManagerPacman, "9", "", false},
 		{"minor version", postgresqlTool(), platform.ManagerAPT, "16.4", "", false},
 		{"empty major", postgresqlTool(), platform.ManagerAPT, "", "", false},
 		{"injection", postgresqlTool(), platform.ManagerAPT, "16 ; rm", "", false},

@@ -1,5 +1,11 @@
 # Verified 2026-11-16: apt package with apt-cache policy on Debian 13
 # (trixie); brew formula with the formulae.brew.sh API (HTTP 200).
+#
+# dnf: verified 2026-12-05 with dnf repoquery on Fedora 45 (fedora and updates
+# repositories): there is no "wget" package any more; wget2-wget 2.3.0-3.fc45
+# provides /usr/bin/wget (wget2 under the wget name).
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core and extra
+# repositories): wget 1.25.0-6.
 
 [tool]
 id = "wget"
@@ -13,6 +19,12 @@ command = "wget"
 default = "latest"
 
 [apt]
+package = "wget"
+
+[dnf]
+package = "wget2-wget"
+
+[pacman]
 package = "wget"
 
 [brew]

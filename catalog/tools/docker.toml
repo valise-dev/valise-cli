@@ -16,6 +16,15 @@
 # employees and less than $10 million in annual revenue); larger companies
 # need a paid subscription (https://docs.docker.com/subscription/desktop-license/,
 # checked 2026-11-16). It runs its engine itself, so there is no brew service.
+#
+# dnf: verified 2026-12-05 with dnf repoquery on Fedora 45 (fedora and updates
+# repositories): Fedora ships the engine as moby-engine 29.10.1-1.fc45 (it
+# requires docker-cli), unit docker.service in its file list. Docker's own
+# Fedora repository is not used: third-party repositories are apt-only (ADR
+# 0003).
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core and extra
+# repositories): docker 1:29.10.1-1, unit docker.service in its file list
+# (pacman -Fl).
 
 [tool]
 id = "docker"
@@ -36,6 +45,14 @@ package = "docker-ce"
 latest = "repo"
 distro = "docker.io"
 repo = "docker"
+
+[dnf]
+package = "moby-engine"
+service = "docker"
+
+[pacman]
+package = "docker"
+service = "docker"
 
 [brew]
 formula = "docker-desktop"

@@ -4,6 +4,11 @@
 # repository has no packages for the release; verified 2026-11-20 with
 # apt-cache policy on Debian 13 (trixie): gh 2.46.0-3.
 # brew: formula verified 2026-11-16 with the formulae.brew.sh API (HTTP 200).
+#
+# dnf: verified 2026-12-05 with dnf repoquery on Fedora 45 (fedora and updates
+# repositories): gh 2.104.0-1.fc45.
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core and extra
+# repositories): the package is github-cli (2.106.1-1); there is no "gh".
 
 [tool]
 id = "gh"
@@ -21,6 +26,12 @@ package = "gh"
 latest = "repo"
 distro = "gh"
 repo = "github-cli"
+
+[dnf]
+package = "gh"
+
+[pacman]
+package = "github-cli"
 
 [brew]
 formula = "gh"

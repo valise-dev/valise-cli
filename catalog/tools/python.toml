@@ -2,6 +2,11 @@
 # apt-cache policy; brew formula python@3.13 with the formulae.brew.sh API
 # (HTTP 200). python@3.14 also exists in brew; python@3.13 is kept to match
 # the spec and the Debian 13 system version.
+#
+# dnf: verified 2026-12-05 with dnf repoquery on Fedora 45 (fedora and updates
+# repositories): python3 3.15.2-1.fc45.
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core and extra
+# repositories): python 3.14.10-1 (it provides /usr/bin/python3).
 
 [tool]
 id = "python"
@@ -16,6 +21,12 @@ default = "system"
 
 [apt]
 package = "python3"
+
+[dnf]
+package = "python3"
+
+[pacman]
+package = "python"
 
 [brew]
 formula = "python@3.13"

@@ -1,5 +1,10 @@
 # Verified 2026-11-16: apt package with apt-cache policy on Debian 13
 # (trixie); brew formula with the formulae.brew.sh API (HTTP 200).
+#
+# dnf: verified 2026-12-05 with dnf repoquery on Fedora 45 (fedora and updates
+# repositories): zsh 5.9.2-3.fc45.
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core and extra
+# repositories): zsh 5.9.2-1.
 
 [tool]
 id = "zsh"
@@ -13,6 +18,12 @@ command = "zsh"
 default = "latest"
 
 [apt]
+package = "zsh"
+
+[dnf]
+package = "zsh"
+
+[pacman]
 package = "zsh"
 
 [brew]

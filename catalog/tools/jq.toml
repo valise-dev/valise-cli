@@ -1,5 +1,10 @@
 # Verified 2026-11-16: apt package with apt-cache policy on Debian 13
 # (trixie); brew formula with the formulae.brew.sh API (HTTP 200).
+#
+# dnf: verified 2026-12-05 with dnf repoquery on Fedora 45 (fedora and updates
+# repositories): jq 1.8.2-5.fc45.
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core and extra
+# repositories): jq 1.8.2-1.
 
 [tool]
 id = "jq"
@@ -13,6 +18,12 @@ command = "jq"
 default = "latest"
 
 [apt]
+package = "jq"
+
+[dnf]
+package = "jq"
+
+[pacman]
 package = "jq"
 
 [brew]

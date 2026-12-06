@@ -14,6 +14,18 @@
 #
 # No tool.command: on Debian the server programs are not in PATH, and psql
 # also comes with the client package alone.
+#
+# dnf: verified 2026-12-05 with dnf repoquery on Fedora 45 (fedora and updates
+# repositories): postgresql-server 18.3-12.fc45, unit postgresql.service in
+# its file list. postgresql16-server and postgresql17-server also exist, but
+# conflict with postgresql-server and there is no postgresql18-server, so
+# there is no dnf.versioned: a major other than 18 is a plan error.
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core and extra
+# repositories): postgresql 18.7-1, unit postgresql.service in its file list
+# (pacman -Fl).
+# No service with dnf nor pacman: unlike Debian's package, neither creates the
+# database cluster, so the unit fails to start until it is initialised by hand
+# (postgresql-setup --initdb on Fedora, initdb as user postgres on Arch).
 
 [tool]
 id = "postgresql"
@@ -34,6 +46,14 @@ brew = "{formula}"
 package = "postgresql"
 versioned = "postgresql-{major}"
 repo = "pgdg"
+
+[dnf]
+package = "postgresql-server"
+no_service_reason = "initialise the cluster with 'sudo postgresql-setup --initdb' first, then enable postgresql with systemctl"
+
+[pacman]
+package = "postgresql"
+no_service_reason = "initialise the cluster as the postgres user with 'initdb -D /var/lib/postgres/data' first, then enable postgresql with systemctl"
 
 [brew]
 formula = "postgresql@18"

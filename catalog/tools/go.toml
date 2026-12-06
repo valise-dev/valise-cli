@@ -2,6 +2,11 @@
 # with apt-cache policy; trixie-backports has 1.27. Brew formula go (1.27.4)
 # with the formulae.brew.sh API (HTTP 200); go@1.24 and go@1.25 also exist in
 # brew. Go releases are 1.x minors, so there is no per-major versioning.
+#
+# dnf: verified 2026-12-05 with dnf repoquery on Fedora 45 (fedora and updates
+# repositories): golang 1.27.4-2.fc45.
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core and extra
+# repositories): go 2:1.27.4-1.
 
 [tool]
 id = "go"
@@ -16,6 +21,12 @@ default = "system"
 
 [apt]
 package = "golang-go"
+
+[dnf]
+package = "golang"
+
+[pacman]
+package = "go"
 
 [brew]
 formula = "go"

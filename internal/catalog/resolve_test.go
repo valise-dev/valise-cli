@@ -11,6 +11,13 @@ import (
 	"github.com/valise-dev/valise-cli/internal/platform"
 )
 
+// Notes of the [dnf] and [pacman] sections of the embedded catalog.
+const (
+	fedoraNodeNote  = "On Fedora, \"latest\" and \"system\" install the default nodejs package, which can be older than the LTS release; ask for \"lts\" or a major version for a newer one."
+	fedoraRedisNote = "Fedora ships Valkey, a Redis-compatible fork, instead of Redis: valise installs valkey and its valkey service. The redis-server and redis-cli names come with valkey-compat-redis."
+	archRedisNote   = "Arch Linux ships Valkey, a Redis-compatible fork, instead of Redis: valise installs valkey, which also provides redis-server and the redis service."
+)
+
 func embeddedCatalog(t *testing.T) *catalog.Catalog {
 	t.Helper()
 	c, err := catalogfile.Load(catalogdata.FS())
@@ -27,7 +34,10 @@ var (
 	noRelease = catalog.Target{Manager: platform.ManagerAPT, OS: platform.OSLinux}
 	macOS     = catalog.Target{Manager: platform.ManagerBrew, OS: platform.OSDarwin}
 	brewLnx   = catalog.Target{Manager: platform.ManagerBrew, OS: platform.OSLinux}
-	fedora    = catalog.Target{Manager: platform.ManagerDNF, OS: platform.OSLinux, Codename: "f41"}
+	fedora    = catalog.Target{Manager: platform.ManagerDNF, OS: platform.OSLinux}
+	arch      = catalog.Target{Manager: platform.ManagerPacman, OS: platform.OSLinux}
+	pacmanMac = catalog.Target{Manager: platform.ManagerPacman, OS: platform.OSDarwin}
+	yum       = catalog.Target{Manager: platform.ManagerYum, OS: platform.OSLinux}
 )
 
 func latest() catalog.Request { return catalog.Request{Kind: catalog.RequestLatest} }
@@ -44,8 +54,10 @@ func withService(r catalog.Request) catalog.Request {
 // wantStep is the part of a Step a test checks; the repository is checked
 // by id, URIs and suite.
 type wantStep struct {
-	pkg     string
-	minor   string
+	pkg   string
+	minor string
+	// version is the expected Step.VersionPrefix (dnf, pacman).
+	version string
 	cask    bool
 	service string
 	repo    string
@@ -63,6 +75,9 @@ func checkStep(t *testing.T, got catalog.Step, id string, target catalog.Target,
 	if got.Package != want.pkg || got.MinorPrefix != want.minor || got.Cask != want.cask || got.Service != want.service {
 		t.Errorf("package, minor prefix, cask, service = %q, %q, %v, %q; want %q, %q, %v, %q",
 			got.Package, got.MinorPrefix, got.Cask, got.Service, want.pkg, want.minor, want.cask, want.service)
+	}
+	if got.VersionPrefix != want.version {
+		t.Errorf("version prefix = %q, want %q", got.VersionPrefix, want.version)
 	}
 	if !slices.Equal(got.Warnings, want.warnings) {
 		t.Errorf("warnings = %q, want %q", got.Warnings, want.warnings)
@@ -149,6 +164,29 @@ func TestResolveEmbedded(t *testing.T) {
 		{"brew docker is a cask", "docker", catalog.Request{}, macOS, wantStep{pkg: "docker-desktop", cask: true}},
 		{"brew docker system", "docker", system(), macOS, wantStep{pkg: "docker-desktop", cask: true}},
 		{"brew python", "python", system(), macOS, wantStep{pkg: "python@3.13"}},
+
+		{"dnf node default", "node", catalog.Request{}, fedora, wantStep{pkg: "nodejs", warnings: []string{fedoraNodeNote}}},
+		{"dnf node system", "node", system(), fedora, wantStep{pkg: "nodejs", warnings: []string{fedoraNodeNote}}},
+		{"dnf node lts", "node", lts(), fedora, wantStep{pkg: "nodejs26-bin", version: "26"}},
+		{"dnf node major", "node", prefix("24"), fedora, wantStep{pkg: "nodejs24-bin", version: "24"}},
+		{"dnf node minor is checked, not pinned", "node", prefix("24.22"), fedora,
+			wantStep{pkg: "nodejs24-bin", version: "24.22"}},
+		{"dnf postgresql major without versioned package", "postgresql", prefix("18"), fedora,
+			wantStep{pkg: "postgresql-server", version: "18"}},
+		{"dnf docker service", "docker", withService(catalog.Request{}), fedora,
+			wantStep{pkg: "moby-engine", service: "docker"}},
+		{"dnf docker system needs no repo", "docker", system(), fedora, wantStep{pkg: "moby-engine"}},
+		{"dnf redis service is valkey", "redis", withService(latest()), fedora,
+			wantStep{pkg: "valkey", service: "valkey", warnings: []string{fedoraRedisNote}}},
+		{"pacman redis is valkey", "redis", latest(), arch, wantStep{pkg: "valkey", warnings: []string{archRedisNote}}},
+		{"dnf gh from the distribution", "gh", latest(), fedora, wantStep{pkg: "gh"}},
+		{"dnf wget", "wget", catalog.Request{}, fedora, wantStep{pkg: "wget2-wget"}},
+		{"pacman node lts without versioned package", "node", lts(), arch, wantStep{pkg: "nodejs", version: "26"}},
+		{"pacman node patch", "node", prefix("26.14.0"), arch, wantStep{pkg: "nodejs", version: "26.14.0"}},
+		{"pacman gh", "gh", catalog.Request{}, arch, wantStep{pkg: "github-cli"}},
+		{"pacman nginx service", "nginx", withService(catalog.Request{}), arch, wantStep{pkg: "nginx", service: "nginx"}},
+		{"pacman build-essential", "build-essential", catalog.Request{}, arch, wantStep{pkg: "base-devel"}},
+		{"pacman python", "python", catalog.Request{}, arch, wantStep{pkg: "python"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -186,7 +224,23 @@ func TestResolveEmbeddedErrors(t *testing.T) {
 		{"apt only on brew", "build-essential", catalog.Request{}, macOS, catalog.ErrUnavailable,
 			"build-essential is not available with brew on this platform"},
 		{"cask on linux", "docker", latest(), brewLnx, catalog.ErrUnavailable, "docker is not available with brew on this platform"},
-		{"unsupported manager", "git", latest(), fedora, catalog.ErrUnavailable, "git is not available with dnf on this platform"},
+		{"unsupported manager", "git", latest(), yum, catalog.ErrUnavailable, "git is not available with yum on this platform"},
+		{"no dnf section", "build-essential", catalog.Request{}, fedora, catalog.ErrUnavailable,
+			"build-essential is not available with dnf on this platform"},
+		{"repository-only tool on dnf", "vscode", latest(), fedora, catalog.ErrUnavailable,
+			"vscode is not available with dnf on this platform"},
+		{"repository-only tool on pacman", "vscode", system(), arch, catalog.ErrUnavailable,
+			"vscode is not available with pacman on this platform"},
+		{"pacman is a Linux manager", "git", latest(), pacmanMac, catalog.ErrUnavailable,
+			"git is not available with pacman on this platform"},
+		{"dnf without a ready service", "postgresql", withService(latest()), fedora, catalog.ErrNoService,
+			"postgresql has no service to enable with dnf: initialise the cluster with 'sudo postgresql-setup --initdb' " +
+				"first, then enable postgresql with systemctl"},
+		{"pacman without a ready service", "postgresql", withService(prefix("18")), arch, catalog.ErrNoService,
+			"postgresql has no service to enable with pacman: initialise the cluster as the postgres user with " +
+				"'initdb -D /var/lib/postgres/data' first, then enable postgresql with systemctl"},
+		{"dnf prefix on a tool without majors", "git", prefix("2"), fedora, catalog.ErrNoVersionPrefix,
+			`git does not support version prefixes; use "latest" or "system"`},
 		{"brew without the service", "docker", withService(latest()), macOS, catalog.ErrNoService,
 			"docker has no service to enable with brew"},
 		{"repo without the release", "postgresql", prefix("16"), bullseye, catalog.ErrRepoRelease, "pgdg has no packages for bullseye"},
