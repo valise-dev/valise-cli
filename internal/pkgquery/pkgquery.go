@@ -49,19 +49,26 @@ type SystemRunner interface {
 	LookRootProgram(name string) (string, error)
 }
 
+// QuerySystem runs the programs of the package managers and reads the
+// directories of their package lists. platform.OSSystem implements it.
+type QuerySystem interface {
+	SystemRunner
+	DirReader
+}
+
 // For returns the Querier of the package manager of p, which runs its
-// programs with r.
-func For(r SystemRunner, p platform.Platform) plan.Querier {
+// programs and reads its package lists with sys.
+func For(sys QuerySystem, p platform.Platform) plan.Querier {
 	pm := p.PackageManager
 	switch pm.Name {
 	case platform.ManagerAPT:
-		return APT{Runner: r}
+		return APT{Runner: sys, Lists: sys}
 	case platform.ManagerDNF:
-		return DNF{Runner: r, Arch: platform.RPMArch(p.Arch)}
+		return DNF{Runner: sys, Arch: platform.RPMArch(p.Arch)}
 	case platform.ManagerPacman:
-		return Pacman{Runner: r}
+		return Pacman{Runner: sys}
 	case platform.ManagerBrew:
-		return Brew{Runner: r, Path: pm.Path}
+		return Brew{Runner: sys, Path: pm.Path}
 	}
 	return unsupported{name: pm.Name}
 }

@@ -2,11 +2,14 @@ package pkgquery
 
 import (
 	"errors"
+	"io/fs"
 	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/valise-dev/valise-cli/internal/plan"
@@ -36,6 +39,18 @@ type fakeRunner struct {
 	inSystem map[string]string
 	replies  map[string]reply
 	calls    *[]call
+	// files are the files of the machine, at their paths without the
+	// leading '/', for ReadDir; dirErr, when set, is the error of every
+	// ReadDir.
+	files  fstest.MapFS
+	dirErr error
+}
+
+func (f fakeRunner) ReadDir(path string) ([]fs.DirEntry, error) {
+	if f.dirErr != nil {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: f.dirErr}
+	}
+	return fs.ReadDir(f.files, strings.TrimPrefix(path, "/"))
 }
 
 func (f fakeRunner) LookRootProgram(name string) (string, error) {
@@ -327,7 +342,7 @@ func TestFor(t *testing.T) {
 	on := func(name platform.ManagerName, path string) platform.Platform {
 		return platform.Platform{Arch: "arm64", PackageManager: platform.PackageManager{Name: name, Path: path}}
 	}
-	if q, ok := For(r, on(platform.ManagerAPT, "/usr/bin/apt-get")).(APT); !ok || q.Runner == nil {
+	if q, ok := For(r, on(platform.ManagerAPT, "/usr/bin/apt-get")).(APT); !ok || q.Runner == nil || q.Lists == nil {
 		t.Errorf("For(apt) = %T, want APT", q)
 	}
 	if q, ok := For(r, on(platform.ManagerDNF, "/usr/bin/dnf")).(DNF); !ok || q.Runner == nil || q.Arch != "aarch64" {
@@ -341,6 +356,43 @@ func TestFor(t *testing.T) {
 	}
 	if _, err := For(r, on(platform.ManagerZypper, "/usr/bin/zypper")).Available([]plan.Query{{Name: "git"}}); err == nil {
 		t.Error("For(zypper).Available error = nil, want an error")
+	}
+}
+
+func TestAPTIndexEmpty(t *testing.T) {
+	t.Parallel()
+	list := func(names ...string) fstest.MapFS {
+		files := fstest.MapFS{}
+		for _, n := range names {
+			files["var/lib/apt/lists/"+n] = &fstest.MapFile{}
+		}
+		return files
+	}
+	tests := []struct {
+		name  string
+		lists DirReader
+		want  bool
+	}{
+		{name: "lists of a Debian mirror", want: false, lists: fakeRunner{files: list(
+			"deb.debian.org_debian_dists_trixie_InRelease",
+			"deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages.lz4",
+			"lock", "partial/x")}},
+		{name: "uncompressed list", want: false, lists: fakeRunner{files: list(
+			"archive.ubuntu.com_ubuntu_dists_noble_main_binary-amd64_Packages")}},
+		{name: "lists removed", want: true, lists: fakeRunner{files: list("lock", "partial/x")}},
+		{name: "release files only", want: true, lists: fakeRunner{files: list(
+			"deb.debian.org_debian_dists_trixie_InRelease")}},
+		{name: "no lists directory", want: true, lists: fakeRunner{}},
+		{name: "unreadable lists directory", want: false, lists: fakeRunner{dirErr: syscall.EACCES}},
+		{name: "no way to read it", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := (APT{Lists: tt.lists}).IndexEmpty(); got != tt.want {
+				t.Errorf("IndexEmpty = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

@@ -33,6 +33,9 @@ type System interface {
 	// shell, and returns its standard output. A relative name is rejected so
 	// PATH is never searched.
 	Output(name string, args ...string) ([]byte, error)
+	// Getenv returns the value of the environment variable key of the
+	// process, empty when it is not set.
+	Getenv(key string) string
 }
 
 // commandTimeout bounds how long Output waits for a program.
@@ -68,6 +71,16 @@ func (OSSystem) LookPath(name string) (string, error) {
 // Stat describes the file at path with os.Stat.
 func (OSSystem) Stat(path string) (fs.FileInfo, error) {
 	return os.Stat(path)
+}
+
+// Getenv returns the value of the environment variable key with os.Getenv.
+func (OSSystem) Getenv(key string) string {
+	return os.Getenv(key)
+}
+
+// ReadDir lists the directory at path with os.ReadDir, sorted by name.
+func (OSSystem) ReadDir(path string) ([]fs.DirEntry, error) {
+	return os.ReadDir(path)
 }
 
 // Lstat describes the file at path with os.Lstat: a symbolic link is

@@ -24,6 +24,22 @@ type Querier interface {
 	Available(queries []Query) (map[Query][]Available, error)
 }
 
+// IndexChecker is implemented by a Querier whose package manager reads
+// package lists downloaded beforehand, which may be missing: apt has none
+// on a fresh Debian or Ubuntu image, or after they were removed to make an
+// image smaller, until apt-get update downloads them.
+type IndexChecker interface {
+	// IndexEmpty reports whether the package lists are known to be
+	// missing, so that the package manager offers no package at all. It
+	// is false when that cannot be told.
+	IndexEmpty() bool
+}
+
+// emptyAPTListsHint is the error Verify adds when apt does not offer a
+// package and its package lists are empty. plan only reads them, and
+// never updates them.
+const emptyAPTListsHint = "the apt package lists are empty; run 'sudo apt-get update' first"
+
 // Query names one package to look up.
 type Query struct {
 	// Name is the apt, dnf or pacman package, or the brew formula or cask.
@@ -97,7 +113,10 @@ const minorChoices = 10
 //     for each package asked with a version (Package.VersionPrefix), and
 //     with pacman for every package, which are errors (uncheckedPackages);
 //   - with pacman, an error for a package pacman.conf ignores
-//     (Available.Blocked).
+//     (Available.Blocked);
+//   - with apt, one more error when a package is not offered and q is an
+//     IndexChecker that finds the package lists empty: they must be
+//     downloaded with apt-get update first.
 //
 // With apt, a package that needs a third-party repository is checked only
 // when the repository is already configured: when one of the versions
@@ -131,17 +150,23 @@ func Verify(p Plan, q Querier) (Plan, manifest.Issues) {
 	repoURIs := repoURIsByTool(p.Repos)
 	var issues manifest.Issues
 	dropped := map[string]bool{}
+	notOffered := false
 	packages := make([]Package, 0, len(p.Packages))
 	for _, pkg := range p.Packages {
 		uris, needsRepo := repoURIs[pkg.ToolID]
-		check, problem := checkPackage(p.Target.Manager, pkg, offered[pkg.query()], uris, needsRepo)
+		pkgOffered := offered[pkg.query()]
+		check, problem := checkPackage(p.Target.Manager, pkg, pkgOffered, uris, needsRepo)
 		if problem != nil {
 			issues = append(issues, *problem)
 			dropped[pkg.ToolID] = true
+			notOffered = notOffered || len(pkgOffered) == 0
 			continue
 		}
 		pkg.Check = check
 		packages = append(packages, pkg)
+	}
+	if notOffered && p.Target.Manager == platform.ManagerAPT && indexEmpty(q) {
+		issues = append(issues, manifest.Issue{Severity: manifest.Error, Path: "tools", Message: emptyAPTListsHint})
 	}
 
 	out := p
@@ -156,6 +181,13 @@ func Verify(p Plan, q Querier) (Plan, manifest.Issues) {
 	}
 	out.Install = installCommands(p.Target.Manager, out.Packages)
 	return out, issues
+}
+
+// indexEmpty reports whether q knows that the package lists it reads are
+// missing.
+func indexEmpty(q Querier) bool {
+	c, ok := q.(IndexChecker)
+	return ok && c.IndexEmpty()
 }
 
 // uncheckedPackages returns the errors of the packages of p that must not

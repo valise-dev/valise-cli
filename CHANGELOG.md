@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A container running on a WSL2 host (Docker, Podman, systemd-nspawn) is no
+  longer reported as WSL, so the plan no longer says "on WSL" nor suggests
+  editing `/etc/wsl.conf` there.
+- When the apt package lists are empty, as on a fresh Debian or Ubuntu image
+  or after `rm -rf /var/lib/apt/lists/*`, `valise plan` and `valise unpack`
+  now add one error saying so: "the apt package lists are empty; run
+  'sudo apt-get update' first".
+
 ## [0.1.0] - 2026-12-06
 
 First release: the minimum useful product. `valise` reads a `valise.toml`,
