@@ -405,7 +405,8 @@ func TestPlan(t *testing.T) {
 
 func TestPlanRuntimeErrors(t *testing.T) {
 	t.Parallel()
-	const hint = "hint: valise supports Debian-based Linux with apt and macOS with Homebrew; " +
+	const hint = "hint: valise supports Debian-based Linux with apt, Fedora with dnf, Arch-based Linux with pacman " +
+		"and macOS with Homebrew; " +
 		"'valise check' still validates the file\n"
 	missing := filepath.Join(t.TempDir(), "missing.toml")
 	tests := []struct {
@@ -424,7 +425,7 @@ func TestPlanRuntimeErrors(t *testing.T) {
 		},
 		{
 			name:       "unsupported platform",
-			deps:       dependencies{catalog: loadCatalog, platform: fixedPlatform(fedora)},
+			deps:       dependencies{catalog: loadCatalog, platform: fixedPlatform(rocky)},
 			wantStderr: "valise: cannot plan for this machine: no supported package manager found (found: dnf)\n" + hint,
 		},
 		{
@@ -532,4 +533,121 @@ func TestPlanHelp(t *testing.T) {
 	}
 	assertContains(t, "stdout", r.stdout, "without changing anything", "Exit status is 0", "3 when", "--file",
 		"--no-verify", "apt-cache madison")
+}
+
+var (
+	fedora45 = platform.Platform{
+		OS: platform.OSLinux, Arch: "amd64", Systemd: true,
+		Distro:         platform.Distro{ID: "fedora", Name: "Fedora Linux", VersionID: "45"},
+		PackageManager: platform.PackageManager{Name: platform.ManagerDNF, Path: "/usr/bin/dnf", Supported: true},
+	}
+	archWSL = platform.Platform{
+		OS: platform.OSLinux, Arch: "amd64", WSL: true,
+		Distro:         platform.Distro{ID: "arch", Name: "Arch Linux"},
+		PackageManager: platform.PackageManager{Name: platform.ManagerPacman, Path: "/usr/bin/pacman", Supported: true},
+	}
+)
+
+const nativeManifest = `[valise]
+schema = 1
+
+[tools]
+node = "lts"
+git = "latest"
+postgresql = "17"
+vscode = "latest"
+
+[tools.redis]
+service = true
+`
+
+func TestPlanNative(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		platform   platform.Platform
+		offered    map[plan.Query][]plan.Available
+		wantStdout []string
+		wantStderr []string
+	}{
+		{
+			name:     "fedora",
+			platform: fedora45,
+			offered: map[plan.Query][]plan.Available{
+				{Name: "git"}:               {{Version: "2.56.1-1.fc45", Source: "updates"}},
+				{Name: "nodejs26-bin"}:      {{Version: "1:26.3.1-5.fc45", Source: "fedora"}},
+				{Name: "postgresql-server"}: {{Version: "18.3-12.fc45", Source: "fedora"}},
+				{Name: "valkey"}:            {{Version: "9.1.4-1.fc45", Source: "updates"}},
+			},
+			wantStdout: []string{
+				"Plan for Fedora Linux 45, dnf, systemd",
+				"",
+				"Packages:",
+				"  sudo dnf install -y --setopt=install_weak_deps=False -- git nodejs26-bin valkey",
+				"  git           2.56.1-1.fc45",
+				"  nodejs26-bin  1:26.3.1-5.fc45",
+				"  valkey        9.1.4-1.fc45",
+				"",
+				"Services:",
+				"  sudo systemctl enable --now valkey",
+				"",
+				"Nothing was changed. Fix the errors of this plan before applying it with 'valise unpack'.",
+			},
+			wantStderr: []string{
+				"warning: tools.redis: Fedora ships Valkey, a Redis-compatible fork, instead of Redis: valise installs " +
+					"valkey and its valkey service. The redis-server and redis-cli names come with valkey-compat-redis.",
+				"error: tools.vscode: vscode is not available with dnf on this platform",
+				"error: tools.postgresql: no 17 version of postgresql-server is available; dnf offers 18.3 " +
+					"and valise cannot pin another version with dnf",
+				"the plan has 2 errors, 1 warning",
+			},
+		},
+		{
+			name:     "arch on WSL without systemd",
+			platform: archWSL,
+			offered: map[plan.Query][]plan.Available{
+				{Name: "git"}:        {{Version: "2.56.1-1", Source: "extra"}},
+				{Name: "nodejs"}:     {{Version: "26.14.0-1", Source: "extra"}},
+				{Name: "postgresql"}: {{Version: "18.7-1", Source: "extra"}},
+			},
+			wantStdout: []string{
+				"Plan for Arch Linux on WSL, pacman, no systemd",
+				"",
+				"Packages:",
+				"  sudo pacman -S --needed --noconfirm -- git nodejs",
+				"  git     2.56.1-1",
+				"  nodejs  26.14.0-1",
+				"",
+				"Nothing was changed. Fix the errors of this plan before applying it with 'valise unpack'.",
+			},
+			wantStderr: []string{
+				"warning: tools.redis: Arch Linux ships Valkey, a Redis-compatible fork, instead of Redis: valise " +
+					"installs valkey, which also provides redis-server and the redis service.",
+				"warning: tools.redis.service: systemd is not running, so valkey is not enabled; turn systemd on in " +
+					"/etc/wsl.conf ([boot] systemd=true), restart WSL and run: sudo systemctl enable --now valkey",
+				"error: tools.vscode: vscode is not available with pacman on this platform",
+				"error: tools.postgresql: no 17 version of postgresql is available; pacman offers 18.7 " +
+					"and valise cannot pin another version with pacman",
+				"error: tools.redis: package valkey is not available in the pacman repositories; valise reads the " +
+					"pacman sync databases; if the package should exist, update the system with 'sudo pacman -Syu' first",
+				"the plan has 3 errors, 2 warnings",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeManifest(t, "valise.toml", nativeManifest)
+			r := runWith(t, planDeps(tt.platform, fakePackages{offered: tt.offered}), "plan", "-f", path)
+			if r.code != ExitPlanErrors {
+				t.Errorf("exit code = %d, want %d", r.code, ExitPlanErrors)
+			}
+			if want := lines(tt.wantStdout, path); r.stdout != want {
+				t.Errorf("stdout:\n%s\nwant:\n%s", r.stdout, want)
+			}
+			if want := lines(tt.wantStderr, path); r.stderr != want {
+				t.Errorf("stderr:\n%s\nwant:\n%s", r.stderr, want)
+			}
+		})
+	}
 }

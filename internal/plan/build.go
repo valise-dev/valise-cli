@@ -79,7 +79,7 @@ func (b *builder) addTool(id string, tool manifest.Tool) {
 	}
 	b.plan.Packages = append(b.plan.Packages, Package{
 		ToolID: id, Name: step.Package, Cask: step.Cask, MinorPrefix: step.MinorPrefix,
-		versionPath: catalogcheck.IssuePath(id, tool, nil),
+		VersionPrefix: step.VersionPrefix, versionPath: catalogcheck.IssuePath(id, tool, nil),
 	})
 	if step.Service != "" {
 		b.addService(id, step)
@@ -99,9 +99,9 @@ func (b *builder) addRepo(r catalog.ResolvedRepo, id string) {
 }
 
 // addService adds the service of step, or a warning when systemd is needed
-// and not running (catalog spec §7).
+// (apt, dnf, pacman) and not running (catalog spec §7).
 func (b *builder) addService(id string, step catalog.Step) {
-	if step.Manager == platform.ManagerAPT && !b.facts.Systemd {
+	if step.Manager.ManagesSystemdUnits() && !b.facts.Systemd {
 		b.problem(manifest.Warning, catalogcheck.ServicePath(id), noSystemdMessage(step.Service, b.facts.WSL))
 		return
 	}
@@ -110,9 +110,10 @@ func (b *builder) addService(id string, step catalog.Step) {
 	})
 }
 
-// serviceCommand enables and starts the service name.
+// serviceCommand enables and starts the service name: a systemd unit with
+// apt, dnf and pacman, a brew service with brew.
 func serviceCommand(manager platform.ManagerName, name string) Command {
-	if manager == platform.ManagerAPT {
+	if manager.ManagesSystemdUnits() {
 		return Command{Sudo: true, Argv: []string{"systemctl", "enable", "--now", name}}
 	}
 	return Command{Argv: []string{"brew", "services", "start", name}}
@@ -131,13 +132,31 @@ func noSystemdMessage(unit string, wsl bool) string {
 }
 
 // Install commands. Package and formula names never start with "-": the
-// catalog validates them.
+// catalog validates them. dnf and pacman also get "--" before the names.
+//
+//   - dnf install never removes installed packages without --allowerasing,
+//     and installs no weak dependencies (Recommends), like apt-get with
+//     --no-install-recommends.
+//   - pacman -S never refreshes the sync databases (that would be -Sy, a
+//     partial upgrade, which Arch does not support); --needed skips the
+//     packages already up to date, and --noconfirm answers the default to
+//     every question, which is "no" to removing a conflicting package.
 var (
 	aptUpdate       = []string{"apt-get", "update"}
 	aptInstall      = []string{"apt-get", "install", "-y", "--no-remove", "--no-install-recommends"}
+	dnfInstall      = []string{"dnf", "install", "-y", "--setopt=install_weak_deps=False", "--"}
+	pacmanInstall   = []string{"pacman", "-S", "--needed", "--noconfirm", "--"}
 	brewInstall     = []string{"brew", "install"}
 	brewInstallCask = []string{"brew", "install", "--cask"}
 )
+
+// rootInstall is the install command, run as root, of the Linux package
+// managers; brew has none.
+var rootInstall = map[platform.ManagerName][]string{
+	platform.ManagerAPT:    aptInstall,
+	platform.ManagerDNF:    dnfInstall,
+	platform.ManagerPacman: pacmanInstall,
+}
 
 // addCommands adds apt-get update, when repositories are added, and the
 // install commands of the packages.
@@ -149,8 +168,8 @@ func (b *builder) addCommands() {
 }
 
 // installCommands returns the commands that install packages with
-// manager: one for apt; for brew one for the formulae and one for the
-// casks.
+// manager: one for apt, dnf and pacman, run as root; for brew one for the
+// formulae and one for the casks.
 func installCommands(manager platform.ManagerName, packages []Package) []Command {
 	var names, casks []string
 	for _, p := range packages {
@@ -161,9 +180,9 @@ func installCommands(manager platform.ManagerName, packages []Package) []Command
 		}
 	}
 	var cmds []Command
-	if manager == platform.ManagerAPT {
+	if install, ok := rootInstall[manager]; ok {
 		if len(names) > 0 {
-			cmds = append(cmds, Command{Sudo: true, Argv: withNames(aptInstall, names)})
+			cmds = append(cmds, Command{Sudo: true, Argv: withNames(install, names)})
 		}
 		return cmds
 	}
@@ -176,8 +195,9 @@ func installCommands(manager platform.ManagerName, packages []Package) []Command
 	return cmds
 }
 
-// installName is the package as apt-get install takes it: the name, or
-// name=version when Verify chose the version of a minor prefix.
+// installName is the package as the install command takes it: the name,
+// or with apt name=version when Verify chose the version of a minor prefix
+// (only apt has MinorPrefix).
 func (p Package) installName() string {
 	if p.MinorPrefix != "" && p.Check.Status == Verified && p.Check.Version != "" {
 		return p.Name + "=" + p.Check.Version

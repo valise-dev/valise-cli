@@ -355,29 +355,48 @@ func TestBrewServicesService(t *testing.T) {
 	}
 }
 
+// onPlatform is an arm64 Linux platform with the package manager pm.
+func onPlatform(pm platform.PackageManager) platform.Platform {
+	return platform.Platform{OS: platform.OSLinux, Arch: "arm64", PackageManager: pm}
+}
+
 func TestMachineFor(t *testing.T) {
 	t.Parallel()
 	r := fakeRunner{onPath: map[string]string{"rg": "/usr/bin/rg"}}
-	apt := MachineFor(r, platform.PackageManager{Name: platform.ManagerAPT, Path: "/usr/bin/apt-get"}).(machine)
+	apt := MachineFor(r, onPlatform(platform.PackageManager{Name: platform.ManagerAPT, Path: "/usr/bin/apt-get"})).(machine)
 	if _, ok := apt.packages.(DPKG); !ok {
 		t.Errorf("apt packages = %T, want DPKG", apt.packages)
 	}
 	if _, ok := apt.services.(Systemd); !ok {
 		t.Errorf("apt services = %T, want Systemd", apt.services)
 	}
-	brew := MachineFor(r, platform.PackageManager{Name: platform.ManagerBrew, Path: brewPath}).(machine)
+	brew := MachineFor(r, onPlatform(platform.PackageManager{Name: platform.ManagerBrew, Path: brewPath})).(machine)
 	if b, ok := brew.packages.(Brew); !ok || b.Path != brewPath {
 		t.Errorf("brew packages = %+v, want Brew at %s", brew.packages, brewPath)
 	}
 	if s, ok := brew.services.(BrewServices); !ok || s.Path != brewPath {
 		t.Errorf("brew services = %+v, want BrewServices at %s", brew.services, brewPath)
 	}
-	dnf := MachineFor(r, platform.PackageManager{Name: platform.ManagerDNF})
-	if _, err := dnf.Installed([]plan.Query{{Name: "git"}}); err == nil {
-		t.Error("dnf Installed error = nil, want an error")
+	dnf := MachineFor(r, onPlatform(platform.PackageManager{Name: platform.ManagerDNF, Path: "/usr/bin/dnf"})).(machine)
+	if p, ok := dnf.packages.(RPM); !ok || p.Arch != "aarch64" {
+		t.Errorf("dnf packages = %+v, want RPM for aarch64", dnf.packages)
 	}
-	if _, err := dnf.Service("nginx"); err == nil {
-		t.Error("dnf Service error = nil, want an error")
+	if _, ok := dnf.services.(Systemd); !ok {
+		t.Errorf("dnf services = %T, want Systemd", dnf.services)
+	}
+	pacman := MachineFor(r, onPlatform(platform.PackageManager{Name: platform.ManagerPacman, Path: "/usr/bin/pacman"})).(machine)
+	if _, ok := pacman.packages.(Pacman); !ok {
+		t.Errorf("pacman packages = %T, want Pacman", pacman.packages)
+	}
+	if _, ok := pacman.services.(Systemd); !ok {
+		t.Errorf("pacman services = %T, want Systemd", pacman.services)
+	}
+	zypper := MachineFor(r, onPlatform(platform.PackageManager{Name: platform.ManagerZypper}))
+	if _, err := zypper.Installed([]plan.Query{{Name: "git"}}); err == nil {
+		t.Error("zypper Installed error = nil, want an error")
+	}
+	if _, err := zypper.Service("nginx"); err == nil {
+		t.Error("zypper Service error = nil, want an error")
 	}
 	if p, err := apt.LookPath("rg"); err != nil || p != "/usr/bin/rg" {
 		t.Errorf("LookPath(rg) = %q, %v; want /usr/bin/rg", p, err)

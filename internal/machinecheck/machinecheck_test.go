@@ -318,3 +318,29 @@ func TestInspectNothingToQuery(t *testing.T) {
 		t.Errorf("InstalledErr = %v, queries = %v; want no query", s.InstalledErr, m.queries)
 	}
 }
+
+// TestVersionMatchesNative checks versions as rpm and pacman print them,
+// with epoch and release.
+func TestVersionMatchesNative(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		version, prefix string
+		want            bool
+	}{
+		{"1:22.23.1-4.fc45", "22", true},
+		{"1:22.23.1-4.fc45", "22.23", true},
+		{"1:22.23.1-4.fc45", "22.23.1", true},
+		{"1:22.23.1-4.fc45", "2", false},
+		{"1:22.23.1-4.fc45", "22.2", false},
+		{"18.3-12.fc45", "18", true},
+		{"18.3-12.fc45", "18.3.12", false},
+		{"2:1.27.4-1", "1.27", true},
+		{"26.14.0-1", "26.1", false},
+		{"5-3", "5.3", false},
+	}
+	for _, tt := range tests {
+		if got := versionMatches(tt.version, tt.prefix); got != tt.want {
+			t.Errorf("versionMatches(%q, %q) = %v, want %v", tt.version, tt.prefix, got, tt.want)
+		}
+	}
+}

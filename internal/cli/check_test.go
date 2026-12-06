@@ -57,9 +57,10 @@ var (
 		Distro:         platform.Distro{ID: "macos", Name: "macOS"},
 		PackageManager: platform.PackageManager{Name: platform.ManagerBrew, Path: "/opt/homebrew/bin/brew", Supported: true},
 	}
-	fedora = platform.Platform{
+	// rocky has dnf, which valise only uses on Fedora.
+	rocky = platform.Platform{
 		OS: platform.OSLinux, Arch: "amd64",
-		Distro: platform.Distro{ID: "fedora", Name: "Fedora Linux"},
+		Distro: platform.Distro{ID: "rocky", IDLike: []string{"rhel", "centos", "fedora"}, Name: "Rocky Linux"},
 		Others: []platform.PackageManager{{Name: platform.ManagerDNF, Path: "/usr/bin/dnf"}},
 	}
 )
@@ -175,7 +176,7 @@ func TestCheckTools(t *testing.T) {
 		},
 		{
 			name:       "unsupported platform is not compared",
-			platform:   fixedPlatform(fedora),
+			platform:   fixedPlatform(rocky),
 			content:    "[tools]\ngit = \"latest\"\n",
 			wantCode:   ExitOK,
 			wantStdout: []string{"{file} is valid"},
@@ -185,7 +186,7 @@ func TestCheckTools(t *testing.T) {
 		},
 		{
 			name:     "unsupported platform keeps the catalog errors",
-			platform: fixedPlatform(fedora),
+			platform: fixedPlatform(rocky),
 			content:  "[tools]\nnodejs = \"latest\"\n",
 			wantCode: ExitInvalidManifest,
 			wantStderr: []string{
@@ -554,4 +555,82 @@ func TestRun(t *testing.T) {
 		t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, ExitOK, stderr.String())
 	}
 	assertContains(t, "stdout", stdout.String(), "postgresql")
+}
+
+// TestCheckNative compares Fedora and Arch machines with the embedded
+// catalog: versions of rpm and pacman, with epoch and release, match a
+// numeric version, and services are systemd units.
+func TestCheckNative(t *testing.T) {
+	t.Parallel()
+	const content = "[valise]\nschema = 1\n\n[tools]\nnode = \"lts\"\ngo = \"latest\"\n\n[tools.nginx]\nservice = true\n"
+	tests := []struct {
+		name       string
+		platform   platform.Platform
+		installed  map[plan.Query]string
+		wantCode   int
+		wantStdout []string
+		wantStderr []string
+	}{
+		{
+			name:     "fedora matches",
+			platform: fedora45,
+			installed: map[plan.Query]string{
+				{Name: "nodejs26-bin"}: "1:26.3.1-5.fc45", {Name: "golang"}: "1.27.4-2.fc45", {Name: "nginx"}: "2:1.30.8-2.fc45",
+			},
+			wantCode: ExitOK,
+			wantStdout: []string{
+				"{file} is valid",
+				"",
+				"Tools:",
+				"  go     ok (1.27.4-2.fc45)",
+				"  nginx  ok (2:1.30.8-2.fc45)",
+				"  node   ok (1:26.3.1-5.fc45)",
+				"",
+				"Services:",
+				"  nginx  ok (nginx: enabled, active)",
+				"",
+				"This machine matches the file.",
+			},
+		},
+		{
+			name:     "arch without systemd, another major",
+			platform: archWSL,
+			installed: map[plan.Query]string{
+				{Name: "nodejs"}: "1:27.0.0-1", {Name: "nginx"}: "1.30.8-1",
+			},
+			wantCode: ExitMachineDiffers,
+			wantStdout: []string{
+				"{file} is valid",
+				"",
+				"Tools:",
+				"  go     missing (package go)",
+				"  nginx  ok (1.30.8-1)",
+				"  node   different version: requested lts (26), installed 1:27.0.0-1",
+				"",
+				"This machine differs from the file: 2 tools.",
+			},
+			wantStderr: []string{"warning: systemd is not running, so services are not compared: nginx"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeManifest(t, "valise.toml", content)
+			machine := fakeMachine{
+				installed: tt.installed,
+				services:  map[string]machinecheck.ServiceState{"nginx": {Enabled: true, Running: true, Detail: "enabled, active"}},
+			}
+			r := runWith(t, dependencies{catalog: loadCatalog, platform: fixedPlatform(tt.platform), machine: machineOf(machine)},
+				"check", "-f", path)
+			if r.code != tt.wantCode {
+				t.Errorf("exit code = %d, want %d", r.code, tt.wantCode)
+			}
+			if want := lines(tt.wantStdout, path); r.stdout != want {
+				t.Errorf("stdout:\n%s\nwant:\n%s", r.stdout, want)
+			}
+			if want := lines(tt.wantStderr, path); r.stderr != want {
+				t.Errorf("stderr:\n%s\nwant:\n%s", r.stderr, want)
+			}
+		})
+	}
 }

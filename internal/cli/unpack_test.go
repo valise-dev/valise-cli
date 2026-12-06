@@ -1917,6 +1917,34 @@ func TestUnpackSignalAtPrompt(t *testing.T) {
 	}
 }
 
+func TestInstallHint(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		cmd  plan.Command
+		want string
+	}{
+		{"pacman install", plan.Command{Sudo: true, Argv: []string{"pacman", "-S", "--needed", "--noconfirm", "--", "jq"}},
+			"if pacman could not find or download a package, update the system with 'sudo pacman -Syu' first"},
+		{"dnf install", plan.Command{Sudo: true, Argv: []string{"dnf", "install", "-y", "--", "jq"}},
+			"if dnf could not find or download a package, refresh its metadata with 'sudo dnf makecache'"},
+		{"apt install", plan.Command{Sudo: true, Argv: []string{"apt-get", "install", "-y", "jq"}}, ""},
+		{"systemctl", plan.Command{Sudo: true, Argv: []string{"systemctl", "enable", "--now", "nginx"}}, ""},
+		{"not as root", plan.Command{Argv: []string{"pacman", "-S", "jq"}}, ""},
+		{"empty", plan.Command{Sudo: true}, ""},
+	}
+	for _, tt := range tests {
+		if got := installHint(tt.cmd); got != tt.want {
+			t.Errorf("%s: installHint = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+	// The failure joins it before the usual hint.
+	if got := joinHints(installHint(tests[0].cmd), "fix the problem and run 'valise unpack' again"); got !=
+		tests[0].want+"; fix the problem and run 'valise unpack' again" {
+		t.Errorf("joined hint = %q", got)
+	}
+}
+
 func TestSelectHint(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

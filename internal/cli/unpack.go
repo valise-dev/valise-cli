@@ -94,6 +94,22 @@ package that conflicts. unpack runs apt-get update only when it adds
 repositories, so the package lists may be old: run 'sudo apt-get update'
 first when they are.
 
+With dnf, unpack runs 'dnf install -y --setopt=install_weak_deps=False --'
+with the packages. Without --allowerasing dnf does not remove packages to
+solve a conflict, but -y answers yes to the rest: dnf may replace
+packages the new ones obsolete, imports the GPG key of an already
+configured repository when a package needs it, and refreshes expired
+metadata on its own. valise adds no dnf repository, but dnf installs from
+every repository the system has enabled. With pacman it runs
+'pacman -S --needed --noconfirm --' with the packages; it never refreshes
+the sync databases (no -Sy: a partial upgrade is not supported on Arch),
+and --noconfirm declines removing a conflicting package. A package that
+pacman.conf ignores (IgnorePkg, IgnoreGroup) is a plan error, because
+--noconfirm would install it anyway; its dependencies are not checked.
+When an install step fails, the hint says to run 'sudo pacman -Syu' or
+'sudo dnf makecache' first. Services are enabled with systemctl enable
+--now, as with apt.
+
 Hooks (hooks.post_unpack) run last, only when every step succeeded and
 after sudo -k drops any sudo credentials cached before, by you or by a
 step (unless sudo is not installed); they never run when it fails. They
@@ -858,6 +874,7 @@ func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks in
 			if s.leavesFiles {
 				hint = u.removeFilesHint("fix the problem")
 			}
+			hint = joinHints(installHint(s.command), hint)
 			return withDropErr(&failure{code: ExitError, err: fmt.Errorf("%s: %w", s.command, err), hint: hint}, dropErr)
 		case checkErr != nil:
 			u.printStopped(steps, stopped{title: checkTitle, done: i + 1, hooks: hooks})
@@ -903,6 +920,23 @@ func (u *unpacker) withFilesHint(err error, stay bool) error {
 }
 
 // joinHints returns the hints first and then, on one line.
+// installHint returns what to try first when the install command c of dnf
+// or pacman fails, or "" for any other command. valise reads their
+// metadata but never refreshes it: pacman may then look for package
+// versions its mirrors no longer have, and the dnf cache may be stale.
+func installHint(c plan.Command) string {
+	if !c.Sudo || len(c.Argv) < 2 {
+		return ""
+	}
+	switch {
+	case c.Argv[0] == "pacman" && c.Argv[1] == "-S":
+		return "if pacman could not find or download a package, update the system with 'sudo pacman -Syu' first"
+	case c.Argv[0] == "dnf" && c.Argv[1] == "install":
+		return "if dnf could not find or download a package, refresh its metadata with 'sudo dnf makecache'"
+	}
+	return ""
+}
+
 func joinHints(first, then string) string {
 	if first == "" {
 		return then

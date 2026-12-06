@@ -149,9 +149,9 @@ func systemDependencies(stdin io.Reader) dependencies {
 	return dependencies{
 		catalog:  loadCatalog,
 		platform: func() (platform.Platform, error) { return platform.Detect(platform.OSSystem{}) },
-		packages: func(p platform.Platform) plan.Querier { return pkgquery.For(platform.OSSystem{}, p.PackageManager) },
+		packages: func(p platform.Platform) plan.Querier { return pkgquery.For(platform.OSSystem{}, p) },
 		machine: func(p platform.Platform) machinecheck.Machine {
-			return pkgquery.MachineFor(platform.OSSystem{}, p.PackageManager)
+			return pkgquery.MachineFor(platform.OSSystem{}, p)
 		},
 		stdin:       stdin,
 		interactive: func() bool { return isTerminal(stdin) },
