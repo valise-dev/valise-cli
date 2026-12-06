@@ -1,0 +1,81 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-06
+
+First release: the minimum useful product. `valise` reads a `valise.toml`,
+shows what it would install, installs it after confirmation and checks the
+machine against the file.
+
+### Added
+
+- `valise.toml` schema version 1, validated with clear `file:line:column`
+  messages for every problem.
+- Platform detection: operating system, distribution, WSL, systemd and
+  package manager.
+- Supported platforms:
+  - Debian and Ubuntu (and derivatives) with apt.
+  - Fedora with dnf.
+  - Arch Linux and derivatives with pacman.
+  - macOS with Homebrew.
+  - All Linux platforms work natively or under WSL.
+- Embedded tool catalog: curated tools with their package for each package
+  manager, systemd unit, versions and LTS. Fedora and Arch use their own
+  packages: Valkey for `redis`, `moby-engine` for `docker` on Fedora.
+- `valise check`:
+  - validates the file and its tools against the catalog;
+  - compares this machine with the file: each tool is `ok`, `missing`,
+    `different version`, `not managed`, `skipped` or `not available`;
+  - reports whether each service is enabled and running;
+  - exits with 4 when the machine differs from the file.
+- `valise plan`: shows what `unpack` would do without changing anything, and
+  verifies packages and versions with the package manager offline.
+- `valise unpack`:
+  - applies the plan after confirmation, or with `--yes`;
+  - lists root steps apart and runs them with `sudo`;
+  - enables services;
+  - runs hooks after dropping sudo credentials, with their own confirmation
+    or `--allow-hooks`.
+- Third-party apt repositories (for example NodeSource and GitHub CLI): the
+  key is downloaded over HTTPS only and must match a pinned fingerprint.
+- `valise search` (with `--category`) to look up the catalog, and
+  `valise envs` to list the environment packages.
+- Exit codes:
+  - 0: success;
+  - 1: error;
+  - 2: invalid file;
+  - 3: the plan has errors;
+  - 4: the machine differs from the file;
+  - 130/143: interrupted.
+
+### Security
+
+- `unpack` refuses to run as root.
+- `sudo` and every program run as root are taken only from system
+  directories, with root ownership checked along the whole symlink chain.
+- No shell is used and package names are never taken as options.
+- apt never removes packages.
+- On Arch:
+  - `valise` never runs `pacman -Sy`;
+  - packages in `IgnorePkg`/`IgnoreGroup` are refused.
+- Everything printed from files or programs is escaped for the terminal.
+- CI scans for secrets (gitleaks) and vulnerable dependencies (govulncheck).
+- Actions and tools are pinned.
+
+### Known issues
+
+- Inside a Docker container on a WSL host, the platform is reported as WSL.
+- `valise plan` does not suggest `apt-get update` when the apt lists are
+  empty.
+- apt preferences (pins) are not taken into account.
+- macOS support is covered by unit tests only, not yet on a real Mac.
+- No prebuilt binaries yet: build from source (see the README).
+
+[Unreleased]: https://github.com/valise-dev/valise-cli/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/valise-dev/valise-cli/releases/tag/v0.1.0
