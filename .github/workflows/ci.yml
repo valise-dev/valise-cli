@@ -55,8 +55,9 @@ jobs:
 
   e2e:
     # Container tests (test/e2e/run.sh): check, plan and unpack on stock
-    # images as a user whose only sudo rule is NOPASSWD. Distribution
-    # packages only; third-party repositories run in e2e-repos.yml.
+    # Debian, Ubuntu, Fedora and Arch Linux images as a user whose only
+    # sudo rule is NOPASSWD. Distribution packages only; third-party
+    # repositories (apt only) run in e2e-repos.yml.
     name: e2e (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -72,6 +73,12 @@ jobs:
             image: debian:bookworm@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
           - name: ubuntu-24.04
             image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+          - name: fedora-45
+            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+          # Rolling release: the setup upgrades the whole system (pacman
+          # -Syu), so an older pinned image still tests current packages.
+          - name: archlinux
+            image: archlinux:latest@sha256:2c5ac1ad1892a11f26b77c0de62d15556ab4b11e97c166db9706f13e35ab77a7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
