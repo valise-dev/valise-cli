@@ -69,7 +69,8 @@ func TargetOf(p platform.Platform) Target {
 type Step struct {
 	ToolID  string
 	Manager platform.ManagerName
-	// Package is the apt package or the brew formula (or cask) to install.
+	// Package is the apt, dnf or pacman package, or the brew formula (or
+	// cask), to install.
 	Package string
 	// Cask is true when Package is a brew cask (brew install --cask).
 	Cask bool
@@ -82,10 +83,18 @@ type Step struct {
 	// MinorPrefix followed by a component boundary: '.', '-', '~', '+' or
 	// the end of the version. plan.Verify does this.
 	MinorPrefix string
+	// VersionPrefix is the numeric version asked for with dnf or pacman,
+	// such as "22" (also for "lts") or "16.4"; empty for "latest" and
+	// "system" and with apt and brew. These managers install the version
+	// their repositories have, so it is never pinned: whoever installs the
+	// step (plan) must check that the version offered starts with it, and
+	// check compares the installed one. plan.Verify does this.
+	VersionPrefix string
 	// Repo is the third-party apt repository to add first, or nil.
 	Repo *ResolvedRepo
-	// Service is the service to enable: the systemd unit with apt, the brew
-	// services name with brew. Empty when the service was not asked for.
+	// Service is the service to enable: the systemd unit with apt, dnf and
+	// pacman, the brew services name with brew. Empty when the service was
+	// not asked for.
 	Service string
 	// Warnings explain choices the user should know about, such as
 	// "latest" falling back to the distribution package because the tool's
@@ -188,6 +197,13 @@ func (c *Catalog) CheckRequest(id string, req Request) error {
 //   - "16.4", "16.4.1": on apt, the versioned package of the major with
 //     MinorPrefix set (with apt.repo); brew cannot pin them.
 //
+// With dnf and pacman, only the distribution repositories are used: the
+// package of the section for "latest" and "system", and for "lts" or a
+// numeric version the versioned package of the major when the section has
+// one, else the package; VersionPrefix then holds the version asked for,
+// which is checked, never pinned. The note of the section, if any, goes to
+// Step.Warnings when its package (not the versioned one) is installed.
+//
 // Errors are *ResolveError values wrapping the resolution errors: those of
 // CheckRequest first, then the ones that depend on the target.
 func (c *Catalog) Resolve(id string, req Request, target Target) (Step, error) {
@@ -202,6 +218,8 @@ func (c *Catalog) Resolve(id string, req Request, target Target) (Step, error) {
 	switch target.Manager {
 	case platform.ManagerAPT:
 		step, err = c.resolveAPT(t, req, target)
+	case platform.ManagerDNF, platform.ManagerPacman:
+		step = resolveNative(t, req, target.Manager)
 	default: // brew: Supports accepts no other manager.
 		step, err = resolveBrew(t, req)
 	}
@@ -211,11 +229,20 @@ func (c *Catalog) Resolve(id string, req Request, target Target) (Step, error) {
 	if req.Service {
 		name, ok := t.ServiceName(target.Manager, step.Package)
 		if !ok {
-			return Step{}, resolveErrorf(id, ErrNoService, "%s has no service to enable with %s", id, target.Manager)
+			return Step{}, noServiceError(t, target.Manager)
 		}
 		step.Service = name
 	}
 	return step, nil
+}
+
+// noServiceError is the ErrNoService error of t with manager, with the
+// reason of its [dnf] or [pacman] section when it gives one.
+func noServiceError(t Tool, manager platform.ManagerName) error {
+	if n := t.Native(manager); n != nil && n.NoServiceReason != "" {
+		return resolveErrorf(t.ID, ErrNoService, "%s has no service to enable with %s: %s", t.ID, manager, n.NoServiceReason)
+	}
+	return resolveErrorf(t.ID, ErrNoService, "%s has no service to enable with %s", t.ID, manager)
 }
 
 // checkedTool returns the tool id after the checks of CheckRequest.
@@ -377,6 +404,27 @@ func (c *Catalog) withRepo(step Step, id string, target Target, major string) (S
 		Architectures: slices.Clone(r.Source.Architectures),
 	}
 	return step, nil
+}
+
+// resolveNative resolves t for dnf or pacman, which Supports accepted:
+// the package of the distribution repositories, never pinned.
+func resolveNative(t Tool, req Request, manager platform.ManagerName) Step {
+	section := t.Native(manager)
+	step := Step{ToolID: t.ID, Manager: manager, Package: section.Package}
+	if major, _, versioned := t.majorOf(req); versioned {
+		step.VersionPrefix = major
+		if t.kind(req) == RequestPrefix {
+			step.VersionPrefix = req.Prefix
+		}
+		if pkg, ok := t.VersionedPackage(manager, major); ok {
+			step.Package = pkg
+		}
+	}
+	// The note is about the package of the section, not the versioned one.
+	if section.Note != "" && step.Package == section.Package {
+		step.Warnings = append(step.Warnings, section.Note)
+	}
+	return step
 }
 
 func resolveBrew(t Tool, req Request) (Step, error) {

@@ -198,6 +198,8 @@ type toolFileDTO struct {
 	Versions *versionsDTO `toml:"versions"`
 	Service  *serviceDTO  `toml:"service"`
 	APT      *aptDTO      `toml:"apt"`
+	DNF      *nativeDTO   `toml:"dnf"`
+	Pacman   *nativeDTO   `toml:"pacman"`
 	Brew     *brewDTO     `toml:"brew"`
 }
 
@@ -230,6 +232,25 @@ type aptDTO struct {
 	Versioned string   `toml:"versioned"`
 	Repo      string   `toml:"repo"`
 	Platforms []string `toml:"platforms"`
+}
+
+// nativeDTO is the [dnf] or [pacman] section.
+type nativeDTO struct {
+	Package         string `toml:"package"`
+	Versioned       string `toml:"versioned"`
+	Service         string `toml:"service"`
+	NoServiceReason string `toml:"no_service_reason"`
+	Note            string `toml:"note"`
+}
+
+func (d *nativeDTO) toDomain() *catalog.NativePackage {
+	if d == nil {
+		return nil
+	}
+	return &catalog.NativePackage{
+		Package: d.Package, Versioned: d.Versioned, Service: d.Service,
+		NoServiceReason: d.NoServiceReason, Note: d.Note,
+	}
 }
 
 type brewDTO struct {
@@ -271,6 +292,7 @@ func (d toolFileDTO) toDomain() catalog.Tool {
 			Repo: d.APT.Repo, Platforms: d.APT.Platforms,
 		}
 	}
+	t.DNF, t.Pacman = d.DNF.toDomain(), d.Pacman.toDomain()
 	if d.Brew != nil {
 		t.Brew = &catalog.BrewPackage{
 			Formula: d.Brew.Formula, Versioned: d.Brew.Versioned,

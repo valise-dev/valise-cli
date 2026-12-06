@@ -324,14 +324,23 @@ func TestBrewUnknownFormula(t *testing.T) {
 func TestFor(t *testing.T) {
 	t.Parallel()
 	r := fakeRunner{}
-	if q, ok := For(r, platform.PackageManager{Name: platform.ManagerAPT, Path: "/usr/bin/apt-get"}).(APT); !ok || q.Runner == nil {
+	on := func(name platform.ManagerName, path string) platform.Platform {
+		return platform.Platform{Arch: "arm64", PackageManager: platform.PackageManager{Name: name, Path: path}}
+	}
+	if q, ok := For(r, on(platform.ManagerAPT, "/usr/bin/apt-get")).(APT); !ok || q.Runner == nil {
 		t.Errorf("For(apt) = %T, want APT", q)
 	}
-	if q, ok := For(r, platform.PackageManager{Name: platform.ManagerBrew, Path: brewPath}).(Brew); !ok || q.Path != brewPath {
+	if q, ok := For(r, on(platform.ManagerDNF, "/usr/bin/dnf")).(DNF); !ok || q.Runner == nil || q.Arch != "aarch64" {
+		t.Errorf("For(dnf) = %+v, want DNF for aarch64", q)
+	}
+	if q, ok := For(r, on(platform.ManagerPacman, "/usr/bin/pacman")).(Pacman); !ok || q.Runner == nil {
+		t.Errorf("For(pacman) = %T, want Pacman", q)
+	}
+	if q, ok := For(r, on(platform.ManagerBrew, brewPath)).(Brew); !ok || q.Path != brewPath {
 		t.Errorf("For(brew) = %+v, want Brew at %s", q, brewPath)
 	}
-	if _, err := For(r, platform.PackageManager{Name: platform.ManagerDNF}).Available([]plan.Query{{Name: "git"}}); err == nil {
-		t.Error("For(dnf).Available error = nil, want an error")
+	if _, err := For(r, on(platform.ManagerZypper, "/usr/bin/zypper")).Available([]plan.Query{{Name: "git"}}); err == nil {
+		t.Error("For(zypper).Available error = nil, want an error")
 	}
 }
 

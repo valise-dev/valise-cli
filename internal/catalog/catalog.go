@@ -1,5 +1,6 @@
 // Package catalog is the domain model of the tool catalog: how each tool id
-// of valise.toml is installed with apt or brew, which services it runs,
+// of valise.toml is installed with apt, dnf, pacman or brew, which services
+// it runs,
 // which third-party apt repositories it needs and which environment packages
 // suggest it.
 //
@@ -112,6 +113,12 @@ type Tool struct {
 	Service *Service
 	// APT is nil when the tool cannot be installed with apt.
 	APT *APTPackage
+	// DNF is nil when the tool cannot be installed with dnf from the
+	// Fedora repositories.
+	DNF *NativePackage
+	// Pacman is nil when the tool cannot be installed with pacman from the
+	// official Arch Linux repositories.
+	Pacman *NativePackage
 	// Brew is nil when the tool cannot be installed with brew.
 	Brew *BrewPackage
 }
@@ -129,7 +136,9 @@ type Versions struct {
 
 // Service names the service a tool runs on each platform.
 type Service struct {
-	// Systemd is the systemd unit on Linux, or empty.
+	// Systemd is the systemd unit with apt, or empty. With dnf and pacman
+	// the unit is NativePackage.Service: unit names and whether the
+	// package is ready to start differ between distributions.
 	Systemd string
 	// Brew is the name for brew services on macOS: a fixed name, exactly
 	// {formula}, or empty.
@@ -161,6 +170,32 @@ type APTPackage struct {
 	Platforms []string
 }
 
+// NativePackage is how a tool installs with dnf (Fedora) or pacman (Arch
+// Linux): a package of the distribution's own repositories, installed by
+// name. These managers install the version their repositories have:
+// valise never pins one with them, only checks it (Step.VersionPrefix).
+type NativePackage struct {
+	// Package is the package installed for "latest" and "system", and for
+	// a version when there is no Versioned package.
+	Package string
+	// Versioned is the package for one major version, with {major} in its
+	// name, such as "nodejs{major}-bin" on Fedora, or empty.
+	Versioned string
+	// Service is the systemd unit the package runs, or empty when the
+	// tool has no service ready to enable with this manager, such as a
+	// database that needs to be initialised by hand first.
+	Service string
+	// NoServiceReason says why there is no Service when the tool has a
+	// [service] section, such as how to initialise a database by hand. It
+	// is shown when the service is asked for; empty when there is none.
+	NoServiceReason string
+	// Note is plain text shown as a plan warning when Package (not the
+	// Versioned one) is installed, for a difference the user should know
+	// about, such as another implementation being installed or an older
+	// default version. Empty when there is none.
+	Note string
+}
+
 // BrewPackage is how a tool installs with Homebrew.
 type BrewPackage struct {
 	// Formula is the formula, or the cask when Cask is true, installed for
@@ -177,9 +212,23 @@ type BrewPackage struct {
 	Platforms []string
 }
 
+// Native returns the section of the tool for dnf or pacman, or nil when
+// manager is another one or the tool has no section for it.
+func (t Tool) Native(manager platform.ManagerName) *NativePackage {
+	switch manager {
+	case platform.ManagerDNF:
+		return t.DNF
+	case platform.ManagerPacman:
+		return t.Pacman
+	default:
+		return nil
+	}
+}
+
 // Supports reports whether the tool can be installed with the package
 // manager on the operating system os ("linux", "darwin"), honouring the
-// platforms restriction of the section.
+// platforms restriction of the section. dnf and pacman are Linux package
+// managers: their sections have no platforms.
 func (t Tool) Supports(manager platform.ManagerName, os string) bool {
 	var platforms []string
 	switch {
@@ -187,6 +236,8 @@ func (t Tool) Supports(manager platform.ManagerName, os string) bool {
 		platforms = t.APT.Platforms
 	case manager == platform.ManagerBrew && t.Brew != nil:
 		platforms = t.Brew.Platforms
+	case t.Native(manager) != nil:
+		return os == platform.OSLinux
 	default:
 		return false
 	}
@@ -214,8 +265,9 @@ func (t Tool) HasService() bool {
 }
 
 // ServiceName returns the service name for the package manager: the systemd
-// unit for apt, or the brew services name for brew, with {formula} replaced
-// by formula, the formula that was installed. It returns false when the tool
+// unit for apt (service.systemd), dnf and pacman (the service of their
+// section), or the brew services name for brew, with {formula} replaced by
+// formula, the formula that was installed. It returns false when the tool
 // has no service for the manager, or formula is needed and is not a valid
 // formula name.
 func (t Tool) ServiceName(manager platform.ManagerName, formula string) (string, bool) {
@@ -225,6 +277,12 @@ func (t Tool) ServiceName(manager platform.ManagerName, formula string) (string,
 	switch manager {
 	case platform.ManagerAPT:
 		return t.Service.Systemd, t.Service.Systemd != ""
+	case platform.ManagerDNF, platform.ManagerPacman:
+		n := t.Native(manager)
+		if n == nil {
+			return "", false
+		}
+		return n.Service, n.Service != ""
 	case platform.ManagerBrew:
 		if t.Service.Brew == FormulaVar {
 			if !brewNamePattern.MatchString(formula) {
@@ -241,10 +299,10 @@ func (t Tool) ServiceName(manager platform.ManagerName, formula string) (string,
 // majorPattern is the format of a major version.
 var majorPattern = regexp.MustCompile(`^[0-9]+$`)
 
-// VersionedPackage returns the package (apt) or formula (brew) that installs
-// the given major version, such as "postgresql-16". It returns false when
-// the tool has no versioned package for the manager or major is not a
-// number.
+// VersionedPackage returns the package (apt, dnf, pacman) or formula (brew)
+// that installs the given major version, such as "postgresql-16". It
+// returns false when the tool has no versioned package for the manager or
+// major is not a number.
 func (t Tool) VersionedPackage(manager platform.ManagerName, major string) (string, bool) {
 	if !majorPattern.MatchString(major) {
 		return "", false
@@ -255,6 +313,8 @@ func (t Tool) VersionedPackage(manager platform.ManagerName, major string) (stri
 		template = t.APT.Versioned
 	case manager == platform.ManagerBrew && t.Brew != nil:
 		template = t.Brew.Versioned
+	case t.Native(manager) != nil:
+		template = t.Native(manager).Versioned
 	}
 	if template == "" {
 		return "", false

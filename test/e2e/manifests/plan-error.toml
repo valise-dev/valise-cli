@@ -1,5 +1,6 @@
-# A valid file whose plan has an error on apt: vscode is only in
-# Microsoft's repository, so "system" has no distribution package.
+# A valid file whose plan has an error everywhere: vscode is only in
+# Microsoft's repository, so "system" has no distribution package on apt,
+# and dnf and pacman have no section for it (no third-party repositories).
 # plan and unpack exit 3 without touching the network or the machine.
 [valise]
 schema = 1

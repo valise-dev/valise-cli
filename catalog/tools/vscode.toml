@@ -5,6 +5,12 @@
 # apt.
 # brew: cask visual-studio-code, verified 2026-11-16 with the
 # formulae.brew.sh API (HTTP 200).
+#
+# No dnf nor pacman section (checked 2026-12-05): Fedora has no "code" package
+# (Microsoft's own repository is needed, and third-party repositories are
+# apt-only, ADR 0003). Arch's extra/code is Code - OSS, an open-source build
+# with another marketplace, not Visual Studio Code, which is only in the AUR
+# (visual-studio-code-bin).
 
 [tool]
 id = "vscode"

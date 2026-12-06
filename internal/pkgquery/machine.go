@@ -9,15 +9,20 @@ import (
 	"github.com/valise-dev/valise-cli/internal/platform"
 )
 
-// MachineFor returns what reads the installed state of a machine whose
-// package manager is pm, running its programs with r: dpkg-query and
-// systemctl from the system directories with apt, brew list and brew
-// services with Homebrew (at pm.Path), and PATH for commands.
-func MachineFor(r SystemRunner, pm platform.PackageManager) machinecheck.Machine {
+// MachineFor returns what reads the installed state of the platform p,
+// running its programs with r: dpkg-query (apt), rpm (dnf) or pacman, and
+// systemctl, from the system directories; brew list and brew services with
+// Homebrew (at the path of p's package manager); and PATH for commands.
+func MachineFor(r SystemRunner, p platform.Platform) machinecheck.Machine {
+	pm := p.PackageManager
 	m := machine{runner: r}
 	switch pm.Name {
 	case platform.ManagerAPT:
 		m.packages, m.services = DPKG{Runner: r}, Systemd{Runner: r}
+	case platform.ManagerDNF:
+		m.packages, m.services = RPM{Runner: r, Arch: platform.RPMArch(p.Arch)}, Systemd{Runner: r}
+	case platform.ManagerPacman:
+		m.packages, m.services = Pacman{Runner: r}, Systemd{Runner: r}
 	case platform.ManagerBrew:
 		m.packages, m.services = Brew{Runner: r, Path: pm.Path}, BrewServices{Runner: r, Path: pm.Path}
 	default:

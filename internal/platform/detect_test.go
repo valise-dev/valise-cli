@@ -120,12 +120,21 @@ func TestDetect(t *testing.T) {
 				onPath: map[string]string{"dnf": "/usr/bin/dnf", "yum": "/usr/bin/yum"},
 			},
 			wantDistro: "fedora",
-			wantOthers: []PackageManager{
-				{Name: ManagerDNF, Path: "/usr/bin/dnf"},
-				{Name: ManagerYum, Path: "/usr/bin/yum"},
+			wantPM:     PackageManager{Name: ManagerDNF, Path: "/usr/bin/dnf", Supported: true},
+			wantOthers: []PackageManager{{Name: ManagerYum, Path: "/usr/bin/yum"}},
+			wantString: "Fedora Linux 41 (linux/amd64), package manager: dnf",
+		},
+		{
+			name: "fedora on WSL2",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files:  map[string]string{etcOSRelease: fx("fedora-41"), kernelReleasePath: wsl2Kernel},
+				onPath: map[string]string{"dnf": "/usr/bin/dnf"},
 			},
-			wantReason: "no supported package manager found (found: dnf, yum)",
-			wantString: "Fedora Linux 41 (linux/amd64), package manager: none (found: dnf, yum, unsupported)",
+			wantDistro: "fedora",
+			wantWSL:    true,
+			wantPM:     PackageManager{Name: ManagerDNF, Path: "/usr/bin/dnf", Supported: true},
+			wantString: "Fedora Linux 41 (linux/amd64, WSL), package manager: dnf",
 		},
 		{
 			name: "apt-get on fedora is reported, not used",
@@ -135,12 +144,36 @@ func TestDetect(t *testing.T) {
 				onPath: map[string]string{"apt-get": "/usr/bin/apt-get", "dnf": "/usr/bin/dnf"},
 			},
 			wantDistro: "fedora",
-			wantOthers: []PackageManager{
-				{Name: ManagerAPT, Path: "/usr/bin/apt-get"},
-				{Name: ManagerDNF, Path: "/usr/bin/dnf"},
+			wantPM:     PackageManager{Name: ManagerDNF, Path: "/usr/bin/dnf", Supported: true},
+			wantOthers: []PackageManager{{Name: ManagerAPT, Path: "/usr/bin/apt-get"}},
+			wantString: "Fedora Linux 41 (linux/amd64), package manager: dnf",
+		},
+		{
+			name: "fedora without dnf",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files:  map[string]string{etcOSRelease: fx("fedora-41")},
+				onPath: map[string]string{"yum": "/usr/bin/yum"},
 			},
-			wantReason: "no supported package manager found (found: apt, dnf)",
-			wantString: "Fedora Linux 41 (linux/amd64), package manager: none (found: apt, dnf, unsupported)",
+			wantDistro: "fedora",
+			wantOthers: []PackageManager{{Name: ManagerYum, Path: "/usr/bin/yum"}},
+			wantReason: "dnf not found on Fedora (found: yum)",
+			wantString: "Fedora Linux 41 (linux/amd64), package manager: none (found: yum, unsupported)",
+		},
+		{
+			name: "rocky with dnf stays unsupported",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files:  map[string]string{etcOSRelease: fx("rocky-9")},
+				onPath: map[string]string{"dnf": "/usr/bin/dnf", "yum": "/usr/bin/yum"},
+			},
+			wantDistro: "rocky",
+			wantOthers: []PackageManager{
+				{Name: ManagerDNF, Path: "/usr/bin/dnf"},
+				{Name: ManagerYum, Path: "/usr/bin/yum"},
+			},
+			wantReason: "no supported package manager found (found: dnf, yum)",
+			wantString: "Rocky Linux 9.5 (linux/amd64), package manager: none (found: dnf, yum, unsupported)",
 		},
 		{
 			name: "arch with pacman",
@@ -150,9 +183,71 @@ func TestDetect(t *testing.T) {
 				onPath: map[string]string{"pacman": "/usr/bin/pacman"},
 			},
 			wantDistro: "arch",
+			wantPM:     PackageManager{Name: ManagerPacman, Path: "/usr/bin/pacman", Supported: true},
+			wantString: "Arch Linux (linux/amd64), package manager: pacman",
+		},
+		{
+			name: "fedora silverblue by its variant",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files:  map[string]string{etcOSRelease: fx("fedora-silverblue-43")},
+				onPath: map[string]string{"dnf": "/usr/bin/dnf"},
+			},
+			wantDistro: "fedora",
+			wantOthers: []PackageManager{{Name: ManagerDNF, Path: "/usr/bin/dnf"}},
+			wantReason: "this system runs from a read-only ostree image, such as Fedora Silverblue or CoreOS, which " +
+				"valise does not change; use a container such as toolbox or distrobox instead (found: dnf)",
+			wantString: "Fedora Linux 43 (linux/amd64), package manager: none (found: dnf, unsupported)",
+		},
+		{
+			name: "fedora booted from ostree",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files:  map[string]string{etcOSRelease: fx("fedora-41")},
+				stats:  map[string]fs.FileMode{ostreeBootedPath: 0o644},
+				onPath: map[string]string{"dnf": "/usr/bin/dnf"},
+			},
+			wantDistro: "fedora",
+			wantOthers: []PackageManager{{Name: ManagerDNF, Path: "/usr/bin/dnf"}},
+			wantReason: "this system runs from a read-only ostree image, such as Fedora Silverblue or CoreOS, which " +
+				"valise does not change; use a container such as toolbox or distrobox instead (found: dnf)",
+			wantString: "Fedora Linux 41 (linux/amd64), package manager: none (found: dnf, unsupported)",
+		},
+		{
+			name: "steamos with pacman",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files:  map[string]string{etcOSRelease: fx("steamos")},
+				onPath: map[string]string{"pacman": "/usr/bin/pacman"},
+			},
+			wantDistro: "steamos",
 			wantOthers: []PackageManager{{Name: ManagerPacman, Path: "/usr/bin/pacman"}},
-			wantReason: "no supported package manager found (found: pacman)",
-			wantString: "Arch Linux (linux/amd64), package manager: none (found: pacman, unsupported)",
+			wantReason: "SteamOS runs from a read-only system image, which pacman does not change durably; " +
+				"use a container such as toolbox or distrobox instead (found: pacman)",
+			wantString: "SteamOS 3.7.13 (linux/amd64), package manager: none (found: pacman, unsupported)",
+		},
+		{
+			name: "manjaro uses pacman through ID_LIKE",
+			sys: fakeSystem{
+				goos: "linux", goarch: "arm64",
+				files:  map[string]string{etcOSRelease: fx("manjaro")},
+				onPath: map[string]string{"pacman": "/usr/bin/pacman"},
+			},
+			wantDistro: "manjaro",
+			wantPM:     PackageManager{Name: ManagerPacman, Path: "/usr/bin/pacman", Supported: true},
+			wantString: "Manjaro Linux (linux/arm64), package manager: pacman",
+		},
+		{
+			name: "pacman on debian is reported, not used",
+			sys: fakeSystem{
+				goos: "linux", goarch: "amd64",
+				files:  map[string]string{etcOSRelease: fx("debian-12")},
+				onPath: map[string]string{"apt-get": "/usr/bin/apt-get", "pacman": "/usr/bin/pacman"},
+			},
+			wantDistro: "debian",
+			wantPM:     apt,
+			wantOthers: []PackageManager{{Name: ManagerPacman, Path: "/usr/bin/pacman"}},
+			wantString: "Debian GNU/Linux 12 (linux/amd64), package manager: apt",
 		},
 		{
 			name: "alpine without package manager on PATH",

@@ -8,13 +8,14 @@ import (
 	"strings"
 
 	"github.com/valise-dev/valise-cli/internal/debversion"
+	"github.com/valise-dev/valise-cli/internal/evr"
 	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/platform"
 )
 
 // Querier asks the package manager which versions of packages it offers.
 // It is the only way the plan learns about the machine's package sources;
-// the implementation runs apt-cache or brew.
+// the implementation runs apt-cache, dnf, pacman or brew.
 type Querier interface {
 	// Available returns the versions offered for each of queries the
 	// package manager knows; a package it does not know is absent from
@@ -25,7 +26,7 @@ type Querier interface {
 
 // Query names one package to look up.
 type Query struct {
-	// Name is the apt package, or the brew formula or cask.
+	// Name is the apt, dnf or pacman package, or the brew formula or cask.
 	Name string
 	// Cask is true when Name is a brew cask.
 	Cask bool
@@ -33,14 +34,22 @@ type Query struct {
 
 // Available is one version the package manager offers.
 type Available struct {
-	// Version is the version, such as "1:2.47.3-0+deb13u1" with apt.
+	// Version is the version, such as "1:2.47.3-0+deb13u1" with apt or
+	// "1:22.23.1-4.fc45" with dnf.
 	Version string
 	// Source is the URI of the apt repository that offers Version, such
-	// as "https://deb.debian.org/debian"; empty with brew.
+	// as "https://deb.debian.org/debian", or the repository id of dnf
+	// ("updates") or pacman ("extra"); empty with brew. With dnf and
+	// pacman the first version offered is the one installed.
 	Source string
 	// Suite is the apt suite (or codename) that offers Version, such as
 	// "trixie" or "trixie-backports"; empty with brew.
 	Suite string
+	// Blocked says why the package manager must not be asked to install
+	// this package, such as pacman.conf ignoring it (IgnorePkg); empty
+	// when nothing blocks it. pacman -S --noconfirm would install an
+	// ignored package anyway, overriding the user's configuration.
+	Blocked string
 }
 
 // CheckStatus is the result of checking a package.
@@ -84,7 +93,11 @@ const minorChoices = 10
 //     matching a minor prefix such as "16.4". Such a package is left out of
 //     the plan, with its service, like the tools Build cannot plan;
 //   - a warning when q fails: the plan is returned unchecked, and the
-//     problem does not make the plan unusable.
+//     problem does not make the plan unusable, except with dnf and pacman
+//     for each package asked with a version (Package.VersionPrefix), and
+//     with pacman for every package, which are errors (uncheckedPackages);
+//   - with pacman, an error for a package pacman.conf ignores
+//     (Available.Blocked).
 //
 // With apt, a package that needs a third-party repository is checked only
 // when the repository is already configured: when one of the versions
@@ -93,6 +106,10 @@ const minorChoices = 10
 // pinned in the install command (package=version). Like apt by default,
 // a version from a backports suite is chosen only when no other suite
 // offers the package, or a version matching its minor prefix.
+//
+// With dnf and pacman, which install the version their repositories
+// offer, a package asked with a version (Package.VersionPrefix) is an
+// error when that version does not start with it; nothing is pinned.
 func Verify(p Plan, q Querier) (Plan, manifest.Issues) {
 	if len(p.Packages) == 0 {
 		p.Checked = true
@@ -106,8 +123,9 @@ func Verify(p Plan, q Querier) (Plan, manifest.Issues) {
 	queries = slices.Compact(queries)
 	offered, err := q.Available(queries)
 	if err != nil {
-		return p, manifest.Issues{{Severity: manifest.Warning, Path: "tools",
+		issues := manifest.Issues{{Severity: manifest.Warning, Path: "tools",
 			Message: fmt.Sprintf("could not check packages with %s: %v", QueryTool(p.Target.Manager), err)}}
+		return p, append(issues, uncheckedPackages(p)...)
 	}
 
 	repoURIs := repoURIsByTool(p.Repos)
@@ -138,6 +156,38 @@ func Verify(p Plan, q Querier) (Plan, manifest.Issues) {
 	}
 	out.Install = installCommands(p.Target.Manager, out.Packages)
 	return out, issues
+}
+
+// uncheckedPackages returns the errors of the packages of p that must not
+// be installed unchecked, when Verify could not query the package manager:
+//
+//   - on dnf and pacman, a package asked with a version (VersionPrefix):
+//     these managers install whatever version their repositories offer;
+//   - on pacman, any other package too: only the query tells whether
+//     pacman.conf ignores it (Available.Blocked), and pacman -S
+//     --noconfirm would install it anyway.
+//
+// With apt and brew the version is pinned by the package name or the
+// install command, so nothing is returned.
+func uncheckedPackages(p Plan) manifest.Issues {
+	manager := p.Target.Manager
+	if _, native := notOfferedHints[manager]; !native {
+		return nil
+	}
+	var issues manifest.Issues
+	for _, pkg := range p.Packages {
+		switch {
+		case pkg.VersionPrefix != "":
+			issues = append(issues, *pkg.versionProblem(fmt.Sprintf(
+				"cannot check that %s offers a %s version of %s, and valise does not install it with %s without that check",
+				manager, pkg.VersionPrefix, pkg.Name, manager)))
+		case manager == platform.ManagerPacman:
+			issues = append(issues, *pkg.toolProblem(fmt.Sprintf(
+				"cannot check whether pacman.conf ignores %s (IgnorePkg, IgnoreGroup), and valise does not install "+
+					"it with pacman without that check", pkg.Name)))
+		}
+	}
+	return issues
 }
 
 // VerifyAdded checks again, through q, the packages of p that Verify could
@@ -202,7 +252,7 @@ func compareQueries(a, b Query) int {
 }
 
 // QueryTool names the program Verify uses to query manager, such as
-// "apt-cache", for messages.
+// "apt-cache" or "dnf", for messages.
 func QueryTool(manager platform.ManagerName) string {
 	if manager == platform.ManagerAPT {
 		return "apt-cache"
@@ -239,6 +289,9 @@ func withoutTools(repos []Repo, dropped map[string]bool) []Repo {
 // checkPackage checks pkg against the versions offered for it. A non-nil
 // problem means the package cannot be installed.
 func checkPackage(manager platform.ManagerName, pkg Package, offered []Available, repoURIs []string, needsRepo bool) (Check, *manifest.Issue) {
+	if manager == platform.ManagerDNF || manager == platform.ManagerPacman {
+		return checkNative(manager, pkg, offered)
+	}
 	if manager != platform.ManagerAPT {
 		if len(offered) == 0 {
 			kind := "formula"
@@ -267,6 +320,35 @@ func checkPackage(manager platform.ManagerName, pkg Package, offered []Available
 			pkg.MinorPrefix, pkg.Name, strings.Join(series(versions, pkg.MinorPrefix), ", ")))
 	}
 	return Check{Status: Verified, Version: newest(preferred(matching)).raw}, nil
+}
+
+// notOfferedHints say how to refresh what dnf and pacman know of their
+// repositories, which plan reads without refreshing it.
+var notOfferedHints = map[platform.ManagerName]string{
+	platform.ManagerDNF: "valise reads the dnf metadata cache; if the package should exist, refresh it with " +
+		"'sudo dnf makecache'",
+	platform.ManagerPacman: "valise reads the pacman sync databases; if the package should exist, " +
+		"update the system with 'sudo pacman -Syu' first",
+}
+
+// checkNative checks pkg with dnf or pacman: the first version offered is
+// the one the package manager would install, and it must start with the
+// version prefix asked for, if any.
+func checkNative(manager platform.ManagerName, pkg Package, offered []Available) (Check, *manifest.Issue) {
+	if len(offered) == 0 {
+		return Check{}, pkg.toolProblem(fmt.Sprintf("package %s is not available in the %s repositories; %s",
+			pkg.Name, manager, notOfferedHints[manager]))
+	}
+	if offered[0].Blocked != "" {
+		return Check{}, pkg.toolProblem(fmt.Sprintf("valise does not install %s with %s: %s", pkg.Name, manager, offered[0].Blocked))
+	}
+	version := offered[0].Version
+	if pkg.VersionPrefix != "" && !MatchesPrefix(evr.Upstream(version), pkg.VersionPrefix) {
+		return Check{}, pkg.versionProblem(fmt.Sprintf(
+			"no %s version of %s is available; %s offers %s and valise cannot pin another version with %s",
+			pkg.VersionPrefix, pkg.Name, manager, evr.Upstream(version), manager))
+	}
+	return Check{Status: Verified, Version: version}, nil
 }
 
 // toolProblem is an error about the tool of p itself, such as a package

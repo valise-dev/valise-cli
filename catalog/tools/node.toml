@@ -10,6 +10,16 @@
 #
 # lts: newest major with "lts" set in https://nodejs.org/dist/index.json on
 # 2026-11-16 (v26.13.1, "Lithium").
+#
+# dnf: verified 2026-12-05 with dnf repoquery on Fedora 45 (fedora and updates
+# repositories): nodejs 1:22.23.1-4.fc45 is the default major.
+# nodejs<major>-bin installs one major and /usr/bin/node (nodejs<major> alone
+# only installs node-<major>): nodejs22-bin, nodejs24-bin (1:24.22.3-1.fc45)
+# and nodejs26-bin (1:26.3.1-5.fc45) exist, nodejs20-bin does not.
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core and extra
+# repositories): nodejs 26.14.0-1 is the only "nodejs"; older LTS majors have
+# codenamed packages (nodejs-lts-jod is 22), so there is no pacman.versioned:
+# a major other than the current one is a plan error.
 
 [tool]
 id = "node"
@@ -28,6 +38,14 @@ lts = "26"
 package = "nodejs"
 versioned = "nodejs"
 repo = "nodesource"
+
+[dnf]
+package = "nodejs"
+versioned = "nodejs{major}-bin"
+note = "On Fedora, \"latest\" and \"system\" install the default nodejs package, which can be older than the LTS release; ask for \"lts\" or a major version for a newer one."
+
+[pacman]
+package = "nodejs"
 
 [brew]
 formula = "node"

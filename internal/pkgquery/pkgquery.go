@@ -1,17 +1,19 @@
 // Package pkgquery asks the package manager of the machine which versions
-// of packages it offers: apt-cache madison with apt, brew info with
-// Homebrew. It implements plan.Querier.
+// of packages it offers: apt-cache madison with apt, dnf -C repoquery with
+// dnf, pacman -Si with pacman, brew info with Homebrew. It implements
+// plan.Querier.
 //
 // It also reads what is installed, for valise check: the installed
-// packages with dpkg-query (apt) or brew info (Homebrew), the state of
-// services with systemctl is-enabled and is-active (systemd) or brew
-// services info, and commands in PATH. MachineFor implements
-// machinecheck.Machine with them.
+// packages with dpkg-query (apt), rpm -q (dnf), pacman -Q (pacman) or brew
+// list (Homebrew), the state of services with systemctl is-enabled and
+// is-active (systemd) or brew services info, and commands in PATH.
+// MachineFor implements machinecheck.Machine with them.
 //
-// Queries only read and never update the package indexes: apt-cache and
-// dpkg-query read only local files and never touch the network, and brew
-// runs with auto-update turned off, although it may download its formula
-// index if it has none cached. Programs are run by absolute path, without
+// Queries only read and never update the package indexes: apt-cache,
+// dpkg-query, rpm and pacman read only local files and never touch the
+// network, dnf reads only its metadata cache (-C), and brew runs with
+// auto-update turned off, although it may download its formula index if
+// it has none cached. Programs are run by absolute path, without
 // a shell, with a timeout, and package and service names are never taken
 // as options.
 package pkgquery
@@ -47,12 +49,17 @@ type SystemRunner interface {
 	LookRootProgram(name string) (string, error)
 }
 
-// For returns the Querier of the package manager pm, which runs its
+// For returns the Querier of the package manager of p, which runs its
 // programs with r.
-func For(r Runner, pm platform.PackageManager) plan.Querier {
+func For(r SystemRunner, p platform.Platform) plan.Querier {
+	pm := p.PackageManager
 	switch pm.Name {
 	case platform.ManagerAPT:
 		return APT{Runner: r}
+	case platform.ManagerDNF:
+		return DNF{Runner: r, Arch: platform.RPMArch(p.Arch)}
+	case platform.ManagerPacman:
+		return Pacman{Runner: r}
 	case platform.ManagerBrew:
 		return Brew{Runner: r, Path: pm.Path}
 	}

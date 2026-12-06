@@ -360,9 +360,9 @@ func TestLoadToolRules(t *testing.T) {
 			[]string{file + `versions.default: invalid value "stable"; use "latest" or "system"`}},
 		{"system default", pg(`default = "latest"`, `default = "system"`), nil},
 		{"majors without versioned", pg(`versioned = "postgresql-{major}"`, ``, `versioned = "postgresql@{major}"`, ``),
-			[]string{file + `versions.majors: requires apt.versioned or brew.versioned`}},
+			[]string{file + `versions.majors: requires apt.versioned, brew.versioned, or a [dnf] or [pacman] section`}},
 		{"missing apt and brew", []edit{{file: "tools/postgresql.toml", content: "[tool]\nid = \"postgresql\"\nname = \"PostgreSQL\"\ndescription = \"Relational database\"\ncategory = \"database\"\n"}},
-			[]string{file + `missing sections [apt] and [brew]; declare at least one`}},
+			[]string{file + `missing sections [apt], [dnf], [pacman] and [brew]; declare at least one`}},
 		{"missing package", pg(`package = "postgresql"`, ``),
 			[]string{file + `apt.package: is required`}},
 		{"uppercase package", pg(`package = "postgresql"`, `package = "PostgreSQL"`),
@@ -407,7 +407,7 @@ func TestLoadToolRules(t *testing.T) {
 		{"empty platforms", pg(`repo = "pgdg"`, "repo = \"pgdg\"\nplatforms = []"),
 			[]string{file + `apt.platforms: must not be empty; remove it to allow every platform`}},
 		{"empty service", pg(`systemd = "postgresql"`, ``, `brew = "{formula}"`, ``),
-			[]string{file + `service: set systemd, brew or both`}},
+			[]string{file + `service: set systemd, brew or both, or the service of [dnf] or [pacman]`}},
 		{"systemd only", pg(`brew = "{formula}"`, ``), nil},
 		{"fixed brew service", pg(`brew = "{formula}"`, `brew = "postgresql@18"`), nil},
 		{"invalid unit", pg(`systemd = "postgresql"`, `systemd = "postgresql;reboot"`),
@@ -431,6 +431,106 @@ func TestLoadToolRules(t *testing.T) {
 		{"missing tool section", []edit{{file: "tools/postgresql.toml", content: "[apt]\npackage = \"postgresql\"\n"}},
 			[]string{file + `missing section [tool]`}},
 	})
+}
+
+const (
+	dnfRule    = "use letters, digits and + . _ -, starting with a letter or digit and not ending in .rpm"
+	pacmanRule = "use lowercase letters, digits and @ . _ + -, not starting with - . or @"
+)
+
+// withNative adds sections, such as a [dnf] section, before [brew] in the
+// postgresql tool, after the replacements of replace.
+func withNative(sections string, replace ...string) []edit {
+	return pg(append(slices.Clone(replace), "[brew]", sections+"\n\n[brew]")...)
+}
+
+func TestLoadNativeRules(t *testing.T) {
+	t.Parallel()
+	const file = "tools/postgresql.toml: "
+	runLoadCases(t, []loadCase{
+		{"dnf and pacman", withNative("[dnf]\npackage = \"postgresql-server\"\nversioned = \"postgresql{major}-server\"\n\n" +
+			"[pacman]\npackage = \"postgresql\"\nservice = \"postgresql\""), nil},
+		{"dnf only", []edit{{file: "tools/postgresql.toml", content: "[tool]\nid = \"postgresql\"\nname = \"PostgreSQL\"\n" +
+			"description = \"Relational database\"\ncategory = \"database\"\n\n[versions]\nmajors = true\n\n" +
+			"[service]\n\n[dnf]\npackage = \"postgresql-server\"\nservice = \"postgresql\"\n"}}, nil},
+		{"dnf package required", withNative("[dnf]\nversioned = \"postgresql{major}-server\""),
+			[]string{file + `dnf.package: is required`}},
+		{"dnf package with uppercase and +", withNative("[dnf]\npackage = \"ImageMagick-c++\""), nil},
+		{"dnf package starting with dash", withNative("[dnf]\npackage = \"-y\""),
+			[]string{file + `dnf.package: invalid name "-y"; ` + dnfRule}},
+		{"dnf group", withNative("[dnf]\npackage = \"@development-tools\""),
+			[]string{file + `dnf.package: invalid name "@development-tools"; ` + dnfRule}},
+		{"dnf glob", withNative("[dnf]\npackage = \"postgresql*\""),
+			[]string{file + `dnf.package: invalid name "postgresql*"; ` + dnfRule}},
+		{"dnf file path", withNative("[dnf]\npackage = \"/usr/bin/psql\""),
+			[]string{file + `dnf.package: invalid name "/usr/bin/psql"; ` + dnfRule}},
+		{"dnf versioned without major", withNative("[dnf]\npackage = \"postgresql-server\"\nversioned = \"postgresql17-server\""),
+			[]string{file + `dnf.versioned: must contain {major}`}},
+		{"dnf invalid unit", withNative("[dnf]\npackage = \"postgresql-server\"\nservice = \"--now\""),
+			[]string{file + `dnf.service: invalid unit name "--now"; ` + unitRule}},
+		{"dnf unit without a service section", withNative("[dnf]\npackage = \"postgresql-server\"\nservice = \"postgresql\"",
+			`[service]`, ``, `systemd = "postgresql"`, ``, `brew = "{formula}"`, ``),
+			[]string{file + `dnf.service: requires a [service] section`}},
+		{"dnf platforms are unknown", withNative("[dnf]\npackage = \"postgresql-server\"\nplatforms = [\"linux\"]"),
+			[]string{file + `dnf.platforms: unknown key`}},
+		{"dnf package file", withNative("[dnf]\npackage = \"postgresql-server.rpm\""),
+			[]string{file + `dnf.package: invalid name "postgresql-server.rpm"; ` + dnfRule}},
+		{"dnf package file in uppercase", withNative("[dnf]\npackage = \"postgresql-server.RPM\""),
+			[]string{file + `dnf.package: invalid name "postgresql-server.RPM"; ` + dnfRule}},
+		{"dnf versioned package file", withNative("[dnf]\npackage = \"postgresql-server\"\nversioned = \"postgresql{major}.Rpm\""),
+			[]string{file + `dnf.versioned: invalid name "postgresql{major}.Rpm"; ` + dnfRule}},
+		{"dnf name with rpm inside", withNative("[dnf]\npackage = \"rpm-build\""), nil},
+		{"dnf note and reason", withNative("[dnf]\npackage = \"postgresql-server\"\n" +
+			"note = \"Fedora installs PostgreSQL from its own repositories.\"\n" +
+			"no_service_reason = \"initialise the cluster with postgresql-setup --initdb first\""), nil},
+		{"dnf note too long", withNative("[dnf]\npackage = \"postgresql-server\"\nnote = \"" + strings.Repeat("x", 201) + "\""),
+			[]string{file + `dnf.note: must be at most 200 characters long, got 201`}},
+		{"pacman note with a control character", withNative("[pacman]\npackage = \"postgresql\"\nnote = \"a\\u001bb\""),
+			[]string{file + `pacman.note: must not contain control characters`}},
+		{"pacman reason with a service", withNative("[pacman]\npackage = \"postgresql\"\nservice = \"postgresql\"\n" +
+			"no_service_reason = \"run initdb first\""),
+			[]string{file + `pacman.no_service_reason: must not be set with pacman.service`}},
+		{"dnf reason without a service section", withNative("[dnf]\npackage = \"postgresql-server\"\nno_service_reason = \"run initdb\"",
+			`[service]`, ``, `systemd = "postgresql"`, ``, `brew = "{formula}"`, ``),
+			[]string{file + `dnf.no_service_reason: requires a [service] section`}},
+		{"pacman leading at", withNative("[pacman]\npackage = \"@base\""),
+			[]string{file + `pacman.package: invalid name "@base"; ` + pacmanRule}},
+		{"pacman at inside", withNative("[pacman]\npackage = \"lib32-x@y\""), nil},
+		{"pacman repository prefix", withNative("[pacman]\npackage = \"extra/postgresql\""),
+			[]string{file + `pacman.package: invalid name "extra/postgresql"; ` + pacmanRule}},
+		{"pacman uppercase", withNative("[pacman]\npackage = \"PostgreSQL\""),
+			[]string{file + `pacman.package: invalid name "PostgreSQL"; ` + pacmanRule}},
+		{"pacman leading dot", withNative("[pacman]\npackage = \".hidden\""),
+			[]string{file + `pacman.package: invalid name ".hidden"; ` + pacmanRule}},
+		{"pacman versioned with another variable", withNative("[pacman]\npackage = \"postgresql\"\nversioned = \"postgresql{codename}\""),
+			[]string{file + `pacman.versioned: must contain {major}`}},
+		{"service only with pacman", withNative("[pacman]\npackage = \"postgresql\"\nservice = \"postgresql\"",
+			`systemd = "postgresql"`, ``, `brew = "{formula}"`, ``), nil},
+	})
+}
+
+func TestLoadNative(t *testing.T) {
+	t.Parallel()
+	fsys := validFS()
+	apply(t, fsys, withNative("[dnf]\npackage = \"postgresql-server\"\nversioned = \"postgresql{major}-server\"\n"+
+		"no_service_reason = \"run postgresql-setup --initdb\"\n\n"+
+		"[pacman]\npackage = \"postgresql\"\nservice = \"postgresql\"\nnote = \"a note\""))
+	c, err := Load(fsys)
+	if err != nil {
+		t.Fatalf("Load() error:\n%v", err)
+	}
+	pg, _ := c.Tool("postgresql")
+	if want := (&catalog.NativePackage{
+		Package: "postgresql-server", Versioned: "postgresql{major}-server", NoServiceReason: "run postgresql-setup --initdb",
+	}); !reflect.DeepEqual(pg.DNF, want) {
+		t.Errorf("DNF = %+v, want %+v", pg.DNF, want)
+	}
+	if want := (&catalog.NativePackage{Package: "postgresql", Service: "postgresql", Note: "a note"}); !reflect.DeepEqual(pg.Pacman, want) {
+		t.Errorf("Pacman = %+v, want %+v", pg.Pacman, want)
+	}
+	if n, _ := c.Tool("node"); n.DNF != nil || n.Pacman != nil {
+		t.Errorf("node DNF, Pacman = %+v, %+v; want nil", n.DNF, n.Pacman)
+	}
 }
 
 func TestLoadAptLatestAndCask(t *testing.T) {

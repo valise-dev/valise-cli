@@ -46,9 +46,10 @@ When the file is valid and this machine is supported, check then compares
 the machine with the file. It only reads: it changes nothing and runs no
 sudo. Each tool maps to the same package and service as in 'valise plan'.
 The package manager says which packages are installed: dpkg-query, which
-reads the local dpkg database, with apt; brew list --versions, which reads
-the Cellar, with Homebrew (auto-update off). check prints one line per
-tool, sorted by id:
+reads the local dpkg database, with apt; rpm -q, which reads the local RPM
+database, with dnf; pacman -Q, which reads the local database, with
+pacman; brew list --versions, which reads the Cellar, with Homebrew
+(auto-update off). check prints one line per tool, sorted by id:
 
   ok                 installed with the version asked for: any version
                      for "latest" and "system"; for "lts", "22" or "16.4"
@@ -66,8 +67,9 @@ otherwise not enabled or not running. When systemd is not running, one
 warning says so and services are not compared. Other sections of the file,
 such as shell or git, are listed as not compared yet.
 
-dpkg-query and systemctl are taken only from /usr/sbin, /usr/bin, /sbin
-and /bin, never from PATH. With apt the comparison uses no network. With
+dpkg-query, rpm, pacman and systemctl are taken only from /usr/sbin,
+/usr/bin, /sbin and /bin, never from PATH. With apt, dnf and pacman the
+comparison uses no network. With
 Homebrew, brew list uses none either; but on older Homebrew versions,
 where brew services comes from the homebrew/services tap, brew services
 info may first install that tap, which downloads it.
@@ -153,7 +155,7 @@ func compareMachine(m *manifest.Manifest, c *catalog.Catalog, p platform.Platfor
 	// skips them below with one warning instead of one per service.
 	pl, _ := plan.Build(m, c, catalog.TargetOf(p), plan.Facts{Systemd: true, WSL: p.WSL})
 	expected := machinecheck.Expect(m, c, pl)
-	if p.PackageManager.Name == platform.ManagerAPT && !p.Systemd && len(expected.Services) > 0 {
+	if p.PackageManager.Name.ManagesSystemdUnits() && !p.Systemd && len(expected.Services) > 0 {
 		ids := make([]string, len(expected.Services))
 		for i, s := range expected.Services {
 			ids[i] = s.ToolID

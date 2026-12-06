@@ -24,6 +24,17 @@ var (
 	aptNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]*[a-z0-9+]$`)
 	// brewNamePattern is the format of brew formulae, casks and services.
 	brewNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9+._@-]*[a-z0-9]$`)
+	// dnfNamePattern is the format of Fedora package names: no glob
+	// characters, no "@" (a group), no "/" (a file) and no white space,
+	// which dnf would read as something else than a name.
+	// A name ending in ".rpm" is read as a package file: dnfNames rejects
+	// it.
+	dnfNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._-]*$`)
+	// pacmanNamePattern follows the Arch package guidelines: lowercase
+	// letters, digits and @ . _ + -, not starting with "-" or ".". No "/"
+	// (a repository prefix) and no leading "@", which valise never passes
+	// to a package manager.
+	pacmanNamePattern = regexp.MustCompile(`^[a-z0-9_+][a-z0-9@._+-]*$`)
 	// commandPattern is the format of the program a tool puts in PATH: a
 	// plain file name, never a path or an option.
 	commandPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
@@ -43,12 +54,17 @@ const (
 	// maxTextLen is the maximum length of names and descriptions, in
 	// characters.
 	maxTextLen = 80
+	// maxNoteLen is the maximum length of the notes and reasons of the
+	// [dnf] and [pacman] sections, in characters.
+	maxNoteLen = 200
 	// maxCommandLen is the maximum length of a command name, in bytes.
-	maxCommandLen = 64
-	idRule        = "use lowercase letters and digits separated by single hyphens"
-	commandRule   = "use a program name of letters, digits and . _ + -, starting with a letter or digit, without a path"
-	aptNameRule   = "use lowercase letters, digits and + . -, starting with a letter or digit and ending with a letter, digit or +"
-	brewNameRule  = "use lowercase letters, digits and + . _ @ -, starting and ending with a letter or digit"
+	maxCommandLen  = 64
+	idRule         = "use lowercase letters and digits separated by single hyphens"
+	commandRule    = "use a program name of letters, digits and . _ + -, starting with a letter or digit, without a path"
+	aptNameRule    = "use lowercase letters, digits and + . -, starting with a letter or digit and ending with a letter, digit or +"
+	brewNameRule   = "use lowercase letters, digits and + . _ @ -, starting and ending with a letter or digit"
+	dnfNameRule    = "use letters, digits and + . _ -, starting with a letter or digit and not ending in .rpm"
+	pacmanNameRule = "use lowercase letters, digits and @ . _ + -, not starting with - . or @"
 )
 
 var (
@@ -180,13 +196,19 @@ func validateTool(file, stem string, t Tool, repos map[string]Repo) Problems {
 	}
 	v.versions(t)
 	if t.Service != nil {
-		v.service(*t.Service)
+		v.service(t)
 	}
-	if t.APT == nil && t.Brew == nil {
-		v.errorf("", "missing sections [apt] and [brew]; declare at least one")
+	if t.APT == nil && t.DNF == nil && t.Pacman == nil && t.Brew == nil {
+		v.errorf("", "missing sections [apt], [dnf], [pacman] and [brew]; declare at least one")
 	}
 	if t.APT != nil {
 		v.apt(*t.APT, repos)
+	}
+	if t.DNF != nil {
+		v.native("dnf", *t.DNF, t.Service != nil, dnfNames{}, dnfNameRule)
+	}
+	if t.Pacman != nil {
+		v.native("pacman", *t.Pacman, t.Service != nil, pacmanNamePattern, pacmanNameRule)
 	}
 	if t.Brew != nil {
 		v.brew(*t.Brew)
@@ -199,8 +221,11 @@ func (v *validator) versions(t Tool) {
 	oneOf(v, "versions.default", vs.Default, DefaultLatest, DefaultSystem)
 	aptVersioned := t.APT != nil && t.APT.Versioned != ""
 	brewVersioned := t.Brew != nil && t.Brew.Versioned != ""
-	if vs.Majors && !aptVersioned && !brewVersioned {
-		v.errorf("versions.majors", "requires apt.versioned or brew.versioned")
+	// dnf and pacman check a version without a versioned package, so
+	// they do not need one.
+	nativeSection := t.DNF != nil || t.Pacman != nil
+	if vs.Majors && !aptVersioned && !brewVersioned && !nativeSection {
+		v.errorf("versions.majors", "requires apt.versioned, brew.versioned, or a [dnf] or [pacman] section")
 	}
 	if vs.LTS == "" {
 		return
@@ -227,9 +252,11 @@ func (v *validator) command(path, s string) {
 	}
 }
 
-func (v *validator) service(s Service) {
-	if s.Systemd == "" && s.Brew == "" {
-		v.errorf("service", "set systemd, brew or both")
+func (v *validator) service(t Tool) {
+	s := *t.Service
+	nativeUnit := (t.DNF != nil && t.DNF.Service != "") || (t.Pacman != nil && t.Pacman.Service != "")
+	if s.Systemd == "" && s.Brew == "" && !nativeUnit {
+		v.errorf("service", "set systemd, brew or both, or the service of [dnf] or [pacman]")
 	}
 	if s.Systemd != "" && !unitPattern.MatchString(s.Systemd) {
 		v.errorf("service.systemd", "invalid unit name %q; use letters, digits and @ . _ : -, starting with a letter or digit", s.Systemd)
@@ -298,10 +325,41 @@ func (v *validator) brew(b BrewPackage) {
 	}
 }
 
+// native checks the [dnf] or [pacman] section, named section. hasService
+// is true when the tool has a [service] section, which a unit needs.
+func (v *validator) native(section string, n NativePackage, hasService bool, pattern nameMatcher, rule string) {
+	v.required(section+".package", n.Package, pattern, rule)
+	if n.Versioned != "" {
+		v.versioned(section+".versioned", n.Versioned, true, pattern, rule)
+	}
+	if n.Note != "" {
+		v.textUpTo(section+".note", n.Note, maxNoteLen)
+	}
+	if n.NoServiceReason != "" {
+		switch {
+		case !hasService:
+			v.errorf(section+".no_service_reason", "requires a [service] section")
+		case n.Service != "":
+			v.errorf(section+".no_service_reason", "must not be set with %s.service", section)
+		default:
+			v.textUpTo(section+".no_service_reason", n.NoServiceReason, maxNoteLen)
+		}
+	}
+	if n.Service == "" {
+		return
+	}
+	switch {
+	case !hasService:
+		v.errorf(section+".service", "requires a [service] section")
+	case !unitPattern.MatchString(n.Service):
+		v.errorf(section+".service", "invalid unit name %q; use letters, digits and @ . _ : -, starting with a letter or digit", n.Service)
+	}
+}
+
 // versioned checks a versioned package template. requireMajor is false only
 // when the repository selects the major, so the package name may have none.
 // The name format is checked with {major} replaced by a sample.
-func (v *validator) versioned(path, s string, requireMajor bool, pattern *regexp.Regexp, rule string) {
+func (v *validator) versioned(path, s string, requireMajor bool, pattern nameMatcher, rule string) {
 	if requireMajor && !strings.Contains(s, MajorVar) {
 		v.errorf(path, "must contain %s", MajorVar)
 		return
@@ -311,7 +369,7 @@ func (v *validator) versioned(path, s string, requireMajor bool, pattern *regexp
 	}
 }
 
-func (v *validator) required(path, s string, pattern *regexp.Regexp, rule string) {
+func (v *validator) required(path, s string, pattern nameMatcher, rule string) {
 	if s == "" {
 		v.errorf(path, "is required")
 		return
@@ -321,10 +379,23 @@ func (v *validator) required(path, s string, pattern *regexp.Regexp, rule string
 
 // name checks a package, formula or service name; expanded is s with its
 // template variables replaced by sample values.
-func (v *validator) name(path, s, expanded string, pattern *regexp.Regexp, rule string) {
+func (v *validator) name(path, s, expanded string, pattern nameMatcher, rule string) {
 	if !pattern.MatchString(expanded) {
 		v.errorf(path, "invalid name %q; %s", s, rule)
 	}
+}
+
+// nameMatcher checks the format of a package name; *regexp.Regexp is one.
+type nameMatcher interface {
+	MatchString(s string) bool
+}
+
+// dnfNames matches dnfNamePattern, except names ending in ".rpm" in any
+// case, which dnf reads as a package file to install.
+type dnfNames struct{}
+
+func (dnfNames) MatchString(s string) bool {
+	return dnfNamePattern.MatchString(s) && !strings.HasSuffix(strings.ToLower(s), ".rpm")
 }
 
 // template checks that s only uses the allowed template variables and
@@ -389,11 +460,16 @@ func (v *validator) id(path, id, stem string) {
 }
 
 func (v *validator) text(path, s string) {
+	v.textUpTo(path, s, maxTextLen)
+}
+
+// textUpTo checks a required plain text of at most limit characters.
+func (v *validator) textUpTo(path, s string, limit int) {
 	switch n := utf8.RuneCountInString(s); {
 	case n == 0:
 		v.errorf(path, "is required")
-	case n > maxTextLen:
-		v.errorf(path, "must be at most %d characters long, got %d", maxTextLen, n)
+	case n > limit:
+		v.errorf(path, "must be at most %d characters long, got %d", limit, n)
 	case strings.ContainsFunc(s, unicode.IsControl):
 		v.errorf(path, "must not contain control characters")
 	}

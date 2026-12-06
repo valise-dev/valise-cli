@@ -42,6 +42,7 @@ func ParseOSRelease(data []byte) (Distro, error) {
 		VersionID:       vars["VERSION_ID"],
 		VersionCodename: vars["VERSION_CODENAME"],
 		PrettyName:      vars["PRETTY_NAME"],
+		VariantID:       strings.ToLower(vars["VARIANT_ID"]),
 	}
 	if like := strings.Fields(strings.ToLower(vars["ID_LIKE"])); len(like) > 0 {
 		d.IDLike = like

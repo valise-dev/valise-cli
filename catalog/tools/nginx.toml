@@ -2,6 +2,12 @@
 # (trixie); systemd unit nginx.service ships in nginx-common (file lists on
 # packages.debian.org trixie and packages.ubuntu.com noble). brew formula with
 # the formulae.brew.sh API (HTTP 200, declares a service).
+#
+# dnf: verified 2026-12-05 with dnf repoquery on Fedora 45 (fedora and updates
+# repositories): nginx 2:1.30.8-2.fc45, unit nginx.service in its file list.
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core and extra
+# repositories): nginx 1.30.8-1, unit nginx.service in its file list (pacman
+# -Fl).
 
 [tool]
 id = "nginx"
@@ -20,6 +26,14 @@ brew = "nginx"
 
 [apt]
 package = "nginx"
+
+[dnf]
+package = "nginx"
+service = "nginx"
+
+[pacman]
+package = "nginx"
+service = "nginx"
 
 [brew]
 formula = "nginx"

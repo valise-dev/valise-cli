@@ -3,6 +3,12 @@
 # Verified 2026-11-16 with apt-cache policy on Debian 13 (trixie).
 # No tool.command: it installs several programs (gcc, make) that other
 # packages also ship, so none tells whether it is installed.
+#
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core repository):
+# base-devel 1-2, the meta-package with gcc, make, binutils and the other
+# tools to build packages.
+# dnf: no section. Fedora has no meta-package for this, only the
+# development-tools and c-development groups, which are not packages.
 
 [tool]
 id = "build-essential"
@@ -15,3 +21,6 @@ default = "system"
 
 [apt]
 package = "build-essential"
+
+[pacman]
+package = "base-devel"

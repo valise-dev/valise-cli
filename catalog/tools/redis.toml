@@ -2,6 +2,17 @@
 # (trixie); systemd unit redis-server.service from the redis-server file lists
 # on packages.debian.org (trixie) and packages.ubuntu.com (noble). brew
 # formula with the formulae.brew.sh API (HTTP 200, declares a service).
+#
+# dnf: verified 2026-12-05 with dnf repoquery on Fedora 45 (fedora and updates
+# repositories): there is no "redis" package; Fedora replaced Redis with its
+# fork Valkey (valkey 9.1.4-1.fc45, unit valkey.service in its file list).
+# redis-server comes with the separate valkey-compat-redis package, which is
+# not installed.
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core and extra
+# repositories): there is no "redis" package (it moved to the AUR); valkey
+# 9.2.1-1 replaces it, with units valkey.service and redis.service and
+# /usr/bin/redis-server in its file list (pacman -Fl).
+# Both install Valkey, a Redis-compatible server, for this tool.
 
 [tool]
 id = "redis"
@@ -20,6 +31,16 @@ brew = "redis"
 
 [apt]
 package = "redis-server"
+
+[dnf]
+package = "valkey"
+service = "valkey"
+note = "Fedora ships Valkey, a Redis-compatible fork, instead of Redis: valise installs valkey and its valkey service. The redis-server and redis-cli names come with valkey-compat-redis."
+
+[pacman]
+package = "valkey"
+service = "valkey"
+note = "Arch Linux ships Valkey, a Redis-compatible fork, instead of Redis: valise installs valkey, which also provides redis-server and the redis service."
 
 [brew]
 formula = "redis"

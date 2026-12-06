@@ -39,9 +39,11 @@ them) and the sections plan does not handle yet. Steps that run as root
 are shown with sudo.
 
 plan then checks the packages with the package manager, without updating
-its package lists (apt-cache madison with apt; brew info with Homebrew
-and auto-update off, which may still download its formula index if it
-has none cached), and shows the version each one would install. A minor
+its package lists (apt-cache madison with apt; dnf -C repoquery, which
+reads only the metadata cache, with dnf; pacman -Si, which reads the sync
+databases, with pacman; brew info with Homebrew and auto-update off,
+which may still download its formula index if it has none cached), and
+shows the version each one would install. A minor
 version such as "16.4" is resolved to the newest matching version and
 pinned in the install command. Like apt by default, a version from a
 backports suite is chosen only when no other source offers the package,
@@ -54,6 +56,18 @@ the architecture of this machine, as dpkg --print-architecture prints it
 (when dpkg cannot run, the one valise was built for, with a warning).
 --no-verify skips these checks, so every repository the tools need is
 listed to add.
+
+With dnf (Fedora) and pacman (Arch Linux), valise adds no repository: a
+tool that needs a third-party repository is not available. These package
+managers install the version their repositories have; valise never pins
+one with them. A version such as "22", "lts" or "16.4" is checked against
+the version offered, and is an error when it does not match, or when the
+package manager cannot be queried. With pacman, a package that
+pacman.conf ignores (IgnorePkg, IgnoreGroup) is an error, and so is any
+package when pacman cannot be queried. pacman never refreshes its sync
+databases for valise (that would be a partial upgrade): when a package is
+missing from them, run 'sudo pacman -Syu' first. dnf reads its metadata
+cache: when it has none, run 'sudo dnf makecache'.
 
 Problems go to stderr: errors for what cannot be installed here (a tool
 not available with this package manager, a minor version with brew, a
@@ -117,7 +131,8 @@ func makePlan(path string, verify bool, unsupported string, deps dependencies, e
 		return planned{}, &failure{
 			code: ExitError,
 			err:  fmt.Errorf("%s: %w", unsupported, err),
-			hint: "valise supports Debian-based Linux with apt and macOS with Homebrew; 'valise check' still validates the file",
+			hint: "valise supports Debian-based Linux with apt, Fedora with dnf, Arch-based Linux with pacman " +
+				"and macOS with Homebrew; 'valise check' still validates the file",
 		}
 	}
 	// Only the checks that do not depend on the platform make the file

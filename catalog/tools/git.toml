@@ -1,5 +1,10 @@
 # Verified 2026-11-16: apt package with apt-cache policy on Debian 13
 # (trixie); brew formula with the formulae.brew.sh API (HTTP 200).
+#
+# dnf: verified 2026-12-05 with dnf repoquery on Fedora 45 (fedora and updates
+# repositories): git 2.56.1-1.fc45.
+# pacman: verified 2026-12-05 with pacman -Si on Arch Linux (core and extra
+# repositories): git 2.56.1-1.
 
 [tool]
 id = "git"
@@ -13,6 +18,12 @@ command = "git"
 default = "latest"
 
 [apt]
+package = "git"
+
+[dnf]
+package = "git"
+
+[pacman]
 package = "git"
 
 [brew]

@@ -45,8 +45,8 @@ type Plan struct {
 	// Packages are the packages to install, one per tool, sorted by tool
 	// id.
 	Packages []Package
-	// Install are the commands that install Packages: one for apt; for brew
-	// one for the formulae and one for the casks.
+	// Install are the commands that install Packages: one for apt, dnf and
+	// pacman; for brew one for the formulae and one for the casks.
 	Install []Command
 	// Services are the services to enable and start, sorted by tool id.
 	Services []Service
@@ -98,7 +98,7 @@ type Repo struct {
 // Package is the package that installs one tool.
 type Package struct {
 	ToolID string
-	// Name is the apt package, or the brew formula or cask.
+	// Name is the apt, dnf or pacman package, or the brew formula or cask.
 	Name string
 	// Cask is true when Name is a brew cask.
 	Cask bool
@@ -107,6 +107,10 @@ type Package struct {
 	// offers; when the package comes from a repository not added yet,
 	// unpack picks it after adding the repository.
 	MinorPrefix string
+	// VersionPrefix is the version asked for with dnf or pacman, such as
+	// "22" or "16.4"; empty otherwise. Verify checks that the version the
+	// package manager would install starts with it; it is never pinned.
+	VersionPrefix string
 	// Check is what Verify found about the package; the zero value when
 	// it was not checked.
 	Check Check
@@ -120,7 +124,8 @@ type Package struct {
 // Service is a service to enable and start.
 type Service struct {
 	ToolID string
-	// Name is the systemd unit or the brew services name.
+	// Name is the systemd unit (apt, dnf, pacman) or the brew services
+	// name.
 	Name    string
 	Command Command
 }

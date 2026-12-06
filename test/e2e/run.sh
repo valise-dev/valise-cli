@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Container tests for valise: runs a prebuilt static valise binary inside a
-# fresh container of a stock Debian or Ubuntu image, as an unprivileged user
-# whose only sudo rule is NOPASSWD (the user has no password), and checks
-# exit codes and key output lines of each scenario.
+# fresh container of a stock Debian, Ubuntu, Fedora or Arch Linux image, as
+# an unprivileged user whose only sudo rule is NOPASSWD (the user has no
+# password), and checks exit codes and key output lines of each scenario.
 #
 # Usage: test/e2e/run.sh [--suite distro|repos] <image> <valise-binary>
 #
 #   distro  distribution packages only (default; needs the distribution
-#           mirrors, nothing else)
+#           mirrors, nothing else); any of the images above
 #   repos   third-party apt repositories (NodeSource, GitHub CLI); needs
-#           network access to them
+#           network access to them; Debian and Ubuntu only
 #
 # Prints PASS or FAIL per scenario and exits 1 when any scenario fails,
 # 2 on a usage or setup error. Needs Docker. The container is removed on exit.
@@ -60,14 +60,34 @@ docker run --detach --name "$container" \
 	--mount "type=bind,source=$manifests_dir,target=$MANIFESTS,readonly" \
 	-- "$image" sleep infinity >/dev/null || die "cannot start $image"
 
-# sudo and the CA certificates are the only extra packages. The apt lists are
-# kept on purpose: valise plan checks packages against them. The user is
-# created without a password; sudo lets it run anything without one.
-printf '==> preparing the container\n'
+# The package manager of the image decides how the container is prepared
+# and which install line and messages the scenarios expect.
+family=$(docker exec "$container" sh -c 'for m in apt-get dnf pacman; do
+	if command -v "$m" >/dev/null; then echo "${m%-get}"; exit; fi
+done') || die "cannot inspect $image"
+case $family in
+apt | dnf | pacman) ;;
+*) die "$image has neither apt-get, dnf nor pacman" ;;
+esac
+[[ $suite == distro || $family == apt ]] || die "suite $suite needs a Debian or Ubuntu image"
+
+# sudo (and the CA certificates on apt) are the only extra packages. The
+# package lists are kept on purpose: valise plan checks packages against
+# them (apt lists, the dnf metadata cache, the pacman sync databases). On
+# Arch the whole system is upgraded first: installing sudo after a bare
+# database refresh would be a partial upgrade. The user is created without
+# a password; sudo lets it run anything without one.
+printf '==> preparing the container (%s)\n' "$family"
 docker exec --interactive --env DEBIAN_FRONTEND=noninteractive \
-	"$container" sh -eu -s -- "$E2E_USER" >"$output" 2>&1 <<'SETUP' || {
-apt-get update -qq -o Acquire::Retries=3
-apt-get install -qq -y --no-install-recommends sudo ca-certificates >/dev/null
+	"$container" sh -eu -s -- "$E2E_USER" "$family" >"$output" 2>&1 <<'SETUP' || {
+case $2 in
+apt)
+	apt-get update -qq -o Acquire::Retries=3
+	apt-get install -qq -y --no-install-recommends sudo ca-certificates >/dev/null
+	;;
+dnf) dnf install -y -q --setopt=retries=3 sudo >/dev/null ;;
+pacman) pacman -Syu --noconfirm --needed sudo >/dev/null ;;
+esac
 useradd --create-home --shell /bin/bash "$1"
 printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$1" >/etc/sudoers.d/valise-e2e
 chmod 0440 /etc/sudoers.d/valise-e2e
@@ -76,6 +96,24 @@ SETUP
 	cat -- "$output" >&2
 	die "cannot prepare the container"
 }
+
+# What the distro suite expects from each package manager: the end of the
+# install line of happy.toml (redis is valkey on Fedora and Arch) and the
+# error of plan-error.toml.
+case $family in
+apt)
+	happy_install="--no-install-recommends htop jq redis-server tmux"
+	plan_error="vscode has no package in the distribution repositories"
+	;;
+dnf)
+	happy_install="--setopt=install_weak_deps=False -- htop jq tmux valkey"
+	plan_error="vscode is not available with dnf on this platform"
+	;;
+pacman)
+	happy_install="--needed --noconfirm -- htop jq tmux valkey"
+	plan_error="vscode is not available with pacman on this platform"
+	;;
+esac
 
 passed=0
 failed=0
@@ -139,7 +177,7 @@ distro_suite() {
 	start "plan: plan error exits 3"
 	run_as "$E2E_USER" plan -f "$MANIFESTS/plan-error.toml"
 	expect_code 3
-	expect_line "vscode has no package in the distribution repositories"
+	expect_line "$plan_error"
 	finish
 
 	start "unpack: plan error exits 3 before changing anything"
@@ -158,7 +196,7 @@ distro_suite() {
 	start "plan: lists the packages"
 	run_as "$E2E_USER" plan -f "$happy"
 	expect_code 0
-	expect_line "--no-install-recommends htop jq redis-server tmux"
+	expect_line "$happy_install"
 	expect_line "jq --version"
 	finish
 
