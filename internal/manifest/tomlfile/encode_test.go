@@ -76,7 +76,10 @@ func TestEncodeErrors(t *testing.T) {
 	}{
 		{"nil", nil, nil, "no [valise] section"},
 		{"no valise", &manifest.Manifest{}, nil, "no [valise] section"},
-		{"other section", &manifest.Manifest{Valise: schema, Hooks: &manifest.Hooks{}}, nil, "only the [valise], [tools], [shell], [git] and [dotfiles]"},
+		{"other section", &manifest.Manifest{Valise: schema, Hooks: &manifest.Hooks{}}, nil, "only the [valise], [tools], [shell], [git], [folders], [env_vars]"},
+		{"env var name", &manifest.Manifest{Valise: schema, EnvVars: map[string]string{"a = 1\n[x]": "v"}}, nil, "invalid env_vars name"},
+		{"env var value with a newline", &manifest.Manifest{Valise: schema, EnvVars: map[string]string{"A": "x\n[hooks]"}}, nil, "control characters"},
+		{"folder with a newline", &manifest.Manifest{Valise: schema, Folders: map[string]string{"a": "~/a\n"}}, nil, "control characters"},
 		{"git name with a newline", &manifest.Manifest{Valise: schema, Git: &manifest.Git{Name: ptr("a\n[x]")}}, nil, "control characters"},
 		{"dotfiles source with a tab", &manifest.Manifest{Valise: schema, Dotfiles: &manifest.Dotfiles{Source: ptr("a\tb")}}, nil, "control characters"},
 		{"header with a newline", &manifest.Manifest{Valise: schema}, []string{"a\nb = 1"}, "control characters"},
@@ -159,5 +162,45 @@ func TestEncodeEmptyGitSkipped(t *testing.T) {
 	got, err := Encode(&manifest.Manifest{Valise: &manifest.Valise{Schema: ptr(int64(1))}, Git: &manifest.Git{}}, nil)
 	if err != nil || strings.Contains(string(got), "[git]") {
 		t.Errorf("Encode = %q, %v; want no [git]", got, err)
+	}
+}
+
+func TestEncodeEnvVarsAndFoldersRoundTrip(t *testing.T) {
+	t.Parallel()
+	m := &manifest.Manifest{
+		Valise:  &manifest.Valise{Schema: ptr(int64(1))},
+		Tools:   map[string]manifest.Tool{"jq": {Version: ptr("latest")}},
+		Git:     &manifest.Git{DefaultBranch: ptr("main")},
+		Folders: map[string]string{"projects": "~/projects", "my code": "~/My Code", "code": "~/code"},
+		EnvVars: map[string]string{
+			"GOPATH": "{{ user.home }}/go", "EDITOR": `code --wait "x" \ y`, "DEPLOY_VAR": "${secret:DEPLOY_VAR}",
+		},
+		Dotfiles: &manifest.Dotfiles{Source: ptr("https://example.com/jane/dotfiles.git")},
+	}
+	got, err := Encode(m, nil)
+	if err != nil {
+		t.Fatalf("Encode error: %v", err)
+	}
+	want := "[valise]\nschema = 1\n\n[tools]\njq = \"latest\"\n\n" +
+		"[git]\ndefault_branch = \"main\"\n\n" +
+		"[folders]\ncode = \"~/code\"\n\"my code\" = \"~/My Code\"\nprojects = \"~/projects\"\n\n" +
+		"[env_vars]\nDEPLOY_VAR = \"${secret:DEPLOY_VAR}\"\nEDITOR = \"code --wait \\\"x\\\" \\\\ y\"\nGOPATH = \"{{ user.home }}/go\"\n\n" +
+		"[dotfiles]\nsource = \"https://example.com/jane/dotfiles.git\"\n"
+	if string(got) != want {
+		t.Errorf("Encode =\n%s\nwant\n%s", got, want)
+	}
+	back, diags := Decode("valise.toml", got)
+	if diags.HasErrors() {
+		t.Fatalf("Decode: %v", diags)
+	}
+	for k, v := range m.EnvVars {
+		if back.EnvVars[k] != v {
+			t.Errorf("env_vars.%s = %q, want %q", k, back.EnvVars[k], v)
+		}
+	}
+	for k, v := range m.Folders {
+		if back.Folders[k] != v {
+			t.Errorf("folders.%s = %q, want %q", k, back.Folders[k], v)
+		}
 	}
 }

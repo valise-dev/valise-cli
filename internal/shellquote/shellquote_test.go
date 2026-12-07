@@ -97,3 +97,64 @@ func roundTrip(t *testing.T, shell string, newShell func(context.Context) *exec.
 		})
 	}
 }
+
+func TestUnquoteRoundTrip(t *testing.T) {
+	t.Parallel()
+	extra := []string{"'", "''", `\'`, `'\''`, "a'b'c", `\\`, "é ñ 日本", "${secret:X}", "{{ user.home }}"}
+	values := extra
+	for _, p := range payloads {
+		values = append(values, p.in)
+	}
+	for _, v := range values {
+		w, err := Quote(v)
+		if err != nil {
+			continue
+		}
+		if got, err := Unquote(w); err != nil || got != v {
+			t.Errorf("Unquote(Quote(%q)) = %q, %v; want %q", v, got, err, v)
+		}
+		fw, err := QuoteFish(v)
+		if err != nil {
+			t.Fatalf("QuoteFish(%q): %v", v, err)
+		}
+		if got, err := UnquoteFish(fw); err != nil || got != v {
+			t.Errorf("UnquoteFish(QuoteFish(%q)) = %q, %v; want %q", v, got, err, v)
+		}
+	}
+}
+
+func TestUnquoteRejects(t *testing.T) {
+	t.Parallel()
+	posix := []string{"", "'", "vim", `"vim"`, "'vim", "vim'", "'a'b'", `'a\'b'`, "'a'\\''", "'a\x00'", "'a' 'b'", `$'a'`}
+	for _, w := range posix {
+		if got, err := Unquote(w); !errors.Is(err, ErrNotQuoted) {
+			t.Errorf("Unquote(%q) = %q, %v; want ErrNotQuoted", w, got, err)
+		}
+	}
+	fish := []string{"", "'", "vim", `"vim"`, "'a'b'", `'a\b'`, `'a\'`, `'\'`, "'a\x00'", "'a' 'b'"}
+	for _, w := range fish {
+		if got, err := UnquoteFish(w); !errors.Is(err, ErrNotQuoted) {
+			t.Errorf("UnquoteFish(%q) = %q, %v; want ErrNotQuoted", w, got, err)
+		}
+	}
+}
+
+// FuzzUnquote checks that every word Unquote and UnquoteFish accept is
+// exactly what Quote and QuoteFish write for the value returned.
+func FuzzUnquote(f *testing.F) {
+	for _, s := range []string{"'vim'", `''\'''`, `'\\'`, `'a\'b'`} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, w string) {
+		if v, err := Unquote(w); err == nil {
+			if back, _ := Quote(v); back != w {
+				t.Errorf("Quote(Unquote(%q)) = %q", w, back)
+			}
+		}
+		if v, err := UnquoteFish(w); err == nil {
+			if back, _ := QuoteFish(v); back != w {
+				t.Errorf("QuoteFish(UnquoteFish(%q)) = %q", w, back)
+			}
+		}
+	})
+}

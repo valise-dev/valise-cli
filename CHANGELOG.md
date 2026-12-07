@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `valise pack` writes `[env_vars]`: from the environment only a fixed
+  list (`EDITOR`, `VISUAL`, `PAGER`, `MANPAGER`, `LANG`, `LANGUAGE`, the
+  `LC_` variables, `TZ`, `GOPATH`, `GOBIN`, `GOPROXY`, `GOPRIVATE`,
+  `GOFLAGS`, `PNPM_HOME`, `NPM_CONFIG_PREFIX`, `PYENV_ROOT`, `PIPX_HOME`,
+  `CARGO_HOME`, `RUSTUP_HOME`, `JAVA_HOME`), plus the variables of the
+  `# >>> valise >>>` block of `~/.bashrc`, `${ZDOTDIR:-~}/.zshrc` or
+  `config.fish`, read strictly (`export NAME='value'`, `set -gx NAME
+  'value'`). The home directory is written as `{{ user.home }}`, and a
+  value that looks like a secret, a URL with user information or the
+  value of a variable whose name says it is a secret (`*TOKEN*`,
+  `*PASSWORD*`, `*_KEY`, ...) as `${secret:NAME}`. `--no-env` leaves
+  the section out.
+- `valise pack` proposes `[folders]` for `~/code`, `~/projects`,
+  `~/Projects`, `~/src`, `~/dev`, `~/work`, `~/repos` and `~/go`,
+  unchecked; `--folders` writes them, `--folder NAME=PATH` adds one of
+  your own and `--no-folders` detects none.
+- `valise pack --redact` also leaves out the env values that hold the
+  user name, `GOPRIVATE`, and a `GOPROXY` or `NPM_CONFIG_PREFIX` naming
+  a non-public host.
+- `shellquote.Unquote` and `UnquoteFish`, the exact inverses of `Quote`
+  and `QuoteFish`.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

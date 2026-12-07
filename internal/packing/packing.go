@@ -1,12 +1,14 @@
 // Package packing captures the tools and services of a machine, and the
-// shell, git identity and dotfiles repository of its user, as a
-// valise.toml manifest: the application logic of valise pack.
+// shell, git identity, dotfiles repository, environment variables and
+// work folders of its user, as a valise.toml manifest: the application
+// logic of valise pack.
 //
 // It reads the machine through the Machine port (the packages installed
 // explicitly and the state of services), which pkgquery implements, and
 // maps each package back to its catalog tool with catalog.PackageIndex.
-// ReadIdentity reads the configuration files of the user through an
-// fs.FS, without running any program. Build is pure: from the catalog,
+// ReadIdentity, ReadEnvVars and ReadFolders read the configuration files
+// of the user through an fs.FS, and the environment from a map, without
+// running any program. Build is pure: from the catalog,
 // the target and what was read it returns what to write and what is left
 // out. Every string it returns for writing has been checked by package
 // secrets: a value that looks like a secret is left out, never written.
@@ -103,6 +105,22 @@ type Input struct {
 	Notes []Note
 	// Header are the comment lines of the file.
 	Header []string
+	// EnvVars are the variables for [env_vars] as read (ReadEnvVars), by
+	// name; Build checks them.
+	EnvVars map[string]string
+	// Home is the home directory of the user, replaced by HomeTemplate in
+	// the values of EnvVars.
+	Home string
+	// Redact leaves out the values of EnvVars that may reveal internal
+	// hosts (--redact), and those that hold RedactUser.
+	Redact bool
+	// RedactUser, when not empty, is the user name: a value of EnvVars
+	// that still holds it as a word is left out (--redact).
+	RedactUser string
+	// Folders are the folders for [folders]: those ReadFolders found and
+	// those given with --folder, a later one replacing an earlier one of
+	// the same name; Build checks them.
+	Folders []Folder
 }
 
 // Result is what Build captured.
@@ -126,6 +144,30 @@ type Result struct {
 	// LeftOut are the values read but not written, because they look like
 	// a secret or valise.toml would reject them, in the order found.
 	LeftOut []LeftOut
+	// EnvVars are the variables to write to [env_vars], sorted by name.
+	EnvVars []EnvVar
+	// Folders are the folders to write to [folders], sorted by name.
+	Folders []Folder
+}
+
+// Empty reports whether r has nothing to write: no tool, identity value,
+// variable or folder.
+func (r Result) Empty() bool {
+	return len(r.Tools) == 0 && r.Identity == (Identity{}) && len(r.EnvVars) == 0 && len(r.Folders) == 0
+}
+
+// WithoutEnvVars returns r without the variables of names, which are then
+// not written. r is not modified.
+func (r Result) WithoutEnvVars(names ...string) Result {
+	r.EnvVars = slices.DeleteFunc(slices.Clone(r.EnvVars), func(v EnvVar) bool { return slices.Contains(names, v.Name) })
+	return r
+}
+
+// WithoutFolders returns r without the folders of names, which are then
+// not written. r is not modified.
+func (r Result) WithoutFolders(names ...string) Result {
+	r.Folders = slices.DeleteFunc(slices.Clone(r.Folders), func(f Folder) bool { return slices.Contains(names, f.Name) })
+	return r
 }
 
 // Omit returns r without the identity values of fields, which are then
@@ -178,6 +220,18 @@ func (r Result) Manifest() *manifest.Manifest {
 		m.Tools[t.ID] = manifest.Tool{Version: &v, Service: t.Service, LongForm: t.Service}
 	}
 	addIdentity(m, r.Identity)
+	if len(r.EnvVars) > 0 {
+		m.EnvVars = map[string]string{}
+		for _, v := range r.EnvVars {
+			m.EnvVars[v.Name] = v.Value
+		}
+	}
+	if len(r.Folders) > 0 {
+		m.Folders = map[string]string{}
+		for _, f := range r.Folders {
+			m.Folders[f.Name] = f.Path
+		}
+	}
 	return m
 }
 
@@ -247,7 +301,11 @@ func ServicesToRead(c *catalog.Catalog, target catalog.Target, installed []Packa
 //   - a tool whose version, a header line or an identity value that looks
 //     like a secret (package secrets) is left out, as is an identity value
 //     valise.toml rejects, and listed in Result.LeftOut. The credentials
-//     of a dotfiles URL are removed from it, with a note.
+//     of a dotfiles URL are removed from it, with a note;
+//   - the variables of in.EnvVars are written with the home directory as
+//     HomeTemplate, and one whose value looks like a secret as the marker
+//     ${secret:NAME}, with a note: the value is never written. The folders
+//     of in.Folders are written when valise.toml accepts them.
 func Build(c *catalog.Catalog, target catalog.Target, in Input) Result {
 	ix := c.PackageIndex(target.Manager, target.OS)
 	byTool := map[string][]candidate{}
@@ -295,7 +353,12 @@ func Build(c *catalog.Catalog, target catalog.Target, in Input) Result {
 	r.Header, headerLeftOut = checkHeader(in.Header)
 	r.Identity, identityLeftOut, identityNotes = checkIdentity(in.Identity)
 	r.Notes = append(slices.Clone(in.Notes), identityNotes...)
-	r.LeftOut = slices.Concat(r.LeftOut, headerLeftOut, identityLeftOut)
+	var envLeftOut, folderLeftOut []LeftOut
+	var envNotes []Note
+	r.EnvVars, envLeftOut, envNotes = checkEnvVars(in.EnvVars, in.Home, in.Redact, in.RedactUser)
+	r.Folders, folderLeftOut = checkFolders(in.Folders)
+	r.Notes = append(r.Notes, envNotes...)
+	r.LeftOut = slices.Concat(r.LeftOut, headerLeftOut, identityLeftOut, envLeftOut, folderLeftOut)
 	return r
 }
 

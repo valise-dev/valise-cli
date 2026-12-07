@@ -213,7 +213,7 @@ func (v *validator) folder(p, raw string) {
 func (v *validator) envVars(vars map[string]string) {
 	for _, name := range slices.Sorted(maps.Keys(vars)) {
 		p := child("env_vars", name)
-		if v.noControl(p, "name", name) && !envNamePattern.MatchString(name) {
+		if v.noControl(p, "name", name) && !EnvNamePattern.MatchString(name) {
 			v.errorf(p, "invalid variable name %q; use uppercase letters, digits and underscores, not starting with a digit", name)
 		}
 		value := vars[name]

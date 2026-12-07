@@ -44,6 +44,14 @@ type packOptions struct {
 	dotfiles dotfilesFlag
 	// noTUI asks with the plain-text review even on a terminal (--no-tui).
 	noTUI bool
+	// noEnv leaves out [env_vars] (--no-env).
+	noEnv bool
+	// folders writes the work folders detected (--folders); noFolders
+	// detects none (--no-folders).
+	folders   bool
+	noFolders bool
+	// folderArgs are the folders given as NAME=PATH (--folder).
+	folderArgs []string
 }
 
 // stdoutFile is the --file value that prints the file instead of writing
@@ -97,8 +105,32 @@ looks for a dotfiles repository (~/.dotfiles, ~/dotfiles,
 [dotfiles] source, without credentials; it is written only when checked
 in the checklist or with --dotfiles, which also takes a source of its
 own (--dotfiles=SOURCE). --no-shell and --no-git leave those sections
-out; --redact leaves out the git name and email and [dotfiles], to share
-the file.
+out; --redact leaves out the git name and email and [dotfiles], and the env
+values that hold the user name or may reveal internal hosts (GOPRIVATE,
+a GOPROXY or NPM_CONFIG_PREFIX other than the public ones), to share the
+file.
+
+pack writes [env_vars] from two places only. From the environment it
+takes only a fixed list of variables: EDITOR, VISUAL, PAGER, MANPAGER,
+LANG, LANGUAGE, the LC_ variables, TZ, and where Go, pnpm, npm, pyenv,
+pipx, Cargo, rustup and Java keep their files (GOPATH, PNPM_HOME, ...);
+never PATH, tokens or anything else. It also reads the block between
+"# >>> valise >>>" and "# <<< valise <<<" of the rc file of the shell
+(~/.bashrc, ${ZDOTDIR:-~}/.zshrc or, for fish,
+${XDG_CONFIG_HOME:-~/.config}/fish/config.fish), whose
+values win: only lines export NAME='value' (fish: set -gx NAME 'value')
+are read, any other line is skipped with a note. The home directory in
+a value is written as {{ user.home }}; a value that looks like a secret
+is written as the marker ${secret:NAME}, which unpack asks for, never as
+the value. --no-env leaves [env_vars] out; a row unchecked leaves that
+variable out.
+
+pack proposes [folders] for the work folders found in the home directory
+(~/code, ~/projects, ~/Projects, ~/src, ~/dev, ~/work, ~/repos, ~/go),
+named in lower case ("projects-2" for a second one with the same name),
+unchecked; --folders writes them all, --folder NAME=PATH adds one of
+your own (an absolute path under the home is written as ~/...) and
+--no-folders detects none.
 
 Secrets are never written: every value is checked for private keys,
 tokens (AWS, GitHub, GitLab, Slack, Google, Stripe, JWT), passwords in
@@ -109,9 +141,10 @@ Before writing, pack shows the tools with their version and the package
 they come from, the shell, git and dotfiles values, the tools left out
 with --exclude and the packages not captured, then asks "Write <file>?".
 On a terminal they are shown as a checklist, all checked but the
-dotfiles source: space toggles a row, enter confirms and esc cancels; an
-unchecked row is left out, a tool as with --exclude. --no-tui asks with
-plain text instead. Without a terminal it needs --yes.
+dotfiles source and the folders detected: space toggles a row, enter
+confirms and esc cancels; an unchecked row is left out, a tool as with
+--exclude. --no-tui asks with plain text instead. Without a terminal it
+needs --yes.
 The file is checked as 'valise check' does before it is written, then
 written atomically with mode 0644. An existing file is only replaced
 with --force; a symbolic link is never written through. --stdout (or
@@ -125,10 +158,14 @@ an existing file without --force or packages that cannot be read.`,
   valise pack --stdout > valise.toml
   valise pack --redact --stdout     # to share, without name, email and dotfiles
   valise pack --yes --dotfiles=https://github.com/me/dotfiles.git
-  valise pack --yes --force         # in a script`,
+  valise pack --yes --force         # in a script
+  valise pack --folders --folder www=/var/www/app --no-env`,
 		GroupID: groupCore,
 		Args:    packArgs(&opts),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.folders && opts.noFolders {
+				return usageError(cmd, errors.New("--folders and --no-folders cannot be used together"))
+			}
 			return runPack(global.file, opts, deps, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
@@ -144,6 +181,10 @@ an existing file without --force or packages that cannot be read.`,
 	cmd.Flags().Var(&opts.dotfiles, "dotfiles",
 		"write the dotfiles repository detected, or --dotfiles=SOURCE (a path, an https:// URL or a git@ address)")
 	cmd.Flags().Lookup("dotfiles").NoOptDefVal = "true"
+	cmd.Flags().BoolVar(&opts.noEnv, "no-env", false, "do not write [env_vars]")
+	cmd.Flags().BoolVar(&opts.folders, "folders", false, "write the work folders detected (~/code, ~/projects, ...)")
+	cmd.Flags().BoolVar(&opts.noFolders, "no-folders", false, "do not detect work folders (--folder still adds one)")
+	cmd.Flags().StringArrayVar(&opts.folderArgs, "folder", nil, "add a folder as NAME=PATH (repeatable), such as code=~/code")
 	return cmd
 }
 
@@ -174,12 +215,19 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 		}
 	}
 
+	envFolders, err := readEnvAndFolders(opts, deps)
+	if err != nil {
+		return err
+	}
+	user := redactUser(opts, deps)
+
 	target := catalog.TargetOf(p)
 	services := p.PackageManager.Name == platform.ManagerBrew || p.Systemd
 	identity, notes := readIdentity(opts, deps)
 	in := packing.Input{
 		Services: services, Exclude: opts.exclude,
-		Identity: identity, Notes: notes, Header: packHeader(p, deps.now, opts.redact),
+		Identity: identity, Notes: append(notes, envFolders.notes...), Header: packHeader(p, deps.now, redactHeader(opts.redact, user)),
+		EnvVars: envFolders.vars, Home: envFolders.home, Redact: opts.redact, RedactUser: user, Folders: envFolders.folders,
 	}
 	result, serviceErrs, err := packing.Capture(c, target, deps.packer(p), in)
 	if err != nil {
@@ -192,7 +240,7 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 	out, errOut := &lineWriter{w: stdout}, &lineWriter{w: stderr}
 	// With nothing captured there is nothing to check: the plain-text
 	// question is asked, as without a terminal.
-	if useChecklist(opts, toStdout, deps) && (len(result.Tools) > 0 || result.Identity != (packing.Identity{})) {
+	if useChecklist(opts, toStdout, deps) && !result.Empty() {
 		printPackContext(out, errOut, p, result, serviceErrs, services, opts.redact)
 		return reviewAndWrite(path, packedMachine{catalog: c, target: target, result: result}, opts, deps, out, errOut)
 	}
@@ -203,6 +251,16 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 		notWritten.Dotfiles = result.Identity.Dotfiles
 		result = result.Omit(packing.FieldDotfiles)
 	}
+	// And the work folders detected only with --folders.
+	var foldersNotWritten []packing.Folder
+	if !opts.folders {
+		for _, f := range result.Folders {
+			if f.Detected {
+				foldersNotWritten = append(foldersNotWritten, f)
+			}
+		}
+		result = result.WithoutFolders(detectedFolders(result)...)
+	}
 	data, err := encodePacked(c, target, result)
 	if err != nil {
 		return err
@@ -212,7 +270,7 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 	if toStdout {
 		review = errOut
 	}
-	printPackReview(review, errOut, p, result, serviceErrs, services, opts.redact, notWritten)
+	printPackReview(review, errOut, p, result, serviceErrs, services, opts.redact, notWritten, foldersNotWritten)
 	if toStdout {
 		if _, err := stdout.Write(data); err != nil {
 			return fmt.Errorf("write output: %w", err)
@@ -293,6 +351,7 @@ func reviewAndWrite(path string, packed packedMachine, opts packOptions, deps de
 	}
 	result := packed.result
 	tools, identity := checklistOptions(result.Tools), identityOptions(result.Identity, opts.dotfiles.set)
+	identity = append(identity, envFolderOptions(result, opts.folders)...)
 	title := "Tools to write to %s"
 	if len(identity) > 0 {
 		title = "What to write to %s"
@@ -316,8 +375,10 @@ func reviewAndWrite(path string, packed packedMachine, opts packOptions, deps de
 			}
 		}
 		uncheckedIdentity := uncheckedFields(result.Identity, kept)
-		result = result.Without(unchecked).Omit(uncheckedIdentity...)
-		if len(result.Tools) == 0 && result.Identity == (packing.Identity{}) {
+		uncheckedVars, uncheckedFolders := uncheckedEnvFolders(result, kept)
+		result = result.Without(unchecked).Omit(uncheckedIdentity...).
+			WithoutEnvVars(uncheckedVars...).WithoutFolders(uncheckedFolders...)
+		if result.Empty() {
 			if len(identity) > 0 {
 				out.printf("\nNothing selected; nothing was written.\n")
 			} else {
@@ -325,7 +386,7 @@ func reviewAndWrite(path string, packed packedMachine, opts packOptions, deps de
 			}
 			return out.err
 		}
-		printSelection(out, result, unchecked, uncheckedIdentity)
+		printSelection(out, result, unchecked, uncheckedIdentity, uncheckedPaths(uncheckedVars, uncheckedFolders))
 	}
 	data, err := encodePacked(packed.catalog, packed.target, result)
 	if err != nil {
@@ -408,11 +469,12 @@ func toolRows(tools []packing.Tool, quoteVersion bool) (rows []toolRow, idWidth,
 // printSelection writes what the checklist left: the tools and identity
 // values to write and those unchecked, which the checklist no longer
 // shows once it ends.
-func printSelection(out *lineWriter, r packing.Result, unchecked []string, uncheckedIdentity []packing.Field) {
+func printSelection(out *lineWriter, r packing.Result, unchecked []string, uncheckedIdentity []packing.Field, uncheckedOthers []string) {
 	if len(r.Tools) > 0 {
 		printPackedTools(out, r.Tools)
 	}
 	printIdentity(out, r.Identity, packing.Identity{}, "")
+	printEnvAndFolders(out, r, nil, "")
 	if len(unchecked) > 0 {
 		out.printf("\nExcluded (unchecked): %s\n", termsafe.Escape(strings.Join(unchecked, ", ")))
 	}
@@ -421,7 +483,10 @@ func printSelection(out *lineWriter, r packing.Result, unchecked []string, unche
 		for i, f := range uncheckedIdentity {
 			fields[i] = string(f)
 		}
-		out.printf("\nLeft out (unchecked): %s\n", strings.Join(fields, ", "))
+		uncheckedOthers = append(fields, uncheckedOthers...)
+	}
+	if len(uncheckedOthers) > 0 {
+		out.printf("\nLeft out (unchecked): %s\n", joinFields(uncheckedOthers))
 	}
 }
 
@@ -498,12 +563,14 @@ func encodePacked(c *catalog.Catalog, target catalog.Target, result packing.Resu
 // about services to errOut. Every string is escaped: names and versions
 // come from the package manager.
 // notWritten are identity values found but not written: the dotfiles
-// source without --dotfiles.
+// source without --dotfiles; foldersNotWritten the work folders detected
+// without --folders.
 func printPackReview(review, errOut *lineWriter, p platform.Platform, r packing.Result, serviceErrs map[string]error,
-	services, redact bool, notWritten packing.Identity,
+	services, redact bool, notWritten packing.Identity, foldersNotWritten []packing.Folder,
 ) {
 	printPackSummary(review, errOut, p, r, serviceErrs, services, true)
 	printIdentity(review, r.Identity, notWritten, "not written; pass --dotfiles to write it")
+	printEnvAndFolders(review, r, foldersNotWritten, "unchecked; pass --folders to write it")
 	printIdentityNotes(review, r, redact)
 }
 

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
+	"os/user"
 	"syscall"
 	"time"
 
@@ -117,6 +118,9 @@ type dependencies struct {
 	// getenv returns the value of an environment variable, empty when it
 	// is not set.
 	getenv func(key string) string
+	// userName returns the name of the user running valise, empty when it
+	// is not known. pack --redact leaves out the env values that hold it.
+	userName func() string
 	// fetcher downloads the signing keys of third-party repositories.
 	fetcher keyFetcher
 	// files reads back the files unpack wrote as root, to check them.
@@ -182,10 +186,21 @@ func systemDependencies(stdin io.Reader, stdout io.Writer) dependencies {
 		euid:        os.Geteuid,
 		runner:      platform.OSSystem{},
 		getenv:      os.Getenv,
+		userName:    currentUserName,
 		fetcher:     fetch.New(fetch.Options{UserAgent: "valise/" + version.Version}),
 		files:       platform.OSSystem{},
 		signals:     notifySignals,
 	}
+}
+
+// currentUserName returns the name of the user running valise, from the
+// user database (os/user reads /etc/passwd without cgo; no program is
+// run), else $USER, else empty.
+func currentUserName() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	return os.Getenv("USER")
 }
 
 // notifySignals delivers SIGINT and SIGTERM to the returned channel until

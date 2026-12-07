@@ -210,7 +210,7 @@ identity_suite() {
 	expect_code 0
 	docker exec "$container" cat /tmp/redacted.toml >"$output" 2>&1 ||
 		problems+=("cannot read /tmp/redacted.toml")
-	expect_line "# Redacted: git name, email and dotfiles source left out."
+	expect_line "# Redacted: git name, email, dotfiles source and env values with the user name or internal hosts left out."
 	expect_line 'default = "bash"'
 	expect_line 'default_branch = "trunk"'
 	expect_absent "E2E User" "the git name"
@@ -220,6 +220,74 @@ identity_suite() {
 
 	start "check: the redacted file loads"
 	run_as "$E2E_USER" check -f /tmp/redacted.toml
+	expect_code 0
+	finish
+	run_env=()
+}
+
+# env_suite packs [env_vars] and [folders]: EDITOR and GOPATH from the
+# environment, a valise block in ~/.bashrc with a quoted value, a (fake)
+# token and a value holding the user name, and the folders ~/code and
+# ~/projects.
+env_suite() {
+	local home=/home/$E2E_USER
+	local token
+	token="ghp_$(printf 'c3D4%.0s' {1..9})"
+
+	start "pack: captures env vars and folders, a token as a secret marker"
+	local block
+	block=$(printf '%s\n' '# >>> valise >>>' "export MSG='it'\\''s ok'" "export DEPLOY_TOKEN='$token'" \
+		"export DATA='/srv/$E2E_USER/data'" '# <<< valise <<<')
+	docker exec --user "$E2E_USER" --env HOME="$home" "$container" sh -c '
+		mkdir -p "$HOME/code" "$HOME/projects" && printf "%s\n" "$1" >>"$HOME/.bashrc"
+	' sh "$block" || problems+=("cannot write ~/.bashrc")
+	run_env=(--env HOME="$home" --env SHELL=/bin/bash --env EDITOR=vim --env GOPATH="$home/go")
+	run_as "$E2E_USER" pack --yes --folders -f /tmp/env.toml
+	expect_code 0
+	expect_line "DEPLOY_TOKEN: looks like a GitHub token; written as \${secret:DEPLOY_TOKEN}"
+	expect_absent "$token" "the token"
+	docker exec "$container" cat /tmp/env.toml >"$output" 2>&1 ||
+		problems+=("cannot read /tmp/env.toml")
+	expect_line '[env_vars]'
+	expect_line 'EDITOR = "vim"'
+	expect_line 'GOPATH = "{{ user.home }}/go"'
+	expect_line "MSG = \"it's ok\""
+	expect_line 'DEPLOY_TOKEN = "${secret:DEPLOY_TOKEN}"'
+	expect_line '[folders]'
+	expect_line 'code = "~/code"'
+	expect_line 'projects = "~/projects"'
+	expect_absent "$token" "the token"
+	expect_absent "$home" "the home directory"
+	finish
+
+	start "check: the file with env vars and folders loads"
+	run_as "$E2E_USER" check -f /tmp/env.toml
+	expect_code 0
+	finish
+
+	start "pack --no-env --no-folders: neither section"
+	run_as "$E2E_USER" pack --yes --no-env --no-folders -f /tmp/noenv.toml
+	expect_code 0
+	docker exec "$container" cat /tmp/noenv.toml >"$output" 2>&1 ||
+		problems+=("cannot read /tmp/noenv.toml")
+	expect_absent "[env_vars]" "[env_vars]"
+	expect_absent "[folders]" "[folders]"
+	finish
+
+	start "pack --redact: leaves out env values with the user name"
+	run_as "$E2E_USER" pack --redact --yes --folders -f /tmp/env-redacted.toml
+	expect_code 0
+	expect_line "env_vars.DATA: contains the user name"
+	docker exec "$container" cat /tmp/env-redacted.toml >"$output" 2>&1 ||
+		problems+=("cannot read /tmp/env-redacted.toml")
+	expect_line 'GOPATH = "{{ user.home }}/go"'
+	expect_line 'code = "~/code"'
+	expect_absent "DATA" "the value with the user name"
+	expect_absent "$token" "the token"
+	finish
+
+	start "check: the redacted file with env vars loads"
+	run_as "$E2E_USER" check -f /tmp/env-redacted.toml
 	expect_code 0
 	finish
 	run_env=()
@@ -308,6 +376,7 @@ distro_suite() {
 	finish
 
 	identity_suite
+	env_suite
 
 	start "unpack: hooks-only file runs its hook as the user"
 	run_as "$E2E_USER" unpack --allow-hooks -f "$MANIFESTS/hooks-only.toml"
