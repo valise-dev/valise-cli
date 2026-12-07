@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -35,6 +36,8 @@ type packOptions struct {
 	exclude []string
 	// redact anonymises the sections a later version captures (--redact).
 	redact bool
+	// noTUI asks with the plain-text review even on a terminal (--no-tui).
+	noTUI bool
 }
 
 // stdoutFile is the --file value that prints the file instead of writing
@@ -84,7 +87,10 @@ version, with --redact.
 
 Before writing, pack shows the tools with their version and the package
 they come from, the tools left out with --exclude and the packages not
-captured, then asks "Write <file>?". Without a terminal it needs --yes.
+captured, then asks "Write <file>?". On a terminal the tools are shown as
+a checklist, all checked: space toggles a tool, enter confirms and esc
+cancels; an unchecked tool is left out as with --exclude. --no-tui asks
+with plain text instead. Without a terminal it needs --yes.
 The file is checked as 'valise check' does before it is written, then
 written atomically with mode 0644. An existing file is only replaced
 with --force; a symbolic link is never written through. --stdout (or
@@ -107,6 +113,7 @@ an existing file without --force or packages that cannot be read.`,
 	cmd.Flags().BoolVar(&opts.force, "force", false, "overwrite the file if it exists")
 	cmd.Flags().BoolVar(&opts.stdout, "stdout", false, "print the file to stdout instead of writing it (same as -f -)")
 	cmd.Flags().StringSliceVar(&opts.exclude, "exclude", nil, "tool ids to leave out (e.g. docker,vscode)")
+	cmd.Flags().BoolVar(&opts.noTUI, "no-tui", false, "review with plain text instead of the interactive checklist")
 	cmd.Flags().BoolVar(&opts.redact, "redact", false,
 		"anonymize ports, IPs and firewall rules before sharing the file (not implemented yet)")
 	return cmd
@@ -154,12 +161,18 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 	if err != nil {
 		return &failure{code: ExitError, err: fmt.Errorf("%w; nothing was written", err)}
 	}
+	out, errOut := &lineWriter{w: stdout}, &lineWriter{w: stderr}
+	// With no tool captured there is nothing to check: the plain-text
+	// question is asked, as without a terminal.
+	if useChecklist(opts, toStdout, deps) && len(result.Tools) > 0 {
+		printPackContext(out, errOut, p, result, serviceErrs, services)
+		return reviewAndWrite(path, packedMachine{catalog: c, target: target, platform: p, result: result}, opts, deps, out, errOut)
+	}
 	data, err := encodePacked(c, target, p, result, deps.now)
 	if err != nil {
 		return err
 	}
 
-	out, errOut := &lineWriter{w: stdout}, &lineWriter{w: stderr}
 	review := out
 	if toStdout {
 		review = errOut
@@ -172,6 +185,168 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 		return errors.Join(errOut.err)
 	}
 	return confirmAndWrite(path, data, len(result.Tools), opts, deps, out, errOut)
+}
+
+// packReviewer asks a person on a terminal which of the captured tools
+// pack writes and whether to write the file. The labels and questions it
+// is given are already escaped for the terminal.
+type packReviewer interface {
+	// SelectTools shows options as a checklist titled title, all checked,
+	// and returns the ids of the options left checked. It returns
+	// errReviewCancelled when the person cancels.
+	SelectTools(title string, options []toolOption) ([]string, error)
+	// Confirm asks question, no by default. It returns errReviewCancelled
+	// when the person cancels.
+	Confirm(question string) (bool, error)
+}
+
+// toolOption is a tool of the checklist: its id and the line shown.
+type toolOption struct {
+	ID    string
+	Label string
+}
+
+// errReviewCancelled is returned by a packReviewer when the person
+// cancels the review: nothing is written, and pack still exits 0.
+var errReviewCancelled = errors.New("review cancelled")
+
+// useChecklist reports whether pack reviews with the interactive
+// checklist of deps.reviewer rather than with plain text: only on a
+// terminal, and never with --yes, --stdout (or -f -) or --no-tui.
+func useChecklist(opts packOptions, toStdout bool, deps dependencies) bool {
+	return deps.reviewer != nil && !opts.yes && !toStdout && !opts.noTUI
+}
+
+// packedMachine is what pack captured from a machine, with what it needs
+// to encode it.
+type packedMachine struct {
+	catalog  *catalog.Catalog
+	target   catalog.Target
+	platform platform.Platform
+	result   packing.Result
+}
+
+// reviewAndWrite shows the tools of packed as a checklist, leaves out
+// those unchecked as --exclude does, asks whether to write path and
+// writes it. Cancelling either question writes nothing and is no error.
+// The signals of the write start only after the questions end, so they
+// never compete with the terminal handling of the reviewer.
+func reviewAndWrite(path string, packed packedMachine, opts packOptions, deps dependencies, out, errOut *lineWriter) error {
+	shown := termsafe.String(path)
+	// Never ask about a review that could not be shown.
+	if err := errors.Join(out.err, errOut.err); err != nil {
+		return err
+	}
+	result := packed.result
+	if len(result.Tools) > 0 {
+		kept, err := deps.reviewer.SelectTools(
+			fmt.Sprintf("Tools to write to %s", shown),
+			checklistOptions(result.Tools))
+		if errors.Is(err, errReviewCancelled) {
+			out.printf("\nCancelled. Nothing was written.\n")
+			return out.err
+		}
+		if err != nil {
+			return err
+		}
+		var unchecked []string
+		for _, t := range result.Tools {
+			if !slices.Contains(kept, t.ID) {
+				unchecked = append(unchecked, t.ID)
+			}
+		}
+		result = result.Without(unchecked)
+		if len(result.Tools) == 0 {
+			out.printf("\nNo tools selected; nothing was written.\n")
+			return out.err
+		}
+		printSelection(out, result.Tools, unchecked)
+	}
+	data, err := encodePacked(packed.catalog, packed.target, packed.platform, result, deps.now)
+	if err != nil {
+		return err
+	}
+	if err := out.err; err != nil {
+		return err
+	}
+	ok, err := deps.reviewer.Confirm(fmt.Sprintf("Write %s?", shown))
+	if err != nil && !errors.Is(err, errReviewCancelled) {
+		return err
+	}
+	if !ok || err != nil {
+		out.printf("Cancelled. Nothing was written.\n")
+		return out.err
+	}
+	return writePacked(path, data, len(result.Tools), opts, deps, out, errOut)
+}
+
+// checklistOptions returns one option per tool, labelled with its id, the
+// version written and the package it comes from, aligned, then why the
+// major was not written and the other packages of the tool.
+func checklistOptions(tools []packing.Tool) []toolOption {
+	rows, idWidth, versionWidth := toolRows(tools, true)
+	options := make([]toolOption, 0, len(rows))
+	for _, r := range rows {
+		label := fmt.Sprintf("%-*s  %-*s  (%s)%s", idWidth, r.id, versionWidth, r.version, r.from, r.notes)
+		options = append(options, toolOption{ID: r.toolID, Label: label})
+	}
+	return options
+}
+
+// toolRow is a tool as the review shows it, every string escaped: names
+// and versions come from the package manager.
+type toolRow struct {
+	// toolID is the id unescaped, to identify the tool.
+	toolID string
+	id     string
+	// version is the version written, quoted when asked, with ", service"
+	// when its service is captured.
+	version string
+	// from is the package and installed version the tool comes from.
+	from string
+	// notes is why the major was not written and the other packages of
+	// the tool, each in parentheses after a space, or empty.
+	notes string
+}
+
+// toolRows returns the rows of tools and the widths of their id and
+// version columns, in characters.
+func toolRows(tools []packing.Tool, quoteVersion bool) (rows []toolRow, idWidth, versionWidth int) {
+	rows = make([]toolRow, 0, len(tools))
+	for _, t := range tools {
+		v := termsafe.Escape(t.Version)
+		if quoteVersion {
+			v = `"` + v + `"`
+		}
+		if t.Service {
+			v += ", service"
+		}
+		from := termsafe.Escape(strings.TrimSpace(t.Package.Name + " " + t.Package.Version))
+		if t.Package.Cask {
+			from = "cask " + from
+		}
+		var notes string
+		if t.VersionNote != "" {
+			notes += " (" + termsafe.Escape(t.VersionNote) + ")"
+		}
+		if len(t.Others) > 0 {
+			notes += " (also installed: " + termsafe.Escape(strings.Join(t.Others, ", ")) + ")"
+		}
+		r := toolRow{toolID: t.ID, id: termsafe.Escape(t.ID), version: v, from: from, notes: notes}
+		idWidth = max(idWidth, utf8.RuneCountInString(r.id))
+		versionWidth = max(versionWidth, utf8.RuneCountInString(r.version))
+		rows = append(rows, r)
+	}
+	return rows, idWidth, versionWidth
+}
+
+// printSelection writes what the checklist left: the tools to write and
+// those unchecked, which the checklist no longer shows once it ends.
+func printSelection(out *lineWriter, tools []packing.Tool, unchecked []string) {
+	printPackedTools(out, tools)
+	if len(unchecked) > 0 {
+		out.printf("\nExcluded (unchecked): %s\n", termsafe.Escape(strings.Join(unchecked, ", ")))
+	}
 }
 
 // confirmAndWrite asks whether to write data to path, unless opts.yes,
@@ -199,6 +374,12 @@ func confirmAndWrite(path string, data []byte, tools int, opts packOptions, deps
 			return out.err
 		}
 	}
+	return writePacked(path, data, tools, opts, deps, out, errOut)
+}
+
+// writePacked writes data, the file of tools tools, to path and says so.
+func writePacked(path string, data []byte, tools int, opts packOptions, deps dependencies, out, errOut *lineWriter) error {
+	shown := termsafe.String(path)
 	if err := writeManifestFile(path, data, opts.force, deps.signals); err != nil {
 		return err
 	}
@@ -249,10 +430,24 @@ func encodePacked(c *catalog.Catalog, target catalog.Target, p platform.Platform
 // about services to errOut. Every string is escaped: names and versions
 // come from the package manager.
 func printPackReview(review, errOut *lineWriter, p platform.Platform, r packing.Result, serviceErrs map[string]error, services bool) {
+	printPackSummary(review, errOut, p, r, serviceErrs, services, true)
+}
+
+// printPackContext is printPackReview without the list of tools, which
+// the checklist shows: the machine, the tools left out, the packages not
+// captured and the notes and warnings stay visible above it.
+func printPackContext(review, errOut *lineWriter, p platform.Platform, r packing.Result, serviceErrs map[string]error, services bool) {
+	printPackSummary(review, errOut, p, r, serviceErrs, services, false)
+}
+
+// printPackSummary writes what pack captured, with the list of tools when
+// listTools is true.
+func printPackSummary(review, errOut *lineWriter, p platform.Platform, r packing.Result, serviceErrs map[string]error, services, listTools bool) {
 	review.printf("Pack for %s\n", termsafe.Escape(machineSummary(p)))
-	if len(r.Tools) == 0 {
+	switch {
+	case len(r.Tools) == 0:
 		review.printf("\nNo tools captured: no package installed explicitly is in the catalog.\n")
-	} else {
+	case listTools:
 		printPackedTools(review, r.Tools)
 	}
 	if len(r.Excluded) > 0 {
@@ -289,32 +484,10 @@ func printPackReview(review, errOut *lineWriter, p platform.Platform, r packing.
 // and the package it comes from, aligned, with why the major was not
 // written for a tool with majors and the other packages of the tool.
 func printPackedTools(review *lineWriter, tools []packing.Tool) {
-	type row struct{ id, version, from string }
-	rows := make([]row, 0, len(tools))
-	idWidth, versionWidth := 0, 0
-	for _, t := range tools {
-		v := termsafe.Escape(t.Version)
-		if t.Service {
-			v += ", service"
-		}
-		from := termsafe.Escape(strings.TrimSpace(t.Package.Name + " " + t.Package.Version))
-		if t.Package.Cask {
-			from = "cask " + from
-		}
-		if t.VersionNote != "" {
-			from += " (" + termsafe.Escape(t.VersionNote) + ")"
-		}
-		if len(t.Others) > 0 {
-			from += " (also installed: " + termsafe.Escape(strings.Join(t.Others, ", ")) + ")"
-		}
-		r := row{id: termsafe.Escape(t.ID), version: v, from: from}
-		idWidth = max(idWidth, utf8.RuneCountInString(r.id))
-		versionWidth = max(versionWidth, utf8.RuneCountInString(r.version))
-		rows = append(rows, r)
-	}
+	rows, idWidth, versionWidth := toolRows(tools, false)
 	review.printf("\nTools (from the packages installed explicitly):\n")
 	for _, r := range rows {
-		review.printf("  %-*s  %-*s  from %s\n", idWidth, r.id, versionWidth, r.version, r.from)
+		review.printf("  %-*s  %-*s  from %s%s\n", idWidth, r.id, versionWidth, r.version, r.from, r.notes)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -553,4 +554,262 @@ func TestPackInterruptedWhileWriting(t *testing.T) {
 	}
 	assertContains(t, "stderr", r.stderr, "valise: interrupted by SIGINT; nothing was written\n")
 	assertNoFile(t, path)
+}
+
+// fakeReviewer answers the checklist of pack from fixed values and
+// records what it was asked.
+type fakeReviewer struct {
+	// uncheck are the tool ids unchecked in the checklist.
+	uncheck    []string
+	selectErr  error
+	confirm    bool
+	confirmErr error
+
+	options   []toolOption
+	titles    []string
+	questions []string
+}
+
+func (f *fakeReviewer) SelectTools(title string, options []toolOption) ([]string, error) {
+	f.titles = append(f.titles, title)
+	f.options = options
+	if f.selectErr != nil {
+		return nil, f.selectErr
+	}
+	var kept []string
+	for _, o := range options {
+		if !slices.Contains(f.uncheck, o.ID) {
+			kept = append(kept, o.ID)
+		}
+	}
+	return kept, nil
+}
+
+func (f *fakeReviewer) Confirm(question string) (bool, error) {
+	f.questions = append(f.questions, question)
+	return f.confirm, f.confirmErr
+}
+
+// failingReviewer fails the test when pack uses the checklist.
+type failingReviewer struct{ t *testing.T }
+
+func (f failingReviewer) SelectTools(string, []toolOption) ([]string, error) {
+	f.t.Error("SelectTools called, want the plain-text review")
+	return nil, errReviewCancelled
+}
+
+func (f failingReviewer) Confirm(string) (bool, error) {
+	f.t.Error("Confirm called, want the plain-text review")
+	return false, errReviewCancelled
+}
+
+// checklistDeps are packDeps on a terminal whose checklist is reviewer.
+func checklistDeps(packer packing.Machine, reviewer packReviewer) dependencies {
+	deps := packDeps(trixieSystemd, packer)
+	deps.interactive = func() bool { return true }
+	deps.reviewer = reviewer
+	return deps
+}
+
+func TestPackChecklist(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "valise.toml")
+	reviewer := &fakeReviewer{uncheck: []string{"redis"}, confirm: true}
+	r := runWith(t, checklistDeps(packMachine, reviewer), "pack", "-f", path)
+	if r.code != ExitOK {
+		t.Fatalf("exit code = %d, want 0; stderr:\n%s", r.code, r.stderr)
+	}
+	wantOptions := []toolOption{
+		{ID: "jq", Label: `jq     "latest"           (jq 1.7.1-6)`},
+		{ID: "node", Label: `node   "20"               (nodejs 20.19.2+dfsg-1+deb13u3)`},
+		{ID: "redis", Label: `redis  "latest", service  (redis-server 5:8.0.2-3)`},
+	}
+	if !slices.Equal(reviewer.options, wantOptions) {
+		t.Errorf("options = %q, want %q", reviewer.options, wantOptions)
+	}
+	wantTitle := "Tools to write to " + path
+	if !slices.Equal(reviewer.titles, []string{wantTitle}) {
+		t.Errorf("titles = %q, want %q", reviewer.titles, wantTitle)
+	}
+	if want := []string{"Write " + path + "?"}; !slices.Equal(reviewer.questions, want) {
+		t.Errorf("questions = %q, want %q", reviewer.questions, want)
+	}
+	// The unchecked redis and its service are left out, as with --exclude.
+	if got, want := readFile(t, path), "[tools]\njq = \"latest\"\nnode = \"20\"\n"; !strings.HasSuffix(got, want) {
+		t.Errorf("file =\n%s\nwant it to end with\n%s", got, want)
+	}
+	assertOnlyManifest(t, dir)
+	// The context is printed before the checklist, the selection after.
+	assertContains(t, "stdout", r.stdout,
+		"Pack for Debian GNU/Linux 13 (trixie), apt, systemd\n\n"+
+			"Not captured, not in the catalog (1 package installed explicitly):\n  libc6\n",
+		"\nTools (from the packages installed explicitly):\n"+
+			"  jq    latest  from jq 1.7.1-6\n"+
+			"  node  20      from nodejs 20.19.2+dfsg-1+deb13u3\n",
+		"\nExcluded (unchecked): redis\n",
+		"Wrote "+path+" with 2 tools.",
+	)
+	if strings.Contains(r.stdout, "[y/N]") || strings.Index(r.stdout, "Tools (") < strings.Index(r.stdout, "libc6") {
+		t.Errorf("the plain-text review was shown:\n%s", r.stdout)
+	}
+}
+
+func TestPackChecklistWithExclude(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "valise.toml")
+	reviewer := &fakeReviewer{uncheck: []string{"jq"}, confirm: true}
+	r := runWith(t, checklistDeps(packMachine, reviewer), "pack", "--exclude", "node", "-f", path)
+	if r.code != ExitOK {
+		t.Fatalf("exit code = %d, want 0; stderr:\n%s", r.code, r.stderr)
+	}
+	// A tool left out with --exclude is not in the checklist.
+	if len(reviewer.options) != 2 || reviewer.options[0].ID != "jq" || reviewer.options[1].ID != "redis" {
+		t.Errorf("options = %q, want jq and redis", reviewer.options)
+	}
+	assertContains(t, "stdout", r.stdout, "Excluded (--exclude): node\n", "Excluded (unchecked): jq\n")
+	if got, want := readFile(t, path), "[tools]\nredis = { version = \"latest\", service = true }\n"; !strings.HasSuffix(got, want) {
+		t.Errorf("file =\n%s\nwant it to end with\n%s", got, want)
+	}
+}
+
+func TestPackChecklistNothingWritten(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		reviewer  *fakeReviewer
+		questions int
+	}{
+		{"checklist cancelled", &fakeReviewer{selectErr: errReviewCancelled, confirm: true}, 0},
+		{"confirmation declined", &fakeReviewer{}, 1},
+		{"confirmation cancelled", &fakeReviewer{confirm: true, confirmErr: errReviewCancelled}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "valise.toml")
+			r := runWith(t, checklistDeps(packMachine, tt.reviewer), "pack", "-f", path)
+			if r.code != ExitOK {
+				t.Fatalf("exit code = %d, want 0; stderr:\n%s", r.code, r.stderr)
+			}
+			assertContains(t, "stdout", r.stdout, "Cancelled. Nothing was written.\n")
+			if len(tt.reviewer.questions) != tt.questions {
+				t.Errorf("questions = %q, want %d", tt.reviewer.questions, tt.questions)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Errorf("%s holds %v (err %v), want nothing written", dir, entries, err)
+			}
+		})
+	}
+}
+
+func TestPackChecklistErrors(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		reviewer *fakeReviewer
+		code     int
+		stderr   string
+	}{
+		{"signal in the checklist", &fakeReviewer{selectErr: signalFailure(os.Interrupt, "nothing was written")},
+			ExitInterrupted, "valise: interrupted by SIGINT; nothing was written\n"},
+		{"signal in the confirmation", &fakeReviewer{confirmErr: signalFailure(syscall.SIGTERM, "nothing was written")},
+			ExitTerminated, "valise: interrupted by SIGTERM; nothing was written\n"},
+		{"terminal error", &fakeReviewer{selectErr: errors.New("review: cannot open the terminal")},
+			ExitError, "valise: review: cannot open the terminal\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "valise.toml")
+			r := runWith(t, checklistDeps(packMachine, tt.reviewer), "pack", "-f", path)
+			if r.code != tt.code {
+				t.Fatalf("exit code = %d, want %d; stderr:\n%s", r.code, tt.code, r.stderr)
+			}
+			assertContains(t, "stderr", r.stderr, tt.stderr)
+			assertNoFile(t, path)
+		})
+	}
+}
+
+func TestPackChecklistNoTools(t *testing.T) {
+	t.Parallel()
+	t.Run("all unchecked", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "valise.toml")
+		reviewer := &fakeReviewer{uncheck: []string{"jq", "node", "redis"}, confirm: true}
+		r := runWith(t, checklistDeps(packMachine, reviewer), "pack", "-f", path)
+		if r.code != ExitOK {
+			t.Fatalf("exit code = %d, want 0; stderr:\n%s", r.code, r.stderr)
+		}
+		// Nothing is asked and nothing is written.
+		assertContains(t, "stdout", r.stdout, "\nNo tools selected; nothing was written.\n")
+		if len(reviewer.questions) != 0 {
+			t.Errorf("questions = %q, want none", reviewer.questions)
+		}
+		assertNoFile(t, path)
+	})
+	t.Run("none captured", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "valise.toml")
+		m := fakePacker{installed: []packing.Package{{Name: "libc6", Version: "2.41-12"}}}
+		deps := checklistDeps(m, failingReviewer{t})
+		deps.stdin = strings.NewReader("y\n")
+		r := runWith(t, deps, "pack", "-f", path)
+		if r.code != ExitOK {
+			t.Fatalf("exit code = %d, want 0; stderr:\n%s", r.code, r.stderr)
+		}
+		// No checklist without tools: the plain-text question, as today.
+		assertContains(t, "stdout", r.stdout, "No tools captured", "Write "+path+"? [y/N] ", "Wrote "+path+" with 0 tools.")
+	})
+}
+
+func TestPackPlainReviewWithoutChecklist(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		args   []string
+		answer string
+		noTTY  bool
+	}{
+		{name: "--no-tui", args: []string{"--no-tui"}, answer: "y\n"},
+		{name: "--yes", args: []string{"--yes"}},
+		{name: "--stdout", args: []string{"--stdout"}},
+		{name: "-f -", args: []string{"-f", "-"}},
+		{name: "no terminal", args: []string{"--yes"}, noTTY: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "valise.toml")
+			deps := interactiveDeps(packDeps(trixieSystemd, packMachine), tt.answer)
+			if !tt.noTTY {
+				deps.reviewer = failingReviewer{t}
+			}
+			args := append([]string{"pack", "-f", path}, tt.args...)
+			r := runWith(t, deps, args...)
+			if r.code != ExitOK {
+				t.Fatalf("exit code = %d, want 0; stderr:\n%s", r.code, r.stderr)
+			}
+			assertContains(t, "review", r.stdout+r.stderr, "Tools (from the packages installed explicitly):\n  jq ")
+			if tt.answer != "" {
+				assertContains(t, "stdout", r.stdout, "Write "+path+"? [y/N] ")
+			}
+		})
+	}
+}
+
+func TestChecklistOptionsEscaped(t *testing.T) {
+	t.Parallel()
+	tools := []packing.Tool{{
+		ID: "node", Version: "latest\x1b[2J",
+		Package:     packing.Package{Name: "node\u202e", Version: "23.1.0\x1b", Cask: true},
+		VersionNote: "\x07note", Others: []string{"node@22\r"},
+	}}
+	got := checklistOptions(tools)
+	want := `node  "latest\x1b[2J"  (cask node\u202e 23.1.0\x1b) (\anote) (also installed: node@22\r)`
+	if len(got) != 1 || got[0].Label != want {
+		t.Errorf("label = %q, want %q", got, want)
+	}
 }

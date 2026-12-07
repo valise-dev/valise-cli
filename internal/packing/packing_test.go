@@ -262,6 +262,40 @@ func TestResultManifest(t *testing.T) {
 	}
 }
 
+func TestResultWithout(t *testing.T) {
+	t.Parallel()
+	c := embeddedCatalog(t)
+	in := packing.Input{
+		Installed: pkgs("redis-server 5:8.0.2-3", "nodejs 20.19.2", "jq 1.7.1-6", "docker.io 26.1.5", "libc6 2.41"),
+		Services:  true,
+		Enabled:   map[string]bool{"redis-server": true},
+		Exclude:   []string{"docker"},
+	}
+	full := packing.Build(c, trixie, in)
+	before := summarize(full)
+
+	got := full.Without([]string{"redis", "node", "unknown"})
+	in.Exclude = []string{"docker", "redis", "node"}
+	want := packing.Build(c, trixie, in)
+	if !reflect.DeepEqual(summarize(got), summarize(want)) {
+		t.Errorf("Without = %+v, want what Build excludes: %+v", summarize(got), summarize(want))
+	}
+	if wantExcluded := []string{"docker", "node", "redis"}; !reflect.DeepEqual(got.Excluded, wantExcluded) {
+		t.Errorf("Excluded = %q, want %q", got.Excluded, wantExcluded)
+	}
+	// The service of an excluded tool is not written.
+	if _, ok := got.Manifest().Tools["redis"]; ok {
+		t.Error("manifest has redis, want it left out")
+	}
+	// The original result is unchanged.
+	if !reflect.DeepEqual(summarize(full), before) {
+		t.Errorf("Without modified its receiver: %+v, want %+v", summarize(full), before)
+	}
+	if all := full.Without(nil); !reflect.DeepEqual(summarize(all), before) {
+		t.Errorf("Without(nil) = %+v, want %+v", summarize(all), before)
+	}
+}
+
 // fakeMachine answers Explicit and Service from fixed values.
 type fakeMachine struct {
 	installed   []packing.Package

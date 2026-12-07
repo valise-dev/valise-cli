@@ -57,7 +57,7 @@ const DefaultManifestFile = "valise.toml"
 // and returns the process exit code. The programs unpack runs share the
 // three streams.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	return execute(args, stdout, stderr, systemDependencies(stdin))
+	return execute(args, stdout, stderr, systemDependencies(stdin, stdout))
 }
 
 // execute is Run with the given dependencies.
@@ -89,6 +89,10 @@ type dependencies struct {
 	// now returns the current time, written in the header of the file
 	// pack writes. nil means time.Now.
 	now func() time.Time
+	// reviewer shows the review of pack as an interactive checklist. nil
+	// when stdin and stdout are not both terminals: pack then reviews with
+	// plain text.
+	reviewer packReviewer
 
 	// The dependencies below are only used by unpack, and stdin,
 	// interactive and flushInput also by pack.
@@ -153,8 +157,8 @@ type fileReader interface {
 
 // systemDependencies returns the embedded catalog, the detection of this
 // machine, its package manager, what is installed on it and the process:
-// stdin, user and environment.
-func systemDependencies(stdin io.Reader) dependencies {
+// stdin, stdout, user and environment.
+func systemDependencies(stdin io.Reader, stdout io.Writer) dependencies {
 	return dependencies{
 		catalog:  loadCatalog,
 		platform: func() (platform.Platform, error) { return platform.Detect(platform.OSSystem{}) },
@@ -166,6 +170,7 @@ func systemDependencies(stdin io.Reader) dependencies {
 			return pkgquery.PackerFor(platform.OSSystem{}, p)
 		},
 		now:         time.Now,
+		reviewer:    terminalReviewerFor(stdin, stdout, platform.IsTerminal, os.Getenv, notifySignals),
 		stdin:       stdin,
 		interactive: func() bool { return isTerminal(stdin) },
 		flushInput:  func() { flushTerminalInput(stdin) },

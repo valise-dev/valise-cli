@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `valise pack` on a terminal reviews the captured tools as an interactive
+  checklist, all checked: arrows or j/k move, space toggles a tool, a
+  toggles all, enter confirms, esc, q or Ctrl-C cancel. Unchecked tools
+  are left out as with `--exclude`, services included, then a one-key
+  question `Write <file>? [y/N]` asks before writing; unchecking every
+  tool writes nothing. The machine, excluded tools, packages not captured
+  and warnings are still printed as plain text above it. `--no-tui` keeps
+  the plain-text review; `--yes`, `--stdout` and runs without a terminal
+  never show the checklist. Cancelling exits 0 with nothing written; a
+  SIGINT or SIGTERM sent to the process restores the terminal and exits
+  130 or 143. Built on `golang.org/x/term` alone: it runs no program and
+  uses no colours (reverse video for the cursor row unless `NO_COLOR`).
+
 ## [0.2.0] - 2026-12-07
 
 ### Added
