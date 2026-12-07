@@ -16,6 +16,10 @@ jobs:
   check:
     name: vet, test, lint, build
     runs-on: ubuntu-latest
+    env:
+      # Install only what mise.lock pins, with its checksums, whatever the
+      # action does by itself.
+      MISE_LOCKED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,6 +56,9 @@ jobs:
 
       - name: Build
         run: make build
+
+      - name: Release configuration
+        run: make release-check
 
   e2e:
     # Container tests (test/e2e/run.sh): check, plan and unpack on stock

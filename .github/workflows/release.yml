@@ -1,0 +1,209 @@
+name: Release
+
+# Builds the release archives with GoReleaser and attaches them, with
+# checksums.txt, to the GitHub release of a tag. See "Releasing" in
+# CONTRIBUTING.md.
+#
+# - push of a tag vX.Y.Z: creates the release (notes from CHANGELOG.md).
+# - workflow_dispatch from main with an existing tag: builds the archives of
+#   that tag again and adds them to its release (for tags released before
+#   this workflow existed, such as v0.1.0). Assets already attached are only
+#   replaced when replace_assets is checked; otherwise the upload fails.
+#
+# The code of the tag is built in a worktree outside the workspace; the
+# GoReleaser configuration and the tools (mise.toml, mise.lock) come from
+# the commit of this workflow. On a tag push both are the same commit; on
+# workflow_dispatch it is main, which lets an older tag without
+# .goreleaser.yaml be built.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build, such as v0.1.0
+        required: true
+        type: string
+      replace_assets:
+        description: Replace the assets already attached to the release
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # Never download another Go toolchain because of a go.mod line: build
+  # with the Go that mise installed.
+  GOTOOLCHAIN: local
+  # Install only what mise.lock pins, with its checksums, whatever the
+  # action does by itself.
+  MISE_LOCKED: "1"
+
+jobs:
+  verify:
+    name: verify tag, vet, test, vuln
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      # The commit checked here; the release job builds exactly this one.
+      commit: ${{ steps.tag.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: tags and origin/main for the checks below.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate the tag
+        id: tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag must look like v1.2.3"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Run this workflow from main: its GoReleaser configuration and tools are used"
+            exit 1
+          fi
+          if ! commit="$(git rev-parse --quiet --verify "refs/tags/$TAG^{commit}")"; then
+            echo "::error::Tag $TAG does not exist"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $TAG does not point to the commit of this run"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "::error::Tag $TAG is not on main"
+            exit 1
+          fi
+          {
+            echo "tag=$TAG"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+
+      # Same mise as ci.yml. mise.lock pins the tools and their checksums
+      # (MISE_LOCKED). No cache: tools are downloaded fresh. No shims: the
+      # tools reach PATH directly, so the mise.toml of the tag worktree is
+      # never read.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: 2026.11.10
+          sha256: b603a4f48563fc379a794d9ea2cf9f709ed276c9141068604cb0c59fa3e674a9
+          install_args: go go:golang.org/x/vuln/cmd/govulncheck
+          cache: false
+          add_shims_to_path: false
+
+      - name: Check out the tag
+        env:
+          COMMIT: ${{ steps.tag.outputs.commit }}
+        run: git worktree add --detach "$RUNNER_TEMP/src" "$COMMIT"
+
+      # The same checks as ci.yml, with the Makefile of the tag. Lint and the
+      # secret scan already ran on main, which contains the tag. govulncheck
+      # also checks the Go toolchain: an older tag fails to rebuild when a
+      # new vulnerability affects it.
+      - name: Vet, test, vulnerabilities
+        run: make -C "$RUNNER_TEMP/src" vet test-race vuln
+
+  release:
+    name: build and publish
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # Create the release and upload its assets.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The write token is not given to mise: every download comes from the
+      # URLs in mise.lock and needs no GitHub API token.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: 2026.11.10
+          sha256: b603a4f48563fc379a794d9ea2cf9f709ed276c9141068604cb0c59fa3e674a9
+          install_args: go goreleaser
+          cache: false
+          add_shims_to_path: false
+          github_token: ""
+
+      - name: Check out the tag and write the release notes
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          REPLACE_ASSETS: ${{ inputs.replace_assets == true }}
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/src"
+          notes="$RUNNER_TEMP/release-notes.md"
+
+          # Build the commit that verify checked; stop if the tag was moved
+          # since then.
+          if [[ "$(git rev-parse --quiet --verify "refs/tags/$TAG^{commit}")" != "$COMMIT" ]]; then
+            echo "::error::Tag $TAG no longer points to $COMMIT, the commit verify checked"
+            exit 1
+          fi
+          git worktree add --detach "$src" "$COMMIT"
+
+          # Release notes: the "## [X.Y.Z]" section of CHANGELOG.md at the tag.
+          awk -v v="${TAG#v}" '
+            /^## \[/ { if (found) exit; if (index($0, "## [" v "]") == 1) { found = 1; next } }
+            /^\[[^]]+\]: / { if (found) exit }
+            found { print }
+          ' "$src/CHANGELOG.md" > "$notes"
+          if ! grep -q '[^[:space:]]' "$notes"; then
+            echo "::error::CHANGELOG.md at $TAG has no section for ${TAG#v}"
+            exit 1
+          fi
+
+          # Only the highest version becomes the latest release, so that
+          # rebuilding an older tag does not take its place.
+          highest="$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          if [[ "$TAG" == "$highest" ]]; then latest=true; else latest=false; fi
+          echo "VALISE_RELEASE_LATEST=$latest" >> "$GITHUB_ENV"
+
+          # replace_existing_artifacts is a plain boolean in GoReleaser (no
+          # template): with replace_assets, use a copy of the configuration
+          # with that one line set to true.
+          config="$GITHUB_WORKSPACE/.goreleaser.yaml"
+          if [[ "$REPLACE_ASSETS" == "true" ]]; then
+            replace_config="$RUNNER_TEMP/goreleaser.yaml"
+            if ! awk '
+              $0 == "  replace_existing_artifacts: false" { print "  replace_existing_artifacts: true"; n++; next }
+              { print }
+              END { exit n == 1 ? 0 : 1 }
+            ' "$config" > "$replace_config"; then
+              echo "::error::.goreleaser.yaml must have exactly one 'replace_existing_artifacts: false' line"
+              exit 1
+            fi
+            config="$replace_config"
+            echo "::notice::Assets already attached to $TAG will be replaced"
+          fi
+          echo "VALISE_GORELEASER_CONFIG=$config" >> "$GITHUB_ENV"
+
+      - name: GoReleaser
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/src"
+          GORELEASER_CURRENT_TAG="$TAG" goreleaser release --clean \
+            --config "$VALISE_GORELEASER_CONFIG" \
+            --release-notes "$RUNNER_TEMP/release-notes.md"

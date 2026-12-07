@@ -1,0 +1,95 @@
+# GoReleaser configuration (schema v2). The GoReleaser version is pinned in
+# mise.toml and its checksum in mise.lock.
+#
+#   make release-check      validate this file
+#   make release-snapshot   build every archive into dist/ without publishing
+#
+# Releases are published by .github/workflows/release.yml only.
+version: 2
+
+project_name: valise
+
+builds:
+  - id: valise
+    main: ./cmd/valise
+    binary: valise
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    # Same variables as the Makefile. Version is the tag (v0.1.0) on a
+    # release; on a snapshot it is the last tag plus -SNAPSHOT-<commit>
+    # (GoReleaser's default version_template), such as
+    # v0.1.0-SNAPSHOT-142f3d6.
+    ldflags:
+      - -s -w
+      - -X github.com/valise-dev/valise-cli/internal/version.Version=v{{ .Version }}
+      - -X github.com/valise-dev/valise-cli/internal/version.Commit={{ .ShortCommit }}
+    # Reproducible builds: the binary time is the commit time.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: valise
+    ids:
+      - valise
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    # Reproducible archives: fixed owner, mode and time on every machine.
+    builds_info:
+      owner: root
+      group: root
+      mode: 0755
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: LICENSE
+        info:
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: README.md
+        info:
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: CHANGELOG.md
+        info:
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+# The release notes are the CHANGELOG.md section of the version, passed by
+# the workflow with --release-notes.
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: valise-dev
+    name: valise-cli
+  # A release created by hand for the tag (v0.1.0) is reused: its notes are
+  # kept and the archives are added to it.
+  mode: keep-existing
+  # An asset that is already attached makes the upload fail. The workflow
+  # sets this to true only when it is run by hand with replace_assets, by
+  # rewriting this exact line: keep it as it is.
+  replace_existing_artifacts: false
+  # The workflow sets VALISE_RELEASE_LATEST=false when it rebuilds an older
+  # tag, so that it does not become the latest release.
+  make_latest: '{{ envOrDefault "VALISE_RELEASE_LATEST" "true" }}'
+
+metadata:
+  mod_timestamp: "{{ .CommitTimestamp }}"

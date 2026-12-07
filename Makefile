@@ -10,10 +10,10 @@ SUITE    ?= distro
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build test test-race lint vet vuln secrets e2e fmt tidy clean
+.PHONY: help build test test-race lint vet vuln secrets e2e release-check release-snapshot fmt tidy clean
 
 help: ## Show available targets
-	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-17s %s\n", $$1, $$2}'
 
 build: ## Build the valise binary into bin/
 	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/valise
@@ -42,6 +42,14 @@ secrets: ## Scan the git history for committed secrets (gitleaks)
 e2e: ## Container tests (needs Docker): make e2e IMAGE=debian:trixie [SUITE=repos]
 	CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(BINARY)-e2e ./cmd/valise
 	test/e2e/run.sh --suite "$(SUITE)" "$(IMAGE)" bin/$(BINARY)-e2e
+
+release-check: ## Validate .goreleaser.yaml (goreleaser check)
+	@command -v goreleaser >/dev/null || { echo "goreleaser not found. Run 'mise install' (see mise.toml)"; exit 1; }
+	goreleaser check
+
+release-snapshot: ## Build the release archives into dist/ without publishing
+	@command -v goreleaser >/dev/null || { echo "goreleaser not found. Run 'mise install' (see mise.toml)"; exit 1; }
+	goreleaser release --snapshot --clean
 
 fmt: ## Format code
 	gofmt -s -w .

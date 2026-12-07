@@ -6,16 +6,20 @@ By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). 
 
 ## Development setup
 
-Tool versions are pinned in [`mise.toml`](mise.toml) (Go, golangci-lint, gitleaks and govulncheck).
+Tool versions are pinned in [`mise.toml`](mise.toml) (Go, golangci-lint, gitleaks, govulncheck and GoReleaser), and [`mise.lock`](mise.lock) records the download URL and SHA-256 checksum of each one for Linux and macOS on x64 and arm64, so `mise install` refuses a download that does not match. CI installs in locked mode (`MISE_LOCKED=1`): a tool missing from `mise.lock` fails the job. After changing a version in `mise.toml`, refresh the lockfile and commit both:
+
+```bash
+mise lock --platform linux-x64,linux-arm64,macos-x64,macos-arm64
+```
 
 ```bash
 git clone git@github.com:valise-dev/valise-cli.git
 cd valise-cli
-mise install        # installs the pinned Go, golangci-lint, gitleaks and govulncheck
+mise install        # installs the pinned Go, golangci-lint, gitleaks, govulncheck and GoReleaser
 make help           # list available targets
 ```
 
-Without mise, install the Go, golangci-lint, gitleaks and govulncheck versions listed in `mise.toml` manually.
+Without mise, install the Go, golangci-lint, gitleaks, govulncheck and GoReleaser versions listed in `mise.toml` manually.
 
 | Command | What it does |
 |---|---|
@@ -27,9 +31,11 @@ Without mise, install the Go, golangci-lint, gitleaks and govulncheck versions l
 | `make vuln` | `govulncheck`: known vulnerabilities in dependencies and the Go toolchain (needs `mise install`) |
 | `make secrets` | `gitleaks`: scans the git history for committed secrets (needs `mise install`) |
 | `make e2e` | Container tests of `check`, `plan` and `unpack` (needs Docker; see below) |
+| `make release-check` | `goreleaser check`: validates `.goreleaser.yaml` (needs `mise install`) |
+| `make release-snapshot` | Builds every release archive into `dist/` with a snapshot version, without publishing (needs `mise install`; see [Releasing](#releasing)) |
 | `make fmt` | Format the code |
 
-CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint`, `secrets`, `vuln` and `build` on every pull request, and the container tests on every pull request and push to `main`.
+CI runs `go mod tidy -diff`, `vet`, `test-race`, `lint`, `secrets`, `vuln`, `build` and `release-check` on every pull request, and the container tests on every pull request and push to `main`.
 
 ### Container tests
 
@@ -102,6 +108,30 @@ git commit -s -m "feat(catalog): add elixir package"
 ```
 
 This adds a `Signed-off-by: Your Name <you@example.com>` line. To fix the last commit, use `git commit --amend -s --no-edit`.
+
+## Releasing
+
+Versions follow [Semantic Versioning](https://semver.org/). The release archives are built by [`.github/workflows/release.yml`](.github/workflows/release.yml) with [GoReleaser](https://goreleaser.com/) (configuration in [`.goreleaser.yaml`](.goreleaser.yaml), version pinned in `mise.toml` and `mise.lock`): `valise_<version>_<os>_<arch>.tar.gz` for `linux` and `darwin` on `amd64` and `arm64` (static binary with `CGO_ENABLED=0`, `-trimpath`, version and commit as in `make build`, plus `LICENSE`, `README.md` and `CHANGELOG.md`) and `checksums.txt` (SHA-256). Builds are reproducible: file times come from the commit and every file in the archives is owned by `root:root` with mode `0755` (binary) or `0644`, so the same commit and Go version give the same archives on any machine.
+
+1. Open a release pull request (`chore/release-vX.Y.Z`) that moves the `[Unreleased]` entries of `CHANGELOG.md` to a `## [X.Y.Z] - YYYY-MM-DD` section and updates the comparison links at the bottom. Run `make release-check` and `make release-snapshot` to try the build locally.
+2. Merge it into `main`.
+3. A maintainer creates an annotated tag on the merge commit in `main` and pushes it:
+
+   ```bash
+   git switch main && git pull --ff-only
+   git tag -a vX.Y.Z -m "vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+4. The tag push starts the Release workflow:
+   - job `verify` (read-only token) refuses a tag that is not `vX.Y.Z` or not on `main`, and runs `make vet test-race vuln` at the tag. govulncheck also checks the Go toolchain, so rebuilding an older tag fails when a vulnerability published since then affects it: release a fixed version instead;
+   - job `release`, the only one with `contents: write` (the `GITHUB_TOKEN`, no other secrets), builds exactly the commit that `verify` checked (it stops if the tag was moved in between) and creates the GitHub release with the `## [X.Y.Z]` section of `CHANGELOG.md` as its notes. A tag without that section fails.
+
+To build the archives of an existing tag again, or of a tag released before the workflow existed (`v0.1.0`), run the workflow by hand from `main` (**Actions → Release → Run workflow**, or `gh workflow run release.yml --ref main -f tag=vX.Y.Z`). The configuration and tools of `main` build the code of the tag. The archives are added to the existing release, whose notes are kept. If the release already has an asset with the same name, the upload fails: to replace the published assets, check **replace_assets** (`-f replace_assets=true`). Rebuilding `v0.1.0` for the first time does not need it, since that release has no assets. The release becomes the latest one only when its tag is the highest version.
+
+mise in the `release` job receives no GitHub token (`github_token: ""`): every tool comes from the URLs pinned in `mise.lock`, so the write token is only given to GoReleaser.
+
+**TODO: signing.** Today the archives can only be checked against `checksums.txt`, which is published in the same release: it detects a corrupted download, not a tampered release. While the repository is private (free plan) GitHub artifact attestations are not available, and cosign keyless signing would publish the repository and workflow identity in the public Rekor transparency log. When the repository becomes public, add signing to the release job (GitHub artifact attestations, or cosign keyless signing of `checksums.txt`) and document the verification in the README.
 
 ## Security-sensitive areas
 

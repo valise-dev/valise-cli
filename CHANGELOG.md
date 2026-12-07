@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Prebuilt binaries for Linux and macOS (amd64 and arm64) attached to each
+  GitHub release, with SHA-256 checksums (`checksums.txt`). See "Install"
+  in the README.
+- Release workflow: a `vX.Y.Z` tag on `main` builds the archives with
+  GoReleaser and publishes them with the CHANGELOG section as release notes.
+- `make release-check` and `make release-snapshot` to validate and try the
+  release build locally.
+
 ### Fixed
 
 - A container running on a WSL2 host (Docker, Podman, systemd-nspawn) is no
@@ -16,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or after `rm -rf /var/lib/apt/lists/*`, `valise plan` and `valise unpack`
   now add one error saying so: "the apt package lists are empty; run
   'sudo apt-get update' first".
+
+### Security
+
+- `mise.lock` pins the download URL and SHA-256 checksum of every
+  development tool; CI installs them with `--locked`.
 
 ## [0.1.0] - 2026-12-06
 
