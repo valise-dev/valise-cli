@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `valise pack` writes `[shell]` (from `$SHELL`: bash, zsh or fish),
+  `[git]` `name`, `email` and `default_branch` (from the global git
+  configuration, read by its own parser without running git; `[include]`
+  is not followed and the review says so) and, when checked or with
+  `--dotfiles`, `[dotfiles]` `source` from the origin of a dotfiles
+  repository found at `~/.dotfiles`, `~/dotfiles`, `~/.config/dotfiles`,
+  chezmoi or yadm, without the credentials of its URL.
+  `--dotfiles=SOURCE` writes a source of your own. The checklist shows
+  these rows with their section; the dotfiles row starts unchecked.
+  `--no-shell` and `--no-git` leave those sections out.
+- `valise pack --redact` leaves out the git name and email and
+  `[dotfiles]`, and says so in the header of the file. It no longer exits
+  with "not implemented yet".
+- `valise pack` checks every value it writes for secrets (private keys,
+  AWS, GitHub, GitLab, Slack, Google and Stripe tokens, JWTs, passwords in
+  URLs, long random strings) and leaves out the ones that look like one,
+  listed in the review by kind, never shown.
+
 - Release archives include `THIRD_PARTY_NOTICES`, the license texts of
   the Go runtime and standard library and of every third-party module
   linked into `valise`. `make notices` regenerates it and CI checks that

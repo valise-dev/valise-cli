@@ -52,12 +52,12 @@ type checklist struct {
 	cancelled bool
 }
 
-// newChecklist returns a checklist of items, all checked, with the cursor
-// on the first one.
+// newChecklist returns a checklist of items, each checked unless its Off
+// is set, with the cursor on the first one.
 func newChecklist(items []toolOption) *checklist {
 	checked := make([]bool, len(items))
-	for i := range checked {
-		checked[i] = true
+	for i, item := range items {
+		checked[i] = !item.Off
 	}
 	return &checklist{items: items, checked: checked}
 }
@@ -125,13 +125,18 @@ func (c *checklist) selected() []string {
 
 // view returns the lines of c: title, help, the window rows of items from
 // the first one shown, and their position when they do not all fit. Each
-// line is cut to width characters. With styled, the row under the cursor
+// line is cut to width characters. When an item has a Section, every row
+// starts with its section, aligned. With styled, the row under the cursor
 // is shown in reverse video; it is always marked with ">".
 func (c *checklist) view(title string, width, window int, styled bool) []string {
 	window = max(window, 1)
 	lines := []string{truncate(title, width), truncate(checklistHelp, width)}
 	if len(c.items) == 0 {
 		return append(lines, truncate("  (nothing to select)", width))
+	}
+	sectionWidth := 0
+	for _, item := range c.items {
+		sectionWidth = max(sectionWidth, utf8.RuneCountInString(item.Section))
 	}
 	start := max(min(c.offset, len(c.items)-window), 0)
 	end := min(start+window, len(c.items))
@@ -143,7 +148,11 @@ func (c *checklist) view(title string, width, window int, styled bool) []string 
 		if c.checked[i] {
 			mark = "[x]"
 		}
-		line := truncate(pointer+mark+" "+c.items[i].Label, width)
+		label := c.items[i].Label
+		if sectionWidth > 0 {
+			label = fmt.Sprintf("%-*s  %s", sectionWidth, c.items[i].Section, label)
+		}
+		line := truncate(pointer+mark+" "+label, width)
 		if styled && i == c.cursor {
 			line = ansiReverse + line + ansiReset
 		}

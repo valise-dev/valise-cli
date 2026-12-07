@@ -379,10 +379,6 @@ func TestPackErrors(t *testing.T) {
 		stderr []string
 	}{
 		{
-			name: "redact", deps: packDeps(trixieSystemd, packMachine), args: []string{"pack", "--redact", "--stdout"},
-			stderr: []string{"valise: pack --redact is not implemented yet; nothing was written\n", "hint: "},
-		},
-		{
 			name: "unsupported platform", deps: packDeps(rocky, packMachine), args: []string{"pack", "--stdout"},
 			stderr: []string{"valise: cannot pack this machine: ", "hint: valise supports"},
 		},
@@ -559,8 +555,10 @@ func TestPackInterruptedWhileWriting(t *testing.T) {
 // fakeReviewer answers the checklist of pack from fixed values and
 // records what it was asked.
 type fakeReviewer struct {
-	// uncheck are the tool ids unchecked in the checklist.
+	// uncheck are the ids unchecked in the checklist, check those checked
+	// that start unchecked.
 	uncheck    []string
+	check      []string
 	selectErr  error
 	confirm    bool
 	confirmErr error
@@ -578,7 +576,7 @@ func (f *fakeReviewer) SelectTools(title string, options []toolOption) ([]string
 	}
 	var kept []string
 	for _, o := range options {
-		if !slices.Contains(f.uncheck, o.ID) {
+		if (!o.Off && !slices.Contains(f.uncheck, o.ID)) || (o.Off && slices.Contains(f.check, o.ID)) {
 			kept = append(kept, o.ID)
 		}
 	}
@@ -626,7 +624,7 @@ func TestPackChecklist(t *testing.T) {
 		{ID: "redis", Label: `redis  "latest", service  (redis-server 5:8.0.2-3)`},
 	}
 	if !slices.Equal(reviewer.options, wantOptions) {
-		t.Errorf("options = %q, want %q", reviewer.options, wantOptions)
+		t.Errorf("options = %+v, want %+v", reviewer.options, wantOptions)
 	}
 	wantTitle := "Tools to write to " + path
 	if !slices.Equal(reviewer.titles, []string{wantTitle}) {
@@ -665,7 +663,7 @@ func TestPackChecklistWithExclude(t *testing.T) {
 	}
 	// A tool left out with --exclude is not in the checklist.
 	if len(reviewer.options) != 2 || reviewer.options[0].ID != "jq" || reviewer.options[1].ID != "redis" {
-		t.Errorf("options = %q, want jq and redis", reviewer.options)
+		t.Errorf("options = %+v, want jq and redis", reviewer.options)
 	}
 	assertContains(t, "stdout", r.stdout, "Excluded (--exclude): node\n", "Excluded (unchecked): jq\n")
 	if got, want := readFile(t, path), "[tools]\nredis = { version = \"latest\", service = true }\n"; !strings.HasSuffix(got, want) {
@@ -810,6 +808,6 @@ func TestChecklistOptionsEscaped(t *testing.T) {
 	got := checklistOptions(tools)
 	want := `node  "latest\x1b[2J"  (cask node\u202e 23.1.0\x1b) (\anote) (also installed: node@22\r)`
 	if len(got) != 1 || got[0].Label != want {
-		t.Errorf("label = %q, want %q", got, want)
+		t.Errorf("label = %+v, want %+v", got, want)
 	}
 }

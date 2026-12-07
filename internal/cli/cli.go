@@ -89,6 +89,10 @@ type dependencies struct {
 	// now returns the current time, written in the header of the file
 	// pack writes. nil means time.Now.
 	now func() time.Time
+	// userFiles is the file system, rooted at "/", that pack reads the git
+	// configuration and dotfiles repository of the user from. nil reads
+	// none.
+	userFiles fs.FS
 	// reviewer shows the review of pack as an interactive checklist. nil
 	// when stdin and stdout are not both terminals: pack then reviews with
 	// plain text.
@@ -170,6 +174,7 @@ func systemDependencies(stdin io.Reader, stdout io.Writer) dependencies {
 			return pkgquery.PackerFor(platform.OSSystem{}, p)
 		},
 		now:         time.Now,
+		userFiles:   platform.RootFS{},
 		reviewer:    terminalReviewerFor(stdin, stdout, platform.IsTerminal, os.Getenv, notifySignals),
 		stdin:       stdin,
 		interactive: func() bool { return isTerminal(stdin) },
