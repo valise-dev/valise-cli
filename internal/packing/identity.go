@@ -112,6 +112,8 @@ type Env struct {
 	XDGConfigHome string
 	// Shell is the login shell of the user ($SHELL).
 	Shell string
+	// ZDotDir is $ZDOTDIR, where zsh reads .zshrc from, or empty.
+	ZDotDir string
 }
 
 // supportedShells are the shells [shell] default accepts.
@@ -263,21 +265,37 @@ var errNotRegular = errors.New("not a regular file")
 // path file. found is false when it does not exist. A symbolic link is
 // followed, but only to a regular file of at most gitconfig.MaxSize bytes.
 func (r reader) config(file string) (cfg gitconfig.Config, found bool, err error) {
+	data, found, err := readRegular(r.fsys, file, gitconfig.MaxSize, gitconfig.ErrTooLarge)
+	if err != nil || !found {
+		return gitconfig.Config{}, false, err
+	}
+	cfg, err = gitconfig.Parse(data)
+	if err != nil {
+		return gitconfig.Config{}, false, err
+	}
+	return cfg, true, nil
+}
+
+// readRegular returns the content of the file at the absolute path file
+// of fsys. found is false when it does not exist. A symbolic link is
+// followed, but only to a regular file of at most limit bytes; a larger
+// one is the error tooLarge.
+func readRegular(fsys fs.FS, file string, limit int64, tooLarge error) (data []byte, found bool, err error) {
 	name := strings.TrimPrefix(file, "/")
-	info, err := fs.Stat(r.fsys, name)
+	info, err := fs.Stat(fsys, name)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return gitconfig.Config{}, false, nil
+		return nil, false, nil
 	case err != nil:
-		return gitconfig.Config{}, false, cause(err)
+		return nil, false, cause(err)
 	case !info.Mode().IsRegular():
-		return gitconfig.Config{}, false, errNotRegular
-	case info.Size() > gitconfig.MaxSize:
-		return gitconfig.Config{}, false, gitconfig.ErrTooLarge
+		return nil, false, errNotRegular
+	case info.Size() > limit:
+		return nil, false, tooLarge
 	}
-	f, err := r.fsys.Open(name)
+	f, err := fsys.Open(name)
 	if err != nil {
-		return gitconfig.Config{}, false, cause(err)
+		return nil, false, cause(err)
 	}
 	defer func() {
 		// Read only: a failed close loses nothing.
@@ -285,17 +303,16 @@ func (r reader) config(file string) (cfg gitconfig.Config, found bool, err error
 	}()
 	// Checked again on the open file: it may have changed since.
 	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
-		return gitconfig.Config{}, false, errNotRegular
+		return nil, false, errNotRegular
 	}
-	data, err := io.ReadAll(io.LimitReader(f, gitconfig.MaxSize+1))
+	data, err = io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
-		return gitconfig.Config{}, false, fmt.Errorf("read: %w", cause(err))
+		return nil, false, fmt.Errorf("read: %w", cause(err))
 	}
-	cfg, err = gitconfig.Parse(data)
-	if err != nil {
-		return gitconfig.Config{}, false, err
+	if int64(len(data)) > limit {
+		return nil, false, tooLarge
 	}
-	return cfg, true, nil
+	return data, true, nil
 }
 
 // shown is file as the review shows it: ~/ for the home directory.

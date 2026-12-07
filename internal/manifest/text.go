@@ -22,8 +22,9 @@ const (
 	secretClose   = "}"
 )
 
-// envNamePattern is the format of env var names and secret names.
-var envNamePattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+// EnvNamePattern is the format of the names of [env_vars] and of secret
+// markers: ^[A-Z_][A-Z0-9_]*$.
+var EnvNamePattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 
 // markers says which placeholders a string field accepts.
 type markers struct {
@@ -90,7 +91,7 @@ func (v *validator) checkSecrets(path, s string, allowed bool) bool {
 			v.errorf(path, "unterminated secret marker; use ${secret:NAME}")
 			return false
 		}
-		if name := rest[:end]; !envNamePattern.MatchString(name) {
+		if name := rest[:end]; !EnvNamePattern.MatchString(name) {
 			v.errorf(path, "invalid secret name %q; use uppercase letters, digits and underscores, not starting with a digit", name)
 			ok = false
 		}

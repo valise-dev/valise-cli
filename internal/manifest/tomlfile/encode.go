@@ -14,8 +14,9 @@ import (
 
 // Encode writes m as the content of a valise.toml file: header as comment
 // lines ("# " and the line), then the [valise] section and the [tools]
-// section with one line per tool, sorted by id, then the [shell], [git]
-// and [dotfiles] sections when m has them. A tool is written as its
+// section with one line per tool, sorted by id, then the [shell], [git],
+// [folders], [env_vars] and [dotfiles] sections when m has them, the keys
+// of [folders] and [env_vars] sorted. A tool is written as its
 // version string (node = "22"), or as an inline table when it has a
 // service or platforms (redis = { version = "latest", service = true }).
 //
@@ -26,9 +27,14 @@ func Encode(m *manifest.Manifest, header []string) ([]byte, error) {
 	if m == nil || m.Valise == nil {
 		return nil, errors.New("encode manifest: no [valise] section")
 	}
-	if m.Envs != nil || len(m.Folders) > 0 || len(m.EnvVars) > 0 ||
-		m.Ports != nil || m.Firewall != nil || m.Network != nil || m.Hooks != nil {
-		return nil, errors.New("encode manifest: only the [valise], [tools], [shell], [git] and [dotfiles] sections are supported")
+	if m.Envs != nil || m.Ports != nil || m.Firewall != nil || m.Network != nil || m.Hooks != nil {
+		return nil, errors.New("encode manifest: only the [valise], [tools], [shell], [git], [folders], [env_vars] " +
+			"and [dotfiles] sections are supported")
+	}
+	for name := range m.EnvVars {
+		if !manifest.EnvNamePattern.MatchString(name) {
+			return nil, fmt.Errorf("encode manifest: invalid env_vars name %q", name)
+		}
 	}
 	var b bytes.Buffer
 	for _, line := range header {
@@ -77,8 +83,19 @@ type keyValue struct {
 	value *string
 }
 
-// writeIdentity writes the [shell], [git] and [dotfiles] sections of m,
-// those it has.
+// sortedValues returns the entries of a map section as key values,
+// sorted by key.
+func sortedValues(section map[string]string) []keyValue {
+	values := make([]keyValue, 0, len(section))
+	for _, k := range slices.Sorted(maps.Keys(section)) {
+		v := section[k]
+		values = append(values, keyValue{k, &v})
+	}
+	return values
+}
+
+// writeIdentity writes the [shell], [git], [folders], [env_vars] and
+// [dotfiles] sections of m, those it has.
 func writeIdentity(b *bytes.Buffer, m *manifest.Manifest) error {
 	var sections []struct {
 		name   string
@@ -95,6 +112,12 @@ func writeIdentity(b *bytes.Buffer, m *manifest.Manifest) error {
 	}
 	if g := m.Git; g != nil {
 		add("git", keyValue{"name", g.Name}, keyValue{"email", g.Email}, keyValue{"default_branch", g.DefaultBranch})
+	}
+	if len(m.Folders) > 0 {
+		add("folders", sortedValues(m.Folders)...)
+	}
+	if len(m.EnvVars) > 0 {
+		add("env_vars", sortedValues(m.EnvVars)...)
 	}
 	if d := m.Dotfiles; d != nil {
 		add("dotfiles", keyValue{"source", d.Source}, keyValue{"mode", (*string)(d.Mode)})
@@ -152,11 +175,15 @@ func toolLine(id string, t manifest.Tool) (string, error) {
 }
 
 func writeKeyString(b *bytes.Buffer, key, value string) error {
+	k, err := tomlKey(key)
+	if err != nil {
+		return err
+	}
 	quoted, err := tomlString(value)
 	if err != nil {
 		return err
 	}
-	b.WriteString(key + " = " + quoted + "\n")
+	b.WriteString(k + " = " + quoted + "\n")
 	return nil
 }
 

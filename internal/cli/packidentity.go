@@ -54,8 +54,25 @@ func (f *dotfilesFlag) Type() string { return "bool" }
 // the person.
 var redactedFields = []packing.Field{packing.FieldGitName, packing.FieldGitEmail, packing.FieldDotfiles}
 
-// redactedLine is the header line of a file written with --redact.
-const redactedLine = "Redacted: git name, email and dotfiles source left out."
+// redactedLine is the header line of a file written with --redact, and
+// redactedLineNoUser the one when the user name is not known.
+const (
+	redactedLine       = "Redacted: git name, email, dotfiles source and env values with the user name or internal hosts left out."
+	redactedLineNoUser = "Redacted: git name, email, dotfiles source and env values with internal hosts left out; " +
+		"the user name is unknown, so env values were not checked for it."
+)
+
+// redactHeader returns the header line of --redact for the user name
+// user, or empty without --redact.
+func redactHeader(redact bool, user string) string {
+	switch {
+	case !redact:
+		return ""
+	case user == "":
+		return redactedLineNoUser
+	}
+	return redactedLine
+}
 
 // omittedFields returns the identity values opts leaves out whatever the
 // review: --no-shell, --no-git and --redact.
@@ -114,7 +131,7 @@ func readIdentity(opts packOptions, deps dependencies) (packing.Identity, []pack
 
 // packHeader returns the comment lines of the file pack writes: valise,
 // the date and the machine, and what --redact left out.
-func packHeader(p platform.Platform, now func() time.Time, redact bool) []string {
+func packHeader(p platform.Platform, now func() time.Time, redactLine string) []string {
 	if now == nil {
 		now = time.Now
 	}
@@ -123,8 +140,8 @@ func packHeader(p platform.Platform, now func() time.Time, redact bool) []string
 			version.Version, now().Format(time.DateOnly), termsafe.Escape(machineName(p))),
 		"Review it before sharing: it lists the tools installed on that machine.",
 	}
-	if redact {
-		header = append(header, redactedLine)
+	if redactLine != "" {
+		header = append(header, redactLine)
 	}
 	return header
 }
@@ -210,7 +227,7 @@ func printIdentity(review *lineWriter, id packing.Identity, notWritten packing.I
 // what --redact left out.
 func printIdentityNotes(review *lineWriter, r packing.Result, redact bool) {
 	if redact {
-		review.printf("\nRedacted (--redact): git name, email and dotfiles source left out.\n")
+		review.printf("\nRedacted (--redact): git name, email, dotfiles source and env values with the user name or internal hosts left out.\n")
 	}
 	if len(r.LeftOut) > 0 {
 		review.printf("\nLeft out:\n")
@@ -236,6 +253,12 @@ func writtenSummary(r packing.Result) string {
 			sections = append(sections, s)
 		}
 	}
+	// [folders] and [env_vars] come before [dotfiles] in the file.
+	at := len(sections)
+	if at > 0 && sections[at-1] == "[dotfiles]" {
+		at--
+	}
+	sections = slices.Insert(sections, at, envFolderSections(r)...)
 	switch {
 	case len(sections) == 0:
 		return plural(len(r.Tools), "tool")

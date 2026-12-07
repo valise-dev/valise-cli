@@ -21,6 +21,7 @@ func identityDeps(gitconfig string) dependencies {
 	deps := packDeps(trixieSystemd, packMachine)
 	env := map[string]string{"HOME": "/home/jane", "SHELL": "/bin/bash"}
 	deps.getenv = func(k string) string { return env[k] }
+	deps.userName = func() string { return "jane" }
 	deps.userFiles = fstest.MapFS{
 		"home/jane/.gitconfig": &fstest.MapFile{Data: []byte(gitconfig)},
 		"home/jane/.dotfiles/.git/config": &fstest.MapFile{Data: []byte(
@@ -74,7 +75,7 @@ func TestPackIdentity(t *testing.T) {
 			args:     []string{"--redact", "--dotfiles"},
 			want:     packedTools + "\n[shell]\ndefault = \"bash\"\n\n[git]\ndefault_branch = \"main\"\n",
 			wantNot:  []string{"Jane", "jane@", "[dotfiles]"},
-			review:   []string{"Redacted (--redact): git name, email and dotfiles source left out.", "dotfiles: --dotfiles ignored because of --redact"},
+			review:   []string{"Redacted (--redact): git name, email, dotfiles source and env values with the user name or internal hosts left out.", "dotfiles: --dotfiles ignored because of --redact"},
 			notInOut: []string{"Jane", "dotfiles  https"},
 		},
 		{
@@ -107,7 +108,7 @@ func TestPackIdentity(t *testing.T) {
 					t.Errorf("output holds %q:\n%s%s", s, r.stdout, r.stderr)
 				}
 			}
-			if tt.name == "redact" && !strings.Contains(got, "# Redacted: git name, email and dotfiles source left out.\n") {
+			if tt.name == "redact" && !strings.Contains(got, "# Redacted: git name, email, dotfiles source and env values with the user name or internal hosts left out.\n") {
 				t.Errorf("file has no redacted line:\n%s", got)
 			}
 		})
