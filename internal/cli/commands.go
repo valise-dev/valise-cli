@@ -48,22 +48,6 @@ environment packages ('valise envs' lists them).`,
 	return cmd
 }
 
-func newPackCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "pack",
-		Short: "Scan this machine and write valise.toml (never captures secrets)",
-		Long: `Scan this machine and write valise.toml.
-
-Secrets are never captured. A review of what will be written is shown
-before saving.`,
-		GroupID: groupCore,
-		Args:    usageArgs(cobra.NoArgs),
-		RunE:    notImplemented,
-	}
-	cmd.Flags().Bool("redact", false, "anonymize ports, IPs and firewall rules before sharing the file")
-	return cmd
-}
-
 func newAddCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:     "add <tool>",

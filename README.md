@@ -4,14 +4,14 @@
 
 `valise-cli` is an environment setup CLI. It captures, recreates and checks development or server environments from a single `valise.toml` file. The command you type is `valise`.
 
-> **Status:** early development. Today `valise check` validates a `valise.toml` file (and its tools against the catalog) and compares this machine with its tools and services, `valise plan` shows what `unpack` would install on this machine, `valise unpack` adds the third-party apt repositories, installs the packages, enables the services and runs the hooks of that plan (not yet the other sections), `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
+> **Status:** early development. Today `valise check` validates a `valise.toml` file (and its tools against the catalog) and compares this machine with its tools and services, `valise plan` shows what `unpack` would install on this machine, `valise unpack` adds the third-party apt repositories, installs the packages, enables the services and runs the hooks of that plan (not yet the other sections), `valise pack` writes a `valise.toml` with the tools and services of this machine (not yet the other sections), `valise search` looks up the tool catalog and `valise envs` lists the environment packages; the other commands are planned and answer "not implemented yet".
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `valise init` | Interactive wizard to create a `valise.toml` (planned) |
-| `valise pack` | Scan the current machine and write `valise.toml`, never capturing secrets (planned) |
+| `valise pack` | Scan the current machine and write `valise.toml`, never capturing secrets. Today it captures the tools installed explicitly and their services; the other sections are planned |
 | `valise unpack` | Install and configure everything in `valise.toml`, after confirmation. Today it adds third-party apt repositories, installs packages, enables services and runs hooks; the other sections are planned |
 | `valise check` | Report what is missing or different on this machine. Today it validates `valise.toml`, including its tools against the catalog, and compares the tools and services with this machine; the other sections are not compared yet |
 
@@ -260,6 +260,33 @@ Ctrl-C (SIGINT) and SIGTERM do not kill `unpack` itself. At a question, they can
 Tools skipped by `platforms` and services that cannot be enabled without systemd are reported as in `plan`. Sections other than tools and hooks are listed as `Not applied yet`. `--security` is accepted for the server security checkpoint but not used yet.
 
 Exit status: `0` the plan was applied or a confirmation declined, `3` the plan has errors (also a package of an added repository that is not offered after `apt-get update`), `2` invalid file, `130` interrupted by Ctrl-C (SIGINT), `143` stopped by SIGTERM, `1` a step or hook failed or `unpack` cannot run (running as root, no terminal without `--yes`, `sudo` needs a password without a terminal, a program not found or not safe to run as root, `sudo -k` failed, a repository key that cannot be downloaded or verified, the file cannot be read, unsupported machine).
+
+### Capture this machine
+
+`valise pack` writes a `valise.toml` with the tools of this machine, so that `valise unpack` can install them elsewhere and `valise check` can compare a machine with them:
+
+```bash
+valise pack                          # review, then "Write valise.toml? [y/N]"
+valise pack --exclude docker,vscode -f dev.toml
+valise pack --stdout > valise.toml   # print the file; the review goes to stderr
+valise pack --yes --force            # in a script: no question, replace the file
+```
+
+What it captures today:
+
+- **Tools**: the packages installed explicitly, not those installed as dependencies, that the catalog knows. They are read without network and without `sudo`: `apt-mark showmanual` and `dpkg-query -W` with apt, `dnf -C repoquery --userinstalled` with dnf, `pacman -Qe` with pacman, and `brew leaves --installed-on-request`, `brew list --versions` and `brew list --cask --versions` with Homebrew. `apt-mark`, `dpkg-query`, `dnf`, `pacman` and `systemctl` are taken only from `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, never from `PATH`; output that does not have the expected form stops `pack` instead of being guessed. A package maps back to its tool also when the distribution names it differently (`valkey` is `redis` on Fedora and Arch, `moby-engine` is `docker` on Fedora, `wget2-wget` is `wget`, `base-devel` is `build-essential`, `python3` is `python`, `golang` is `go`, `github-cli` is `gh`) or when its name holds the major version (`postgresql-16`, `nodejs22-bin`, `node@22`). When a package name belongs to several tools, a fixed name wins over a versioned one, then the smallest tool id; when several packages belong to one tool, the one with the highest major in its name wins and the others are shown as "also installed".
+- **Versions**: for tools with majors, the major of the installed version, without the Debian or RPM epoch and revision (`node = "22"`); otherwise `"latest"`. The version written is always one that installs that very package again on this machine, so `check` finds it: when the major would select another package (`nodejs22-bin` instead of the `nodejs` installed on Fedora, `node@22` instead of `node` with Homebrew) `"latest"` is written, and `"system"` when only that installs it (`docker.io` on Debian, where `"latest"` is `docker-ce` from Docker's repository). A package no version installs again, such as `postgresql-16` on a release the PostgreSQL repository does not publish, is listed as not captured, with the reason. `"lts"` is never written.
+- **Services**: for a captured tool with a service, `service = true` when the service is enabled (`systemctl is-enabled`; `brew services info` on macOS). When systemd is not running (common on WSL and in containers), no service is captured and `pack` says so; a service whose state cannot be read is a warning and is not captured.
+
+Before writing, `pack` shows the tools with the version it writes and the package (and installed version) each comes from, why the major was not written for a tool with majors (`node  latest  from node 23.1.0_1 ("23" would install node@23)`), the tools left out with `--exclude`, and the packages it does not capture: those no version installs again, and the packages installed explicitly that are not in the catalog, by name (the first 40, then how many more). It then asks `Write <file>? [y/N]`; only `y` or `yes` writes it, anything else prints `Cancelled. Nothing was written.` and exits `0`. Without a terminal it needs `--yes`. `--exclude` takes catalog tool ids; an unknown id is an error with a "did you mean" suggestion.
+
+The file goes to `-f`/`--file` (default `./valise.toml`). It starts with a comment naming the valise version, the date and the machine (`# Generated by valise pack <version> on 2026-12-07 from Debian GNU/Linux 13 (trixie).`) and has `[valise]` with `schema = 1` and `[tools]` sorted by id, with an inline table for services (`redis = { version = "latest", service = true }`). Before writing, `pack` loads the generated file with the same checks as `valise check` on this machine and refuses to write one that is invalid. It writes atomically with mode `0644`: a temporary file in the same directory, then put in place with a hard link that fails if a file appeared at the destination meanwhile (on file systems without hard links, the destination is checked again and the file renamed), or renamed over the old file with `--force`. An existing file is only replaced with `--force`; a symbolic link at the destination is always refused, never written through. Ctrl-C (SIGINT) or SIGTERM while the file is being written removes the temporary file and exits `130` or `143`. `--stdout` (or `-f -`) prints the file instead of writing it, with the review on stderr.
+
+Not captured yet: shell, git, dotfiles, folders, environment variables, ports, firewall, network and hooks. They come in a later version, together with `--redact` (which today exits `1` with "not implemented yet") and the detection of secrets; review the file before sharing it anyway, since the list of tools tells what the machine runs.
+
+Only the platforms listed in [Supported platforms](#supported-platforms) are supported; on any other machine `pack` stops with an error.
+
+Exit status: `0` the file was written or printed, or the confirmation declined; `1` any error (this machine is not supported, the packages installed cannot be read, the file exists without `--force` or is a symbolic link, no terminal without `--yes`, `--redact`); `130` or `143` when interrupted while writing.
 
 ### Supported platforms
 

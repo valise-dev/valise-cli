@@ -67,7 +67,7 @@ development or server environments from a single valise.toml file.`,
 	)
 	root.AddCommand(
 		newInitCommand(),
-		newPackCommand(),
+		newPackCommand(&global, deps),
 		newUnpackCommand(&global, deps),
 		newCheckCommand(&global, deps),
 		newPlanCommand(&global, deps),

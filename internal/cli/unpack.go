@@ -1158,11 +1158,7 @@ func (u *unpacker) noteExit(err error) os.Signal {
 // interruptedFailure is the failure of unpack stopped by the signal it
 // caught; what says what was left, such as "nothing was changed".
 func (u *unpacker) interruptedFailure(what string) error {
-	code, name := ExitInterrupted, "SIGINT"
-	if u.caught == syscall.SIGTERM {
-		code, name = ExitTerminated, "SIGTERM"
-	}
-	return &failure{code: code, err: fmt.Errorf("interrupted by %s; %s", name, what)}
+	return signalFailure(u.caught, what)
 }
 
 // fallbackShell runs the hooks when SHELL is not an absolute path.

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `valise pack` captures the tools of this machine into a `valise.toml`:
+  the packages installed explicitly (`apt-mark showmanual`, `dnf
+  repoquery --userinstalled`, `pacman -Qe`, `brew leaves`) that the catalog
+  knows, including distribution substitutions (valkey, moby-engine,
+  base-devel...) and versioned package names (postgresql-16, nodejs22-bin,
+  node@22). It writes the major of the installed version for tools with
+  majors, else "latest" (or "system" when only that installs the same
+  package), and `service = true` for enabled services. It shows a review
+  (tools, excluded tools, packages not captured) and asks before writing;
+  `--yes`, `--exclude`, `--force` and `--stdout` (or `-f -`). The file is
+  checked like `valise check` does before it is written atomically with
+  mode 0644; a symbolic link at the destination is refused. Other sections
+  and `--redact` (which exits 1 for now) come later.
+
 ### Fixed
 
 - Releases built by the release workflow now carry their CHANGELOG
