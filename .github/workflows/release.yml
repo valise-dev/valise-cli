@@ -197,6 +197,26 @@ jobs:
           fi
           echo "VALISE_GORELEASER_CONFIG=$config" >> "$GITHUB_ENV"
 
+      # The archives of .goreleaser.yaml include THIRD_PARTY_NOTICES. A tag
+      # released before that file existed (v0.2.0 and older) gets it from
+      # the generator of this commit, run on the code of the tag; a tag that
+      # has the file uses it as is. The generated file is excluded from git
+      # so that the worktree stays clean for GoReleaser.
+      - name: Third-party notices of the tag
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/src"
+          if [[ -f "$src/THIRD_PARTY_NOTICES" ]]; then
+            echo "Using the THIRD_PARTY_NOTICES of the tag"
+            exit 0
+          fi
+          go run ./internal/tools/notices -dir "$src" > "$RUNNER_TEMP/THIRD_PARTY_NOTICES"
+          mv "$RUNNER_TEMP/THIRD_PARTY_NOTICES" "$src/THIRD_PARTY_NOTICES"
+          exclude="$(git -C "$src" rev-parse --path-format=absolute --git-common-dir)/info/exclude"
+          mkdir -p "$(dirname "$exclude")"
+          echo "/THIRD_PARTY_NOTICES" >> "$exclude"
+          echo "::notice::The tag has no THIRD_PARTY_NOTICES: generated with the generator of this commit"
+
       - name: GoReleaser
         env:
           TAG: ${{ needs.verify.outputs.tag }}

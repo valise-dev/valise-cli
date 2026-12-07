@@ -54,6 +54,14 @@ archives:
           group: root
           mode: 0644
           mtime: "{{ .CommitDate }}"
+      # License texts of the Go distribution and of the third-party modules
+      # linked into the binary (make notices).
+      - src: THIRD_PARTY_NOTICES
+        info:
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
       - src: README.md
         info:
           owner: root

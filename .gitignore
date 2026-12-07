@@ -26,6 +26,9 @@ go.work.sum
 *.key
 mise.local.toml
 
+# make notices writes here first, then renames it
+/THIRD_PARTY_NOTICES.tmp
+
 # Local valise files generated while testing
 /valise.toml.local
 /.valise/

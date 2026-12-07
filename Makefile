@@ -10,7 +10,7 @@ SUITE    ?= distro
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build test test-race lint vet vuln secrets e2e release-check release-snapshot fmt tidy clean
+.PHONY: help build test test-race lint vet vuln secrets e2e release-check release-snapshot notices notices-check fmt tidy clean
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-17s %s\n", $$1, $$2}'
@@ -50,6 +50,13 @@ release-check: ## Validate .goreleaser.yaml (goreleaser check)
 release-snapshot: ## Build the release archives into dist/ without publishing
 	@command -v goreleaser >/dev/null || { echo "goreleaser not found. Run 'mise install' (see mise.toml)"; exit 1; }
 	goreleaser release --snapshot --clean
+
+notices: ## Regenerate THIRD_PARTY_NOTICES (licenses of the modules linked into valise)
+	go run ./internal/tools/notices > THIRD_PARTY_NOTICES.tmp || { rm -f THIRD_PARTY_NOTICES.tmp; exit 1; }
+	mv THIRD_PARTY_NOTICES.tmp THIRD_PARTY_NOTICES
+
+notices-check: ## Fail if THIRD_PARTY_NOTICES is out of date (run make notices)
+	go run ./internal/tools/notices -check THIRD_PARTY_NOTICES
 
 fmt: ## Format code
 	gofmt -s -w .
