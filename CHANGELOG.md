@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Releases built by the release workflow now carry their CHANGELOG
+  section as release notes (v0.1.1 was published without them).
+
 ## [0.1.1] - 2026-12-07
 
 ### Added

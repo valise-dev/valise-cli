@@ -72,9 +72,11 @@ checksum:
   algorithm: sha256
 
 # The release notes are the CHANGELOG.md section of the version, passed by
-# the workflow with --release-notes.
+# the workflow with --release-notes. The changelog step must stay enabled:
+# it is the step that reads that file (with "disable: true" the release
+# had no notes). Given --release-notes, it does not generate one from git.
 changelog:
-  disable: true
+  use: git
 
 release:
   github:
