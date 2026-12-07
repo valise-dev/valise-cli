@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -21,7 +20,6 @@ import (
 	"github.com/valise-dev/valise-cli/internal/packing"
 	"github.com/valise-dev/valise-cli/internal/platform"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
-	"github.com/valise-dev/valise-cli/internal/version"
 )
 
 // packOptions are the options of valise pack.
@@ -34,8 +32,16 @@ type packOptions struct {
 	stdout bool
 	// exclude are the tool ids left out (--exclude).
 	exclude []string
-	// redact anonymises the sections a later version captures (--redact).
+	// redact leaves out the git name and email and the dotfiles source
+	// (--redact).
 	redact bool
+	// noShell and noGit leave out [shell] and [git] (--no-shell,
+	// --no-git).
+	noShell bool
+	noGit   bool
+	// dotfiles writes the dotfiles repository detected, or the source it
+	// holds (--dotfiles[=SOURCE]).
+	dotfiles dotfilesFlag
 	// noTUI asks with the plain-text review even on a terminal (--no-tui).
 	noTUI bool
 }
@@ -81,16 +87,31 @@ For a captured tool with a service, service = true is written when the
 service is enabled (systemctl is-enabled; brew services info on macOS).
 When systemd is not running, no service is captured.
 
-Secrets are never captured: this version writes only [valise] and
-[tools]. Shell, git, dotfiles and the other sections come in a later
-version, with --redact.
+pack also writes [shell] default from $SHELL (bash, zsh or fish), and
+[git] name, email and default_branch from user.name, user.email and
+init.defaultBranch of the global git configuration
+($XDG_CONFIG_HOME/git/config, then ~/.gitconfig). It reads those files
+itself and runs no git; [include] and [includeIf] are not followed. It
+looks for a dotfiles repository (~/.dotfiles, ~/dotfiles,
+~/.config/dotfiles, chezmoi, yadm) and proposes its origin URL as
+[dotfiles] source, without credentials; it is written only when checked
+in the checklist or with --dotfiles, which also takes a source of its
+own (--dotfiles=SOURCE). --no-shell and --no-git leave those sections
+out; --redact leaves out the git name and email and [dotfiles], to share
+the file.
+
+Secrets are never written: every value is checked for private keys,
+tokens (AWS, GitHub, GitLab, Slack, Google, Stripe, JWT), passwords in
+URLs and long random strings; one that looks like a secret is left out
+and listed in the review, without showing it.
 
 Before writing, pack shows the tools with their version and the package
-they come from, the tools left out with --exclude and the packages not
-captured, then asks "Write <file>?". On a terminal the tools are shown as
-a checklist, all checked: space toggles a tool, enter confirms and esc
-cancels; an unchecked tool is left out as with --exclude. --no-tui asks
-with plain text instead. Without a terminal it needs --yes.
+they come from, the shell, git and dotfiles values, the tools left out
+with --exclude and the packages not captured, then asks "Write <file>?".
+On a terminal they are shown as a checklist, all checked but the
+dotfiles source: space toggles a row, enter confirms and esc cancels; an
+unchecked row is left out, a tool as with --exclude. --no-tui asks with
+plain text instead. Without a terminal it needs --yes.
 The file is checked as 'valise check' does before it is written, then
 written atomically with mode 0644. An existing file is only replaced
 with --force; a symbolic link is never written through. --stdout (or
@@ -102,9 +123,11 @@ an existing file without --force or packages that cannot be read.`,
 		Example: `  valise pack
   valise pack --exclude docker,vscode -f dev.toml
   valise pack --stdout > valise.toml
+  valise pack --redact --stdout     # to share, without name, email and dotfiles
+  valise pack --yes --dotfiles=https://github.com/me/dotfiles.git
   valise pack --yes --force         # in a script`,
 		GroupID: groupCore,
-		Args:    usageArgs(cobra.NoArgs),
+		Args:    packArgs(&opts),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runPack(global.file, opts, deps, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
@@ -115,23 +138,19 @@ an existing file without --force or packages that cannot be read.`,
 	cmd.Flags().StringSliceVar(&opts.exclude, "exclude", nil, "tool ids to leave out (e.g. docker,vscode)")
 	cmd.Flags().BoolVar(&opts.noTUI, "no-tui", false, "review with plain text instead of the interactive checklist")
 	cmd.Flags().BoolVar(&opts.redact, "redact", false,
-		"anonymize ports, IPs and firewall rules before sharing the file (not implemented yet)")
+		"leave out the git name and email and the dotfiles source, to share the file")
+	cmd.Flags().BoolVar(&opts.noShell, "no-shell", false, "do not write [shell]")
+	cmd.Flags().BoolVar(&opts.noGit, "no-git", false, "do not write [git] (--exclude git leaves out the git tool)")
+	cmd.Flags().Var(&opts.dotfiles, "dotfiles",
+		"write the dotfiles repository detected, or --dotfiles=SOURCE (a path, an https:// URL or a git@ address)")
+	cmd.Flags().Lookup("dotfiles").NoOptDefVal = "true"
 	return cmd
 }
 
-// runPack captures the tools and services of the machine of deps, shows
-// them and writes them to path, or prints them to stdout.
+// runPack captures the tools and services of the machine of deps and the
+// shell, git identity and dotfiles of its user, shows them and writes
+// them to path, or prints them to stdout.
 func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io.Writer) error {
-	// --redact anonymises sections this version does not capture yet.
-	// Accepting it silently would let a script believe the file was
-	// redacted, so it is refused until it exists.
-	if opts.redact {
-		return &failure{
-			code: ExitError,
-			err:  errors.New("pack --redact is not implemented yet; nothing was written"),
-			hint: "this version of pack only writes [valise] and [tools], which hold nothing to redact",
-		}
-	}
 	toStdout := opts.stdout || path == stdoutFile
 	c, err := deps.catalog()
 	if err != nil {
@@ -157,18 +176,34 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 
 	target := catalog.TargetOf(p)
 	services := p.PackageManager.Name == platform.ManagerBrew || p.Systemd
-	result, serviceErrs, err := packing.Capture(c, target, deps.packer(p), services, opts.exclude)
+	identity, notes := readIdentity(opts, deps)
+	in := packing.Input{
+		Services: services, Exclude: opts.exclude,
+		Identity: identity, Notes: notes, Header: packHeader(p, deps.now, opts.redact),
+	}
+	result, serviceErrs, err := packing.Capture(c, target, deps.packer(p), in)
 	if err != nil {
 		return &failure{code: ExitError, err: fmt.Errorf("%w; nothing was written", err)}
 	}
-	out, errOut := &lineWriter{w: stdout}, &lineWriter{w: stderr}
-	// With no tool captured there is nothing to check: the plain-text
-	// question is asked, as without a terminal.
-	if useChecklist(opts, toStdout, deps) && len(result.Tools) > 0 {
-		printPackContext(out, errOut, p, result, serviceErrs, services)
-		return reviewAndWrite(path, packedMachine{catalog: c, target: target, platform: p, result: result}, opts, deps, out, errOut)
+	if opts.dotfiles.source != "" && result.Identity.Dotfiles == "" {
+		return dotfilesSourceFailure(result)
 	}
-	data, err := encodePacked(c, target, p, result, deps.now)
+	result = result.Omit(omittedFields(opts)...)
+	out, errOut := &lineWriter{w: stdout}, &lineWriter{w: stderr}
+	// With nothing captured there is nothing to check: the plain-text
+	// question is asked, as without a terminal.
+	if useChecklist(opts, toStdout, deps) && (len(result.Tools) > 0 || result.Identity != (packing.Identity{})) {
+		printPackContext(out, errOut, p, result, serviceErrs, services, opts.redact)
+		return reviewAndWrite(path, packedMachine{catalog: c, target: target, result: result}, opts, deps, out, errOut)
+	}
+	// Without the checklist, the dotfiles repository detected is written
+	// only with --dotfiles.
+	var notWritten packing.Identity
+	if !opts.dotfiles.set && result.Identity.Dotfiles != "" {
+		notWritten.Dotfiles = result.Identity.Dotfiles
+		result = result.Omit(packing.FieldDotfiles)
+	}
+	data, err := encodePacked(c, target, result)
 	if err != nil {
 		return err
 	}
@@ -177,14 +212,30 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 	if toStdout {
 		review = errOut
 	}
-	printPackReview(review, errOut, p, result, serviceErrs, services)
+	printPackReview(review, errOut, p, result, serviceErrs, services, opts.redact, notWritten)
 	if toStdout {
 		if _, err := stdout.Write(data); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
 		return errors.Join(errOut.err)
 	}
-	return confirmAndWrite(path, data, len(result.Tools), opts, deps, out, errOut)
+	return confirmAndWrite(path, data, result, opts, deps, out, errOut)
+}
+
+// dotfilesSourceFailure is the failure of a --dotfiles=SOURCE that pack
+// does not write, with the reason from result.
+func dotfilesSourceFailure(result packing.Result) error {
+	reason := "it cannot be written"
+	for _, l := range result.LeftOut {
+		if l.Field == string(packing.FieldDotfiles) {
+			reason = l.Reason
+		}
+	}
+	return &failure{
+		code: ExitError,
+		err:  fmt.Errorf("--dotfiles: %s; nothing was written", termsafe.Escape(reason)),
+		hint: "pass a path, an https:// URL or a git@ address, without credentials",
+	}
 }
 
 // packReviewer asks a person on a terminal which of the captured tools
@@ -200,10 +251,14 @@ type packReviewer interface {
 	Confirm(question string) (bool, error)
 }
 
-// toolOption is a tool of the checklist: its id and the line shown.
+// toolOption is a row of the checklist: its id, its section, shown before
+// the label when any row has one, the line shown, and Off when it starts
+// unchecked.
 type toolOption struct {
-	ID    string
-	Label string
+	ID      string
+	Section string
+	Label   string
+	Off     bool
 }
 
 // errReviewCancelled is returned by a packReviewer when the person
@@ -220,15 +275,14 @@ func useChecklist(opts packOptions, toStdout bool, deps dependencies) bool {
 // packedMachine is what pack captured from a machine, with what it needs
 // to encode it.
 type packedMachine struct {
-	catalog  *catalog.Catalog
-	target   catalog.Target
-	platform platform.Platform
-	result   packing.Result
+	catalog *catalog.Catalog
+	target  catalog.Target
+	result  packing.Result
 }
 
-// reviewAndWrite shows the tools of packed as a checklist, leaves out
-// those unchecked as --exclude does, asks whether to write path and
-// writes it. Cancelling either question writes nothing and is no error.
+// reviewAndWrite shows the tools and identity values of packed as a
+// checklist and leaves out those unchecked, a tool as --exclude does,
+// then asks whether to write path and writes it. Cancelling either question writes nothing and is no error.
 // The signals of the write start only after the questions end, so they
 // never compete with the terminal handling of the reviewer.
 func reviewAndWrite(path string, packed packedMachine, opts packOptions, deps dependencies, out, errOut *lineWriter) error {
@@ -238,10 +292,16 @@ func reviewAndWrite(path string, packed packedMachine, opts packOptions, deps de
 		return err
 	}
 	result := packed.result
-	if len(result.Tools) > 0 {
-		kept, err := deps.reviewer.SelectTools(
-			fmt.Sprintf("Tools to write to %s", shown),
-			checklistOptions(result.Tools))
+	tools, identity := checklistOptions(result.Tools), identityOptions(result.Identity, opts.dotfiles.set)
+	title := "Tools to write to %s"
+	if len(identity) > 0 {
+		title = "What to write to %s"
+		for i := range tools {
+			tools[i].Section = "tools"
+		}
+	}
+	if options := slices.Concat(tools, identity); len(options) > 0 {
+		kept, err := deps.reviewer.SelectTools(fmt.Sprintf(title, shown), options)
 		if errors.Is(err, errReviewCancelled) {
 			out.printf("\nCancelled. Nothing was written.\n")
 			return out.err
@@ -255,14 +315,19 @@ func reviewAndWrite(path string, packed packedMachine, opts packOptions, deps de
 				unchecked = append(unchecked, t.ID)
 			}
 		}
-		result = result.Without(unchecked)
-		if len(result.Tools) == 0 {
-			out.printf("\nNo tools selected; nothing was written.\n")
+		uncheckedIdentity := uncheckedFields(result.Identity, kept)
+		result = result.Without(unchecked).Omit(uncheckedIdentity...)
+		if len(result.Tools) == 0 && result.Identity == (packing.Identity{}) {
+			if len(identity) > 0 {
+				out.printf("\nNothing selected; nothing was written.\n")
+			} else {
+				out.printf("\nNo tools selected; nothing was written.\n")
+			}
 			return out.err
 		}
-		printSelection(out, result.Tools, unchecked)
+		printSelection(out, result, unchecked, uncheckedIdentity)
 	}
-	data, err := encodePacked(packed.catalog, packed.target, packed.platform, result, deps.now)
+	data, err := encodePacked(packed.catalog, packed.target, result)
 	if err != nil {
 		return err
 	}
@@ -277,7 +342,7 @@ func reviewAndWrite(path string, packed packedMachine, opts packOptions, deps de
 		out.printf("Cancelled. Nothing was written.\n")
 		return out.err
 	}
-	return writePacked(path, data, len(result.Tools), opts, deps, out, errOut)
+	return writePacked(path, data, result, opts, deps, out, errOut)
 }
 
 // checklistOptions returns one option per tool, labelled with its id, the
@@ -340,18 +405,29 @@ func toolRows(tools []packing.Tool, quoteVersion bool) (rows []toolRow, idWidth,
 	return rows, idWidth, versionWidth
 }
 
-// printSelection writes what the checklist left: the tools to write and
-// those unchecked, which the checklist no longer shows once it ends.
-func printSelection(out *lineWriter, tools []packing.Tool, unchecked []string) {
-	printPackedTools(out, tools)
+// printSelection writes what the checklist left: the tools and identity
+// values to write and those unchecked, which the checklist no longer
+// shows once it ends.
+func printSelection(out *lineWriter, r packing.Result, unchecked []string, uncheckedIdentity []packing.Field) {
+	if len(r.Tools) > 0 {
+		printPackedTools(out, r.Tools)
+	}
+	printIdentity(out, r.Identity, packing.Identity{}, "")
 	if len(unchecked) > 0 {
 		out.printf("\nExcluded (unchecked): %s\n", termsafe.Escape(strings.Join(unchecked, ", ")))
+	}
+	if len(uncheckedIdentity) > 0 {
+		fields := make([]string, len(uncheckedIdentity))
+		for i, f := range uncheckedIdentity {
+			fields[i] = string(f)
+		}
+		out.printf("\nLeft out (unchecked): %s\n", strings.Join(fields, ", "))
 	}
 }
 
 // confirmAndWrite asks whether to write data to path, unless opts.yes,
 // and writes it.
-func confirmAndWrite(path string, data []byte, tools int, opts packOptions, deps dependencies, out, errOut *lineWriter) error {
+func confirmAndWrite(path string, data []byte, result packing.Result, opts packOptions, deps dependencies, out, errOut *lineWriter) error {
 	shown := termsafe.String(path)
 	if !opts.yes && !deps.interactive() {
 		return &failure{
@@ -374,17 +450,17 @@ func confirmAndWrite(path string, data []byte, tools int, opts packOptions, deps
 			return out.err
 		}
 	}
-	return writePacked(path, data, tools, opts, deps, out, errOut)
+	return writePacked(path, data, result, opts, deps, out, errOut)
 }
 
-// writePacked writes data, the file of tools tools, to path and says so.
-func writePacked(path string, data []byte, tools int, opts packOptions, deps dependencies, out, errOut *lineWriter) error {
+// writePacked writes data, the file of result, to path and says so.
+func writePacked(path string, data []byte, result packing.Result, opts packOptions, deps dependencies, out, errOut *lineWriter) error {
 	shown := termsafe.String(path)
 	if err := writeManifestFile(path, data, opts.force, deps.signals); err != nil {
 		return err
 	}
 	out.printf("\nWrote %s with %s. Review it before sharing; 'valise check -f %s' compares a machine with it.\n",
-		shown, plural(tools, "tool"), shown)
+		shown, writtenSummary(result), shown)
 	return errors.Join(errOut.err, out.err)
 }
 
@@ -403,19 +479,11 @@ func checkExcludes(c *catalog.Catalog, exclude []string) error {
 	return nil
 }
 
-// encodePacked returns the valise.toml content of result, with a header
-// naming valise, the date and the machine, after checking it as check
-// would on this machine: a file pack writes must load without errors.
-func encodePacked(c *catalog.Catalog, target catalog.Target, p platform.Platform, result packing.Result, now func() time.Time) ([]byte, error) {
-	if now == nil {
-		now = time.Now
-	}
-	header := []string{
-		fmt.Sprintf("Generated by valise pack %s on %s from %s.",
-			version.Version, now().Format(time.DateOnly), termsafe.Escape(machineName(p))),
-		"Review it before sharing: it lists the tools installed on that machine.",
-	}
-	data, err := tomlfile.Encode(result.Manifest(), header)
+// encodePacked returns the valise.toml content of result, with its
+// header, after checking it as check would on this machine: a file pack
+// writes must load without errors.
+func encodePacked(c *catalog.Catalog, target catalog.Target, result packing.Result) ([]byte, error) {
+	data, err := tomlfile.Encode(result.Manifest(), result.Header)
 	if err != nil {
 		return nil, fmt.Errorf("internal error: %w; nothing was written", err)
 	}
@@ -429,15 +497,22 @@ func encodePacked(c *catalog.Catalog, target catalog.Target, p platform.Platform
 // printPackReview writes what pack captured to review, and the warnings
 // about services to errOut. Every string is escaped: names and versions
 // come from the package manager.
-func printPackReview(review, errOut *lineWriter, p platform.Platform, r packing.Result, serviceErrs map[string]error, services bool) {
+// notWritten are identity values found but not written: the dotfiles
+// source without --dotfiles.
+func printPackReview(review, errOut *lineWriter, p platform.Platform, r packing.Result, serviceErrs map[string]error,
+	services, redact bool, notWritten packing.Identity,
+) {
 	printPackSummary(review, errOut, p, r, serviceErrs, services, true)
+	printIdentity(review, r.Identity, notWritten, "not written; pass --dotfiles to write it")
+	printIdentityNotes(review, r, redact)
 }
 
 // printPackContext is printPackReview without the list of tools, which
 // the checklist shows: the machine, the tools left out, the packages not
 // captured and the notes and warnings stay visible above it.
-func printPackContext(review, errOut *lineWriter, p platform.Platform, r packing.Result, serviceErrs map[string]error, services bool) {
+func printPackContext(review, errOut *lineWriter, p platform.Platform, r packing.Result, serviceErrs map[string]error, services, redact bool) {
 	printPackSummary(review, errOut, p, r, serviceErrs, services, false)
+	printIdentityNotes(review, r, redact)
 }
 
 // printPackSummary writes what pack captured, with the list of tools when

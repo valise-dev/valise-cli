@@ -226,3 +226,27 @@ func TestLayout(t *testing.T) {
 		t.Errorf("fitHeight(0) = %q", got)
 	}
 }
+
+func TestChecklistDefaultsAndSections(t *testing.T) {
+	t.Parallel()
+	c := newChecklist([]toolOption{
+		{ID: "jq", Section: "tools", Label: "jq"},
+		{ID: "@dotfiles.source", Section: "dotfiles", Label: "https://example.com/d", Off: true},
+	})
+	if got := c.selected(); !slices.Equal(got, []string{"jq"}) {
+		t.Errorf("selected = %q, want only jq", got)
+	}
+	want := []string{
+		"t", checklistHelp,
+		"> [x] tools     jq",
+		"  [ ] dotfiles  https://example.com/d",
+	}
+	if got := c.view("t", 80, 5, false); !slices.Equal(got, want) {
+		t.Errorf("view =\n%q\nwant\n%q", got, want)
+	}
+	c.update(keyDown, 5)
+	c.update(keyToggle, 5)
+	if got := c.selected(); !slices.Equal(got, []string{"jq", "@dotfiles.source"}) {
+		t.Errorf("selected after toggle = %q", got)
+	}
+}

@@ -76,7 +76,9 @@ func TestEncodeErrors(t *testing.T) {
 	}{
 		{"nil", nil, nil, "no [valise] section"},
 		{"no valise", &manifest.Manifest{}, nil, "no [valise] section"},
-		{"other section", &manifest.Manifest{Valise: schema, Hooks: &manifest.Hooks{}}, nil, "only the [valise] and [tools]"},
+		{"other section", &manifest.Manifest{Valise: schema, Hooks: &manifest.Hooks{}}, nil, "only the [valise], [tools], [shell], [git] and [dotfiles]"},
+		{"git name with a newline", &manifest.Manifest{Valise: schema, Git: &manifest.Git{Name: ptr("a\n[x]")}}, nil, "control characters"},
+		{"dotfiles source with a tab", &manifest.Manifest{Valise: schema, Dotfiles: &manifest.Dotfiles{Source: ptr("a\tb")}}, nil, "control characters"},
 		{"header with a newline", &manifest.Manifest{Valise: schema}, []string{"a\nb = 1"}, "control characters"},
 		{"version with a newline", &manifest.Manifest{Valise: schema, Tools: map[string]manifest.Tool{
 			"jq": {Version: ptr("1\n[x]")},
@@ -106,5 +108,56 @@ func TestEncodeQuotes(t *testing.T) {
 		if !strings.Contains(string(got), want) {
 			t.Errorf("Encode output does not contain %s:\n%s", want, got)
 		}
+	}
+}
+
+func TestEncodeIdentityRoundTrip(t *testing.T) {
+	t.Parallel()
+	shell, mode := manifest.ShellZsh, manifest.DotfilesCopy
+	m := &manifest.Manifest{
+		Valise:   &manifest.Valise{Schema: ptr(int64(1))},
+		Tools:    map[string]manifest.Tool{"jq": {Version: ptr("latest")}},
+		Shell:    &manifest.Shell{Default: &shell},
+		Git:      &manifest.Git{Name: ptr(`Jane "JD" Doe \ Q`), Email: ptr("jane@example.com"), DefaultBranch: ptr("main")},
+		Dotfiles: &manifest.Dotfiles{Source: ptr("https://example.com/jane/dotfiles.git"), Mode: &mode},
+	}
+	got, err := Encode(m, nil)
+	if err != nil {
+		t.Fatalf("Encode error: %v", err)
+	}
+	want := "[valise]\nschema = 1\n\n[tools]\njq = \"latest\"\n\n" +
+		"[shell]\ndefault = \"zsh\"\n\n" +
+		"[git]\nname = \"Jane \\\"JD\\\" Doe \\\\ Q\"\nemail = \"jane@example.com\"\ndefault_branch = \"main\"\n\n" +
+		"[dotfiles]\nsource = \"https://example.com/jane/dotfiles.git\"\nmode = \"copy\"\n"
+	if string(got) != want {
+		t.Errorf("Encode =\n%s\nwant\n%s", got, want)
+	}
+	back, diags := Decode("valise.toml", got)
+	if diags.HasErrors() {
+		t.Fatalf("Decode: %v", diags)
+	}
+	if *back.Shell.Default != shell || *back.Git.Name != *m.Git.Name || *back.Git.Email != *m.Git.Email ||
+		*back.Git.DefaultBranch != "main" || *back.Dotfiles.Source != *m.Dotfiles.Source || back.Dotfiles.EffectiveMode() != mode {
+		t.Errorf("Decode(Encode(m)) = %+v, want the values of m", back)
+	}
+}
+
+func TestEncodeGitPartial(t *testing.T) {
+	t.Parallel()
+	m := &manifest.Manifest{Valise: &manifest.Valise{Schema: ptr(int64(1))}, Git: &manifest.Git{DefaultBranch: ptr("trunk")}}
+	got, err := Encode(m, nil)
+	if err != nil {
+		t.Fatalf("Encode error: %v", err)
+	}
+	if want := "\n[git]\ndefault_branch = \"trunk\"\n"; !strings.HasSuffix(string(got), want) || strings.Contains(string(got), "name") {
+		t.Errorf("Encode =\n%s\nwant it to end with\n%s", got, want)
+	}
+}
+
+func TestEncodeEmptyGitSkipped(t *testing.T) {
+	t.Parallel()
+	got, err := Encode(&manifest.Manifest{Valise: &manifest.Valise{Schema: ptr(int64(1))}, Git: &manifest.Git{}}, nil)
+	if err != nil || strings.Contains(string(got), "[git]") {
+		t.Errorf("Encode = %q, %v; want no [git]", got, err)
 	}
 }

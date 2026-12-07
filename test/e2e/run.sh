@@ -120,6 +120,8 @@ failed=0
 scenario=
 problems=()
 code=0
+# run_env holds extra docker exec options, such as --env, for run_as.
+run_env=()
 
 # start names the scenario that the next run and expect calls belong to.
 start() {
@@ -133,7 +135,7 @@ run_as() {
 	local user=$1
 	shift
 	code=0
-	docker exec --interactive --user "$user" --workdir "/home/$E2E_USER" \
+	docker exec --interactive "${run_env[@]}" --user "$user" --workdir "/home/$E2E_USER" \
 		"$container" valise "$@" </dev/null >"$output" 2>&1 || code=$?
 }
 
@@ -144,6 +146,12 @@ expect_code() {
 # expect_line checks that a line of the output contains the fixed text.
 expect_line() {
 	grep -qF -- "$1" "$output" || problems+=("no line with: $1")
+}
+
+# expect_absent checks that no line of the output contains the fixed text
+# $1; $2 names it in the failure, so that a secret is never printed.
+expect_absent() {
+	! grep -qF -- "$1" "$output" || problems+=("output holds $2")
 }
 
 finish() {
@@ -157,6 +165,64 @@ finish() {
 	printf '      --- output ---\n'
 	sed 's/^/      | /' "$output"
 	failed=$((failed + 1))
+}
+
+# identity_suite packs the shell, git identity and dotfiles repository of
+# the test user: a global git configuration with an include, and a
+# dotfiles clone whose origin URL holds a (fake) token.
+identity_suite() {
+	local home=/home/$E2E_USER
+	# A fake GitHub token, built so that secret scanners do not flag it.
+	local token
+	token="ghp_$(printf 'a1B2%.0s' {1..9})"
+
+	start "pack: captures shell, git and dotfiles without credentials"
+	docker exec --user "$E2E_USER" --env HOME="$home" "$container" sh -c '
+		mkdir -p "$HOME/.dotfiles/.git" &&
+		printf "[include]\n\tpath = ~/.gitconfig.local\n[user]\n\tname = E2E User\n\temail = e2e@example.com\n[init]\n\tdefaultBranch = trunk\n" >"$HOME/.gitconfig" &&
+		printf "[remote \"origin\"]\n\turl = https://e2e:%s@example.com/e2e/dotfiles.git\n" "$1" >"$HOME/.dotfiles/.git/config"
+	' sh "$token" || problems+=("cannot write the git configuration")
+	run_env=(--env HOME="$home" --env SHELL=/bin/bash)
+	run_as "$E2E_USER" pack --yes --dotfiles -f /tmp/identity.toml
+	expect_code 0
+	expect_line "~/.gitconfig: include.path not followed"
+	expect_line "credentials removed from the source URL"
+	expect_absent "$token" "the token"
+	docker exec "$container" cat /tmp/identity.toml >"$output" 2>&1 ||
+		problems+=("cannot read /tmp/identity.toml")
+	expect_line '[shell]'
+	expect_line 'default = "bash"'
+	expect_line 'name = "E2E User"'
+	expect_line 'email = "e2e@example.com"'
+	expect_line 'default_branch = "trunk"'
+	expect_line 'source = "https://example.com/e2e/dotfiles.git"'
+	expect_absent "$token" "the token"
+	expect_absent "e2e:" "the user of the URL"
+	finish
+
+	start "check: the file with shell, git and dotfiles loads"
+	run_as "$E2E_USER" check -f /tmp/identity.toml
+	expect_code 0
+	finish
+
+	start "pack --redact: leaves out the name, email and dotfiles"
+	run_as "$E2E_USER" pack --redact --yes --dotfiles -f /tmp/redacted.toml
+	expect_code 0
+	docker exec "$container" cat /tmp/redacted.toml >"$output" 2>&1 ||
+		problems+=("cannot read /tmp/redacted.toml")
+	expect_line "# Redacted: git name, email and dotfiles source left out."
+	expect_line 'default = "bash"'
+	expect_line 'default_branch = "trunk"'
+	expect_absent "E2E User" "the git name"
+	expect_absent "e2e@example.com" "the git email"
+	expect_absent "[dotfiles]" "[dotfiles]"
+	finish
+
+	start "check: the redacted file loads"
+	run_as "$E2E_USER" check -f /tmp/redacted.toml
+	expect_code 0
+	finish
+	run_env=()
 }
 
 distro_suite() {
@@ -240,6 +306,8 @@ distro_suite() {
 	expect_code 0
 	expect_line "This machine matches the file."
 	finish
+
+	identity_suite
 
 	start "unpack: hooks-only file runs its hook as the user"
 	run_as "$E2E_USER" unpack --allow-hooks -f "$MANIFESTS/hooks-only.toml"

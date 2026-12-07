@@ -14,7 +14,8 @@ import (
 
 // Encode writes m as the content of a valise.toml file: header as comment
 // lines ("# " and the line), then the [valise] section and the [tools]
-// section with one line per tool, sorted by id. A tool is written as its
+// section with one line per tool, sorted by id, then the [shell], [git]
+// and [dotfiles] sections when m has them. A tool is written as its
 // version string (node = "22"), or as an inline table when it has a
 // service or platforms (redis = { version = "latest", service = true }).
 //
@@ -25,9 +26,9 @@ func Encode(m *manifest.Manifest, header []string) ([]byte, error) {
 	if m == nil || m.Valise == nil {
 		return nil, errors.New("encode manifest: no [valise] section")
 	}
-	if m.Envs != nil || m.Shell != nil || m.Git != nil || len(m.Folders) > 0 || len(m.EnvVars) > 0 ||
-		m.Dotfiles != nil || m.Ports != nil || m.Firewall != nil || m.Network != nil || m.Hooks != nil {
-		return nil, errors.New("encode manifest: only the [valise] and [tools] sections are supported")
+	if m.Envs != nil || len(m.Folders) > 0 || len(m.EnvVars) > 0 ||
+		m.Ports != nil || m.Firewall != nil || m.Network != nil || m.Hooks != nil {
+		return nil, errors.New("encode manifest: only the [valise], [tools], [shell], [git] and [dotfiles] sections are supported")
 	}
 	var b bytes.Buffer
 	for _, line := range header {
@@ -64,7 +65,57 @@ func Encode(m *manifest.Manifest, header []string) ([]byte, error) {
 		}
 		b.WriteString(line + "\n")
 	}
+	if err := writeIdentity(&b, m); err != nil {
+		return nil, err
+	}
 	return b.Bytes(), nil
+}
+
+// keyValue is a string key of a section; a nil value is not written.
+type keyValue struct {
+	key   string
+	value *string
+}
+
+// writeIdentity writes the [shell], [git] and [dotfiles] sections of m,
+// those it has.
+func writeIdentity(b *bytes.Buffer, m *manifest.Manifest) error {
+	var sections []struct {
+		name   string
+		values []keyValue
+	}
+	add := func(name string, values ...keyValue) {
+		sections = append(sections, struct {
+			name   string
+			values []keyValue
+		}{name, values})
+	}
+	if s := m.Shell; s != nil {
+		add("shell", keyValue{"default", (*string)(s.Default)})
+	}
+	if g := m.Git; g != nil {
+		add("git", keyValue{"name", g.Name}, keyValue{"email", g.Email}, keyValue{"default_branch", g.DefaultBranch})
+	}
+	if d := m.Dotfiles; d != nil {
+		add("dotfiles", keyValue{"source", d.Source}, keyValue{"mode", (*string)(d.Mode)})
+	}
+	for _, section := range sections {
+		if !slices.ContainsFunc(section.values, func(kv keyValue) bool { return kv.value != nil }) {
+			// A section with no value, such as [git] without its fields,
+			// is not written.
+			continue
+		}
+		b.WriteString("\n[" + section.name + "]\n")
+		for _, kv := range section.values {
+			if kv.value == nil {
+				continue
+			}
+			if err := writeKeyString(b, kv.key, *kv.value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // toolLine is the line of the tool id in [tools].

@@ -331,7 +331,7 @@ func TestCapture(t *testing.T) {
 		serviceErrs: map[string]error{"nginx": errState},
 		asked:       &asked,
 	}
-	r, serviceErrs, err := packing.Capture(c, trixie, m, true, []string{"docker"})
+	r, serviceErrs, err := packing.Capture(c, trixie, m, packing.Input{Services: true, Exclude: []string{"docker"}})
 	if err != nil {
 		t.Fatalf("Capture error: %v", err)
 	}
@@ -348,12 +348,12 @@ func TestCapture(t *testing.T) {
 	}
 
 	asked = nil
-	if _, _, err := packing.Capture(c, trixie, m, false, nil); err != nil || len(asked) > 0 {
+	if _, _, err := packing.Capture(c, trixie, m, packing.Input{}); err != nil || len(asked) > 0 {
 		t.Errorf("without services: err %v, asked %q; want no error and no service read", err, asked)
 	}
 
 	failing := fakeMachine{explicitErr: errors.New("apt-mark failed")}
-	if _, _, err := packing.Capture(c, trixie, failing, true, nil); err == nil ||
+	if _, _, err := packing.Capture(c, trixie, failing, packing.Input{Services: true}); err == nil ||
 		!strings.Contains(err.Error(), "apt-mark failed") {
 		t.Errorf("Capture error = %v, want the apt-mark failure", err)
 	}

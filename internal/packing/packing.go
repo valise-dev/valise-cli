@@ -1,12 +1,15 @@
-// Package packing captures the tools and services of a machine as a
+// Package packing captures the tools and services of a machine, and the
+// shell, git identity and dotfiles repository of its user, as a
 // valise.toml manifest: the application logic of valise pack.
 //
 // It reads the machine through the Machine port (the packages installed
 // explicitly and the state of services), which pkgquery implements, and
 // maps each package back to its catalog tool with catalog.PackageIndex.
-// Build is pure: from the catalog, the target, the installed packages and
-// the enabled services it returns the tools to write and the packages left
-// out. It never reads secrets, and captures nothing but tools and services.
+// ReadIdentity reads the configuration files of the user through an
+// fs.FS, without running any program. Build is pure: from the catalog,
+// the target and what was read it returns what to write and what is left
+// out. Every string it returns for writing has been checked by package
+// secrets: a value that looks like a secret is left out, never written.
 package packing
 
 import (
@@ -93,6 +96,13 @@ type Input struct {
 	Enabled map[string]bool
 	// Exclude are the tool ids to leave out.
 	Exclude []string
+	// Identity holds the values of [shell], [git] and [dotfiles] to
+	// write, as read; Build checks them.
+	Identity Identity
+	// Notes are what reading the identity found to say.
+	Notes []Note
+	// Header are the comment lines of the file.
+	Header []string
 }
 
 // Result is what Build captured.
@@ -106,6 +116,25 @@ type Result struct {
 	// without a catalog tool first (ToolID empty), then those of a tool
 	// that cannot be written for this machine.
 	Uncaptured []Uncaptured
+	// Identity holds the values of [shell], [git] and [dotfiles] to
+	// write; an empty one is not written.
+	Identity Identity
+	// Header are the comment lines of the file.
+	Header []string
+	// Notes are what the review says about the identity sections.
+	Notes []Note
+	// LeftOut are the values read but not written, because they look like
+	// a secret or valise.toml would reject them, in the order found.
+	LeftOut []LeftOut
+}
+
+// Omit returns r without the identity values of fields, which are then
+// not written. r is not modified.
+func (r Result) Omit(fields ...Field) Result {
+	for _, f := range fields {
+		r.Identity = r.Identity.With(f, "")
+	}
+	return r
 }
 
 // NotInCatalog returns the packages that no catalog tool installs.
@@ -138,8 +167,9 @@ func (r Result) Without(ids []string) Result {
 	return out
 }
 
-// Manifest returns the valise.toml model of the result: schema 1 and its
-// tools, with service = true for the services captured.
+// Manifest returns the valise.toml model of the result: schema 1, its
+// tools, with service = true for the services captured, and the sections
+// of its identity values.
 func (r Result) Manifest() *manifest.Manifest {
 	schema := int64(manifest.SupportedSchema)
 	m := &manifest.Manifest{Valise: &manifest.Valise{Schema: &schema}, Tools: map[string]manifest.Tool{}}
@@ -147,23 +177,24 @@ func (r Result) Manifest() *manifest.Manifest {
 		v := t.Version
 		m.Tools[t.ID] = manifest.Tool{Version: &v, Service: t.Service, LongForm: t.Service}
 	}
+	addIdentity(m, r.Identity)
 	return m
 }
 
 // Capture reads the packages installed explicitly and the state of the
-// services of the captured tools from machine, then builds the result.
-// Services are read only when services is true (systemd runs, or brew).
-// A service whose state cannot be read is not captured; its error is
-// returned in serviceErrs, by tool id.
-func Capture(c *catalog.Catalog, target catalog.Target, machine Machine, services bool, exclude []string) (r Result, serviceErrs map[string]error, err error) {
+// services of the captured tools from machine into in, then builds the
+// result. Services are read only when in.Services is true (systemd runs,
+// or brew). A service whose state cannot be read is not captured; its
+// error is returned in serviceErrs, by tool id.
+func Capture(c *catalog.Catalog, target catalog.Target, machine Machine, in Input) (r Result, serviceErrs map[string]error, err error) {
 	installed, err := machine.Explicit()
 	if err != nil {
 		return Result{}, nil, fmt.Errorf("read the packages installed explicitly: %w", err)
 	}
-	in := Input{Installed: installed, Services: services, Enabled: map[string]bool{}, Exclude: exclude}
+	in.Installed, in.Enabled = installed, map[string]bool{}
 	serviceErrs = map[string]error{}
-	if services {
-		for _, s := range ServicesToRead(c, target, installed, exclude) {
+	if in.Services {
+		for _, s := range ServicesToRead(c, target, installed, in.Exclude) {
 			state, err := machine.Service(s.Name)
 			if err != nil {
 				serviceErrs[s.ToolID] = err
@@ -212,7 +243,11 @@ func ServicesToRead(c *catalog.Catalog, target catalog.Target, installed []Packa
 //     listed in Tool.Others, and the earlier ones, which no version
 //     installs again, in Result.Uncaptured with their reason;
 //   - service = true is set when the service of the tool with this package
-//     manager is enabled (in.Enabled), and only when in.Services is true.
+//     manager is enabled (in.Enabled), and only when in.Services is true;
+//   - a tool whose version, a header line or an identity value that looks
+//     like a secret (package secrets) is left out, as is an identity value
+//     valise.toml rejects, and listed in Result.LeftOut. The credentials
+//     of a dotfiles URL are removed from it, with a note.
 func Build(c *catalog.Catalog, target catalog.Target, in Input) Result {
 	ix := c.PackageIndex(target.Manager, target.OS)
 	byTool := map[string][]candidate{}
@@ -240,6 +275,10 @@ func Build(c *catalog.Catalog, target catalog.Target, in Input) Result {
 		if in.Services && tool.ServiceName != "" && in.Enabled[tool.ServiceName] {
 			tool.Service = true
 		}
+		if reason := secretReason(tool.Version); reason != "" {
+			r.LeftOut = append(r.LeftOut, LeftOut{Field: "tools." + manifest.QuoteKey(id), Reason: reason})
+			continue
+		}
 		r.Tools = append(r.Tools, tool)
 	}
 	slices.SortFunc(r.Uncaptured, func(a, b Uncaptured) int {
@@ -251,6 +290,12 @@ func Build(c *catalog.Catalog, target catalog.Target, in Input) Result {
 		}
 		return cmp.Compare(a.Package.Name, b.Package.Name)
 	})
+	var headerLeftOut, identityLeftOut []LeftOut
+	var identityNotes []Note
+	r.Header, headerLeftOut = checkHeader(in.Header)
+	r.Identity, identityLeftOut, identityNotes = checkIdentity(in.Identity)
+	r.Notes = append(slices.Clone(in.Notes), identityNotes...)
+	r.LeftOut = slices.Concat(r.LeftOut, headerLeftOut, identityLeftOut)
 	return r
 }
 

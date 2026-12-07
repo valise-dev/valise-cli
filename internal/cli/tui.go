@@ -128,7 +128,8 @@ func fdOf(f *os.File) (int, bool) {
 	return int(fd), true
 }
 
-// SelectTools shows options as a checklist titled title, all checked:
+// SelectTools shows options as a checklist titled title, each checked
+// unless its Off is set:
 // arrows or j/k move, space or x toggles, a toggles all, enter confirms,
 // esc, q or Ctrl-C cancel. The list scrolls when it does not fit; it is
 // redrawn after each key, at the size the terminal has then, and cleared
