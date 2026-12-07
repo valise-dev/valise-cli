@@ -99,8 +99,8 @@ type Input struct {
 type Result struct {
 	// Tools are the tools to write, sorted by id.
 	Tools []Tool
-	// Excluded are the tools captured but left out by Input.Exclude,
-	// sorted.
+	// Excluded are the tools captured but left out, by Input.Exclude or
+	// later by Result.Without, sorted.
 	Excluded []string
 	// Uncaptured are the packages not written, sorted by name: those
 	// without a catalog tool first (ToolID empty), then those of a tool
@@ -116,6 +116,25 @@ func (r Result) NotInCatalog() []Package {
 			out = append(out, u.Package)
 		}
 	}
+	return out
+}
+
+// Without returns r with the tools of ids left out, as Build leaves out
+// those of Input.Exclude: they are moved from Tools to Excluded, which
+// stays sorted, and so their services are not written either. Ids that
+// are not in Tools are ignored. r is not modified.
+func (r Result) Without(ids []string) Result {
+	out := r
+	out.Tools = nil
+	out.Excluded = slices.Clone(r.Excluded)
+	for _, t := range r.Tools {
+		if slices.Contains(ids, t.ID) {
+			out.Excluded = append(out.Excluded, t.ID)
+			continue
+		}
+		out.Tools = append(out.Tools, t)
+	}
+	slices.Sort(out.Excluded)
 	return out
 }
 
