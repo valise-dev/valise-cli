@@ -17,6 +17,35 @@
 
 Run `valise --help` for the full list, including the advanced commands.
 
+## Install
+
+Each [release](https://github.com/valise-dev/valise-cli/releases) has prebuilt binaries for Linux and macOS on `amd64` (x86-64, Intel Macs) and `arm64` (Apple silicon, ARM servers), packed as `valise_<version>_<os>_<arch>.tar.gz` with `LICENSE`, `README.md` and `CHANGELOG.md`, and a `checksums.txt` file with their SHA-256 sums. The binaries are static: no Go or other runtime is needed.
+
+The repository is private, so download with the [GitHub CLI](https://cli.github.com/), logged in (`gh auth login`) with an account that can read it:
+
+```bash
+VERSION=0.1.0
+OS=linux      # linux or darwin
+ARCH=amd64    # amd64 or arm64
+gh release download "v$VERSION" --repo valise-dev/valise-cli \
+  --pattern "valise_${VERSION}_${OS}_${ARCH}.tar.gz" --pattern checksums.txt
+sha256sum --check --ignore-missing checksums.txt   # on macOS: shasum -a 256 --check --ignore-missing checksums.txt
+tar -xzf "valise_${VERSION}_${OS}_${ARCH}.tar.gz" valise
+mkdir -p ~/.local/bin
+mv valise ~/.local/bin/
+valise --version
+```
+
+The checksum line must print `OK` for the archive; if it does not, do not use the file. `~/.local/bin` must be in your `PATH`.
+
+`checksums.txt` is published in the same release as the archives: it detects a corrupted download, not a tampered release. The binaries are not signed yet (see [Releasing](CONTRIBUTING.md#releasing)).
+
+On macOS the binary is not signed or notarized. `gh` does not mark its downloads as quarantined, but if you downloaded the archive with a browser, Gatekeeper refuses to run it; after checking the checksum, remove the quarantine attribute:
+
+```bash
+xattr -d com.apple.quarantine ~/.local/bin/valise
+```
+
 ## Usage
 
 ### Check a `valise.toml`
@@ -294,7 +323,7 @@ Exit status: `0` the list was printed, `1` usage error (any argument) or the cat
 
 ## Build from source
 
-There are no prebuilt binaries yet: build `valise` from source. It requires the Go version pinned in [`mise.toml`](mise.toml) (also the `toolchain` line of `go.mod`).
+You can also build `valise` from source. It requires the Go version pinned in [`mise.toml`](mise.toml) (also the `toolchain` line of `go.mod`).
 
 ```bash
 git clone git@github.com:valise-dev/valise-cli.git
