@@ -313,6 +313,28 @@ func printRepo(out *lineWriter, r plan.Repo) {
 // planHeader names the machine the plan is for, such as
 // "Plan for Debian GNU/Linux 13 (trixie), apt, systemd".
 func planHeader(p platform.Platform) string {
+	return "Plan for " + machineSummary(p)
+}
+
+// machineSummary names the machine, its package manager and, on Linux,
+// whether systemd runs, such as "Debian GNU/Linux 13 (trixie), apt,
+// systemd".
+func machineSummary(p platform.Platform) string {
+	parts := []string{machineName(p), string(p.PackageManager.Name)}
+	if p.OS == platform.OSLinux {
+		if p.Systemd {
+			parts = append(parts, "systemd")
+		} else {
+			parts = append(parts, "no systemd")
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// machineName names the system of p, such as "Debian GNU/Linux 13
+// (trixie)" or "Ubuntu 24.04 (noble) on WSL"; the operating system when the
+// distribution is not known.
+func machineName(p platform.Platform) string {
 	name := strings.TrimSpace(p.Distro.Name + " " + p.Distro.VersionID)
 	if name == "" {
 		name = p.OS
@@ -323,15 +345,7 @@ func planHeader(p platform.Platform) string {
 	if p.WSL {
 		name += " on WSL"
 	}
-	parts := []string{name, string(p.PackageManager.Name)}
-	if p.OS == platform.OSLinux {
-		if p.Systemd {
-			parts = append(parts, "systemd")
-		} else {
-			parts = append(parts, "no systemd")
-		}
-	}
-	return "Plan for " + strings.Join(parts, ", ")
+	return name
 }
 
 // minorPattern shows the versions a minor prefix selects: "16.4.x" for a

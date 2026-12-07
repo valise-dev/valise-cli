@@ -214,6 +214,33 @@ distro_suite() {
 	expect_line "This machine matches the file."
 	finish
 
+	start "pack: captures the tools installed by unpack"
+	run_as "$E2E_USER" pack --yes -f /tmp/packed.toml
+	expect_code 0
+	expect_line "Wrote /tmp/packed.toml"
+	expect_line "systemd is not running, so no service is captured."
+	docker exec "$container" cat /tmp/packed.toml >"$output" 2>&1 ||
+		problems+=("cannot read /tmp/packed.toml")
+	expect_line "[valise]"
+	expect_line "schema = 1"
+	expect_line 'htop = "latest"'
+	expect_line 'jq = "latest"'
+	expect_line 'redis = "latest"'
+	expect_line 'tmux = "latest"'
+	finish
+
+	start "pack: refuses to replace an existing file"
+	run_as "$E2E_USER" pack --yes -f /tmp/packed.toml
+	expect_code 1
+	expect_line "/tmp/packed.toml already exists; nothing was written"
+	finish
+
+	start "check: the packed file matches this machine"
+	run_as "$E2E_USER" check -f /tmp/packed.toml
+	expect_code 0
+	expect_line "This machine matches the file."
+	finish
+
 	start "unpack: hooks-only file runs its hook as the user"
 	run_as "$E2E_USER" unpack --allow-hooks -f "$MANIFESTS/hooks-only.toml"
 	expect_code 0

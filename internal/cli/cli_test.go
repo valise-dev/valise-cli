@@ -138,7 +138,6 @@ func TestNotImplemented(t *testing.T) {
 	}{
 		{[]string{"init"}, "init is not implemented yet"},
 		{[]string{"init", "--env=node,python"}, "init is not implemented yet"},
-		{[]string{"pack", "--redact"}, "pack is not implemented yet"},
 		{[]string{"add", "fake-tool"}, "add is not implemented yet"},
 		{[]string{"remove", "fake-tool"}, "remove is not implemented yet"},
 		{[]string{"diff"}, "diff is not implemented yet"},

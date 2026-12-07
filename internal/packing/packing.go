@@ -1,0 +1,408 @@
+// Package packing captures the tools and services of a machine as a
+// valise.toml manifest: the application logic of valise pack.
+//
+// It reads the machine through the Machine port (the packages installed
+// explicitly and the state of services), which pkgquery implements, and
+// maps each package back to its catalog tool with catalog.PackageIndex.
+// Build is pure: from the catalog, the target, the installed packages and
+// the enabled services it returns the tools to write and the packages left
+// out. It never reads secrets, and captures nothing but tools and services.
+package packing
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+
+	"github.com/valise-dev/valise-cli/internal/catalog"
+	"github.com/valise-dev/valise-cli/internal/debversion"
+	"github.com/valise-dev/valise-cli/internal/evr"
+	"github.com/valise-dev/valise-cli/internal/machinecheck"
+	"github.com/valise-dev/valise-cli/internal/manifest"
+	"github.com/valise-dev/valise-cli/internal/platform"
+)
+
+// Package is a package installed explicitly: by request of the user, not
+// as a dependency of another one.
+type Package struct {
+	Name string
+	// Version is the installed version as the package manager prints it,
+	// such as "1:2.47.3-0+deb13u1"; empty when it is not known.
+	Version string
+	// Cask is true for a Homebrew cask.
+	Cask bool
+}
+
+// Machine is what Capture reads from the machine. pkgquery.PackerFor
+// implements it.
+type Machine interface {
+	// Explicit returns the packages installed explicitly, with their
+	// versions.
+	Explicit() ([]Package, error)
+	// Service returns the state of the service name: a systemd unit, or a
+	// brew services name.
+	Service(name string) (machinecheck.ServiceState, error)
+}
+
+// Tool is a tool captured from the machine.
+type Tool struct {
+	ID string
+	// Version is the version written to valise.toml: the major of the
+	// installed version, "latest" or "system".
+	Version string
+	// Package is the package the tool was captured from.
+	Package Package
+	// VersionNote says, for a tool with majors whose Version is not a
+	// major, why the major was not written, such as `"22" would install
+	// nodejs22-bin`; empty otherwise.
+	VersionNote string
+	// Others are the other packages installed explicitly that belong to
+	// the same tool, such as "postgresql" next to "postgresql-16".
+	Others []string
+	// ServiceName is the service of the tool with this package manager,
+	// or empty when it has none.
+	ServiceName string
+	// Service is true when ServiceName is enabled: service = true is
+	// written.
+	Service bool
+}
+
+// Uncaptured is an installed package that is not written to valise.toml.
+type Uncaptured struct {
+	Package Package
+	// ToolID is the catalog tool of the package, or empty when the
+	// catalog has none.
+	ToolID string
+	// Reason says why a package of a catalog tool is not captured; empty
+	// when the catalog has no tool for it.
+	Reason string
+}
+
+// Input is what Build captures from.
+type Input struct {
+	// Installed are the packages installed explicitly.
+	Installed []Package
+	// Services is true when the state of services was read: systemd runs,
+	// or the package manager is brew. When false no service is captured.
+	Services bool
+	// Enabled holds the services that start on their own (enabled), by
+	// name.
+	Enabled map[string]bool
+	// Exclude are the tool ids to leave out.
+	Exclude []string
+}
+
+// Result is what Build captured.
+type Result struct {
+	// Tools are the tools to write, sorted by id.
+	Tools []Tool
+	// Excluded are the tools captured but left out by Input.Exclude,
+	// sorted.
+	Excluded []string
+	// Uncaptured are the packages not written, sorted by name: those
+	// without a catalog tool first (ToolID empty), then those of a tool
+	// that cannot be written for this machine.
+	Uncaptured []Uncaptured
+}
+
+// NotInCatalog returns the packages that no catalog tool installs.
+func (r Result) NotInCatalog() []Package {
+	var out []Package
+	for _, u := range r.Uncaptured {
+		if u.ToolID == "" {
+			out = append(out, u.Package)
+		}
+	}
+	return out
+}
+
+// Manifest returns the valise.toml model of the result: schema 1 and its
+// tools, with service = true for the services captured.
+func (r Result) Manifest() *manifest.Manifest {
+	schema := int64(manifest.SupportedSchema)
+	m := &manifest.Manifest{Valise: &manifest.Valise{Schema: &schema}, Tools: map[string]manifest.Tool{}}
+	for _, t := range r.Tools {
+		v := t.Version
+		m.Tools[t.ID] = manifest.Tool{Version: &v, Service: t.Service, LongForm: t.Service}
+	}
+	return m
+}
+
+// Capture reads the packages installed explicitly and the state of the
+// services of the captured tools from machine, then builds the result.
+// Services are read only when services is true (systemd runs, or brew).
+// A service whose state cannot be read is not captured; its error is
+// returned in serviceErrs, by tool id.
+func Capture(c *catalog.Catalog, target catalog.Target, machine Machine, services bool, exclude []string) (r Result, serviceErrs map[string]error, err error) {
+	installed, err := machine.Explicit()
+	if err != nil {
+		return Result{}, nil, fmt.Errorf("read the packages installed explicitly: %w", err)
+	}
+	in := Input{Installed: installed, Services: services, Enabled: map[string]bool{}, Exclude: exclude}
+	serviceErrs = map[string]error{}
+	if services {
+		for _, s := range ServicesToRead(c, target, installed, exclude) {
+			state, err := machine.Service(s.Name)
+			if err != nil {
+				serviceErrs[s.ToolID] = err
+				continue
+			}
+			in.Enabled[s.Name] = state.Enabled
+		}
+	}
+	return Build(c, target, in), serviceErrs, nil
+}
+
+// ServiceRef is the service of a captured tool.
+type ServiceRef struct {
+	ToolID string
+	Name   string
+}
+
+// ServicesToRead returns the services of the tools Build would capture
+// from installed, without the excluded ones, sorted by tool id.
+func ServicesToRead(c *catalog.Catalog, target catalog.Target, installed []Package, exclude []string) []ServiceRef {
+	var refs []ServiceRef
+	for _, t := range Build(c, target, Input{Installed: installed, Exclude: exclude}).Tools {
+		if t.ServiceName != "" {
+			refs = append(refs, ServiceRef{ToolID: t.ID, Name: t.ServiceName})
+		}
+	}
+	return refs
+}
+
+// Build maps the packages of in to catalog tools for target, as Resolve
+// would install them back:
+//
+//   - each package is looked up in the catalog (catalog.PackageIndex),
+//     including distribution substitutions such as valkey for redis and
+//     versioned names such as postgresql-16;
+//   - the version written is the first of these that resolves, on target,
+//     to the very package installed: the major (only for tools with
+//     majors; from the package name when it encodes one, else from the
+//     installed version without epoch and revision), "latest", "system".
+//     So "check" finds the same package. "lts" is never written. A package
+//     no version resolves to, such as a versioned one whose repository has
+//     no packages for this release, is not captured, with the reason;
+//   - when several packages belong to one tool, those with a major in
+//     their name come first, the highest major first, then the others by
+//     name; the first one with a version is captured, the later ones are
+//     listed in Tool.Others, and the earlier ones, which no version
+//     installs again, in Result.Uncaptured with their reason;
+//   - service = true is set when the service of the tool with this package
+//     manager is enabled (in.Enabled), and only when in.Services is true.
+func Build(c *catalog.Catalog, target catalog.Target, in Input) Result {
+	ix := c.PackageIndex(target.Manager, target.OS)
+	byTool := map[string][]candidate{}
+	var r Result
+	for _, pkg := range in.Installed {
+		match, ok := ix.Lookup(pkg.Name, pkg.Cask)
+		if !ok {
+			r.Uncaptured = append(r.Uncaptured, Uncaptured{Package: pkg})
+			continue
+		}
+		byTool[match.ToolID] = append(byTool[match.ToolID], candidate{pkg: pkg, major: match.Major})
+	}
+	for _, id := range slices.Sorted(maps.Keys(byTool)) {
+		cands := byTool[id]
+		slices.SortFunc(cands, compareCandidates)
+		tool, uncaptured, ok := capture(c, target, id, cands)
+		r.Uncaptured = append(r.Uncaptured, uncaptured...)
+		if !ok {
+			continue
+		}
+		if slices.Contains(in.Exclude, id) {
+			r.Excluded = append(r.Excluded, id)
+			continue
+		}
+		if in.Services && tool.ServiceName != "" && in.Enabled[tool.ServiceName] {
+			tool.Service = true
+		}
+		r.Tools = append(r.Tools, tool)
+	}
+	slices.SortFunc(r.Uncaptured, func(a, b Uncaptured) int {
+		if aTool, bTool := a.ToolID != "", b.ToolID != ""; aTool != bTool {
+			if aTool {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(a.Package.Name, b.Package.Name)
+	})
+	return r
+}
+
+// candidate is an installed package of a tool.
+type candidate struct {
+	pkg Package
+	// major is the major encoded in the package name, or empty.
+	major string
+}
+
+// compareCandidates orders the packages of one tool: a major in the name
+// first, the highest first, then by name.
+func compareCandidates(a, b candidate) int {
+	switch {
+	case a.major != "" && b.major == "":
+		return -1
+	case a.major == "" && b.major != "":
+		return 1
+	case a.major != b.major:
+		an, _ := strconv.Atoi(a.major)
+		bn, _ := strconv.Atoi(b.major)
+		if c := cmp.Compare(bn, an); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(a.pkg.Name, b.pkg.Name)
+}
+
+// capture returns the tool id captured from the first of cands that has a
+// version, and the packages of the tool tried before it, which no version
+// installs again. ok is false when none can be captured.
+func capture(c *catalog.Catalog, target catalog.Target, id string, cands []candidate) (tool Tool, uncaptured []Uncaptured, ok bool) {
+	t, _ := c.Tool(id)
+	for _, cand := range cands {
+		if ok {
+			tool.Others = append(tool.Others, cand.pkg.Name)
+			continue
+		}
+		v := versionFor(c, target, t, cand)
+		if v.version == "" {
+			uncaptured = append(uncaptured, Uncaptured{Package: cand.pkg, ToolID: id, Reason: v.reason})
+			continue
+		}
+		tool, ok = Tool{ID: id, Version: v.version, Package: cand.pkg, VersionNote: v.note}, true
+		if name, has := t.ServiceName(target.Manager, cand.pkg.Name); has {
+			tool.ServiceName = name
+		}
+	}
+	return tool, uncaptured, ok
+}
+
+// chosenVersion is the version versionFor chose for a package.
+type chosenVersion struct {
+	// version is the version to write, or empty when none installs the
+	// package again.
+	version string
+	// note says why the major was not written, for a tool with majors.
+	note string
+	// reason says why no version installs the package again.
+	reason string
+}
+
+// versionFor returns the version to write for t so that it resolves on
+// target to the package of cand, or the reason when none does.
+func versionFor(c *catalog.Catalog, target catalog.Target, t catalog.Tool, cand candidate) chosenVersion {
+	var chosen chosenVersion
+	var firstErr error
+	if t.Versions.Majors {
+		major := cand.major
+		if major == "" {
+			major = majorOf(cand.pkg.Version, target.Manager)
+		}
+		var step catalog.Step
+		var err error
+		if major != "" {
+			step, err = c.Resolve(t.ID, catalog.Request{Kind: catalog.RequestPrefix, Prefix: major}, target)
+		}
+		switch {
+		case major == "" && cand.pkg.Version == "":
+			chosen.note = "installed version unknown"
+		case major == "":
+			chosen.note = fmt.Sprintf("no major version in %s", cand.pkg.Version)
+		case err != nil:
+			firstErr = err
+			chosen.note = fmt.Sprintf("%q cannot be installed here: %s", major, err)
+		case samePackage(step, cand.pkg):
+			return chosenVersion{version: major}
+		default:
+			chosen.note = fmt.Sprintf("%q would install %s", major, packageName(step))
+		}
+	}
+	for _, kind := range []catalog.RequestKind{catalog.RequestLatest, catalog.RequestSystem} {
+		step, err := c.Resolve(t.ID, catalog.Request{Kind: kind}, target)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if samePackage(step, cand.pkg) {
+			chosen.version = requestName(kind)
+			return chosen
+		}
+	}
+	chosen.note = ""
+	chosen.reason = fmt.Sprintf("no version of %s installs %s on this machine", t.ID, cand.pkg.Name)
+	// The first error is the most specific one: the major asked for.
+	if firstErr != nil {
+		chosen.reason += ": " + firstErr.Error()
+	}
+	return chosen
+}
+
+// samePackage reports whether step installs pkg.
+func samePackage(step catalog.Step, pkg Package) bool {
+	return step.Package == pkg.Name && step.Cask == pkg.Cask
+}
+
+// packageName names the package of step, with "cask " before a cask.
+func packageName(step catalog.Step) string {
+	if step.Cask {
+		return "cask " + step.Package
+	}
+	return step.Package
+}
+
+func requestName(k catalog.RequestKind) string {
+	if k == catalog.RequestSystem {
+		return manifest.Version{Kind: manifest.VersionSystem}.String()
+	}
+	return manifest.Version{Kind: manifest.VersionLatest}.String()
+}
+
+// leadingMajor is the major of an upstream version: its leading number,
+// followed by the end or a component boundary.
+var leadingMajor = regexp.MustCompile(`^([0-9]+)(?:$|[.\-~+_])`)
+
+// brewRevision is the revision brew appends to the version of a formula
+// rebuilt without a new upstream version, such as "_1" in "16.4_1".
+var brewRevision = regexp.MustCompile(`_[0-9]+$`)
+
+// majorOf returns the major of the installed version v for manager, the
+// same version check compares: without the Debian or RPM epoch and
+// revision, or the brew revision. It is empty when v has no numeric major
+// that valise.toml accepts, such as "016" or "9a".
+func majorOf(v string, manager platform.ManagerName) string {
+	var upstream string
+	switch manager {
+	case platform.ManagerAPT:
+		parsed, err := debversion.Parse(v)
+		if err != nil {
+			return ""
+		}
+		upstream = parsed.Upstream
+	case platform.ManagerDNF, platform.ManagerPacman:
+		parsed, err := evr.Parse(v)
+		if err != nil {
+			return ""
+		}
+		upstream = parsed.Version
+	case platform.ManagerBrew:
+		upstream = brewRevision.ReplaceAllString(v, "")
+	default:
+		return ""
+	}
+	m := leadingMajor.FindStringSubmatch(upstream)
+	if m == nil {
+		return ""
+	}
+	if prefix, err := manifest.ParseVersion(m[1]); err != nil || prefix.Kind != manifest.VersionPrefix {
+		return ""
+	}
+	return m[1]
+}

@@ -12,12 +12,14 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
 	"github.com/valise-dev/valise-cli/internal/fetch"
 	"github.com/valise-dev/valise-cli/internal/machinecheck"
+	"github.com/valise-dev/valise-cli/internal/packing"
 	"github.com/valise-dev/valise-cli/internal/pkgquery"
 	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
@@ -81,8 +83,15 @@ type dependencies struct {
 	// machine returns what reads the installed packages, the services and
 	// PATH of a detected machine, for check.
 	machine func(platform.Platform) machinecheck.Machine
+	// packer returns what reads the packages installed explicitly and the
+	// services of a detected machine, for pack.
+	packer func(platform.Platform) packing.Machine
+	// now returns the current time, written in the header of the file
+	// pack writes. nil means time.Now.
+	now func() time.Time
 
-	// The dependencies below are only used by unpack.
+	// The dependencies below are only used by unpack, and stdin,
+	// interactive and flushInput also by pack.
 
 	// stdin is where confirmations are read from and what the programs
 	// unpack runs read from.
@@ -153,6 +162,10 @@ func systemDependencies(stdin io.Reader) dependencies {
 		machine: func(p platform.Platform) machinecheck.Machine {
 			return pkgquery.MachineFor(platform.OSSystem{}, p)
 		},
+		packer: func(p platform.Platform) packing.Machine {
+			return pkgquery.PackerFor(platform.OSSystem{}, p)
+		},
+		now:         time.Now,
 		stdin:       stdin,
 		interactive: func() bool { return isTerminal(stdin) },
 		flushInput:  func() { flushTerminalInput(stdin) },

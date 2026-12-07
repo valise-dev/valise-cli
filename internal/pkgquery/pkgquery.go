@@ -9,6 +9,12 @@
 // is-active (systemd) or brew services info, and commands in PATH.
 // MachineFor implements machinecheck.Machine with them.
 //
+// For valise pack it reads the packages installed explicitly, not as
+// dependencies: apt-mark showmanual with dpkg-query (apt), dnf -C
+// repoquery --userinstalled (dnf), pacman -Qe (pacman), brew leaves
+// --installed-on-request with brew list (Homebrew). PackerFor implements
+// packing.Machine with them and the services readers.
+//
 // Queries only read and never update the package indexes: apt-cache,
 // dpkg-query, rpm and pacman read only local files and never touch the
 // network, dnf reads only its metadata cache (-C), and brew runs with
