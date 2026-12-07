@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Release archives include `THIRD_PARTY_NOTICES`, the license texts of
+  the Go runtime and standard library and of every third-party module
+  linked into `valise`. `make notices` regenerates it and CI checks that
+  it is up to date.
 - `valise pack` on a terminal reviews the captured tools as an interactive
   checklist, all checked: arrows or j/k move, space toggles a tool, a
   toggles all, enter confirms, esc, q or Ctrl-C cancel. Unchecked tools

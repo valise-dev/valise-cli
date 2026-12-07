@@ -42,6 +42,9 @@ jobs:
       - name: Verify go.mod is tidy
         run: go mod tidy -diff
 
+      - name: Verify THIRD_PARTY_NOTICES is up to date
+        run: make notices-check
+
       - name: Vet
         run: make vet
 

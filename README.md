@@ -19,7 +19,7 @@ Run `valise --help` for the full list, including the advanced commands.
 
 ## Install
 
-Each [release](https://github.com/valise-dev/valise-cli/releases) has prebuilt binaries for Linux and macOS on `amd64` (x86-64, Intel Macs) and `arm64` (Apple silicon, ARM servers), packed as `valise_<version>_<os>_<arch>.tar.gz` with `LICENSE`, `README.md` and `CHANGELOG.md`, and a `checksums.txt` file with their SHA-256 sums. The binaries are static: no Go or other runtime is needed.
+Each [release](https://github.com/valise-dev/valise-cli/releases) has prebuilt binaries for Linux and macOS on `amd64` (x86-64, Intel Macs) and `arm64` (Apple silicon, ARM servers), packed as `valise_<version>_<os>_<arch>.tar.gz` with `LICENSE`, `THIRD_PARTY_NOTICES` (the licenses of the Go runtime and the third-party modules linked into the binary), `README.md` and `CHANGELOG.md`, and a `checksums.txt` file with their SHA-256 sums. The binaries are static: no Go or other runtime is needed.
 
 The repository is private, so download with the [GitHub CLI](https://cli.github.com/), logged in (`gh auth login`) with an account that can read it:
 
@@ -373,6 +373,6 @@ valise-cli installs software and can change system settings such as firewall rul
 
 ## License and name
 
-Open source under the [MIT License](LICENSE).
+Open source under the [MIT License](LICENSE). The licenses of the Go runtime and the third-party modules compiled into `valise` are in [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES), also included in every release archive.
 
 The license covers the code, not the name. Forks are welcome, but a modified fork should not be called "valise-cli" or present itself as the original project.
