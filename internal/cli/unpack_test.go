@@ -281,7 +281,7 @@ func TestUnpackOutput(t *testing.T) {
 		"  git config --global init.defaultBranch main",
 		"  echo done",
 		"",
-		"Not applied yet: shell. This version of unpack only handles tools and hooks.",
+		"Not applied yet: shell. This version of unpack only handles tools, folders, env_vars and hooks.",
 		"",
 		"These steps run as root with sudo (/usr/bin/sudo):",
 		"  sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server",
@@ -711,7 +711,7 @@ func TestUnpack(t *testing.T) {
 			content:     validManifest,
 			interactive: true,
 			wantCode:    ExitOK,
-			wantStdout:  []string{"Nothing to install.\n\nNothing was changed.\n"},
+			wantStdout:  []string{"Nothing to change.\n\nNothing was changed.\n"},
 		},
 		{
 			name:        "brew runs without sudo",
@@ -962,7 +962,7 @@ func TestUnpackHelp(t *testing.T) {
 	}
 	assertContains(t, "stdout", r.stdout, "Apply this plan? [y/N]", "sudo -v", "sudo -n true", "sudo -n -v", "sudo -k", "/usr/sbin, /usr/bin, /sbin and /bin",
 		"--no-remove", "apt-get update", "Ctrl-C", "only hooks needs no --yes", "--yes", "--allow-hooks",
-		"--no-verify", "--security", "Exit status is 0", "/etc/apt/keyrings/valise-<id>.gpg",
+		"--no-verify", "--security", "--allow-risky-env", "mode 0644, or 0600 when it holds a secret", "Exit status is 0", "/etc/apt/keyrings/valise-<id>.gpg",
 		"/etc/apt/sources.list.d/valise-<id>.sources", "not added again", "130 after", "143 after SIGTERM")
 }
 

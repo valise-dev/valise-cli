@@ -824,8 +824,13 @@ func received(ch <-chan os.Signal) os.Signal {
 // done.
 func signalFailure(sig os.Signal, what string) error {
 	code, name := ExitInterrupted, "SIGINT"
-	if sig == syscall.SIGTERM {
+	switch sig {
+	case syscall.SIGTERM:
 		code, name = ExitTerminated, "SIGTERM"
+	case syscall.SIGQUIT:
+		code, name = ExitQuit, "SIGQUIT"
+	case syscall.SIGHUP:
+		code, name = ExitHangup, "SIGHUP"
 	}
 	return &failure{code: code, err: fmt.Errorf("interrupted by %s; %s", name, what)}
 }

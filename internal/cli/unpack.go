@@ -33,6 +33,10 @@ type unpackOptions struct {
 	// verify checks the packages with the package manager (no
 	// --no-verify).
 	verify bool
+	// allowRiskyEnv writes the risky env_vars when stdin is not a
+	// terminal (--allow-risky-env). In a terminal, they are always
+	// confirmed.
+	allowRiskyEnv bool
 }
 
 func newUnpackCommand(global *globalOptions, deps dependencies) *cobra.Command {
@@ -110,6 +114,29 @@ When an install step fails, the hint says to run 'sudo pacman -Syu' or
 'sudo dnf makecache' first. Services are enabled with systemctl enable
 --now, as with apt.
 
+Folders and environment variables are applied after the steps (and
+after sudo -k), as your user and never with sudo, as the plan shows
+them. Each folder is resolved and checked again, then created
+(mkdir -p) when it does not exist; when one cannot be created, unpack
+stops before the variables and the hooks. The variables replace the
+valise block of the rc file of your login shell, or add it at the end;
+the rest of the file is kept byte for byte. The file is checked again,
+then written atomically, keeping its mode; a new file is created with
+mode 0644, or 0600 when it holds a secret (an existing file readable by
+others is only warned about). Lines of the block that valise did not
+write are dropped. Risky variables (PATH, LD_PRELOAD, PS1, NODE_OPTIONS,
+proxies, TLS trust...) need their own confirmation, which --yes does not
+skip; without a terminal they are written only with --allow-risky-env,
+else left out with a warning. Risky variables include PATH, LD_*,
+prompts (PS1, PROMPT, RPROMPT...), runtime options and code loading
+(NODE_OPTIONS, PYTHONPATH, GCONV_PATH...), programs run by git, ssh or
+sudo (GIT_SSH_COMMAND, GIT_PAGER, GIT_EDITOR...), proxies and TLS trust,
+and package sources (GOPROXY, GOSUMDB, NPM_CONFIG_*, PIP_INDEX_URL...).
+Each ${secret:NAME} is asked once, in a terminal and without echo; an empty answer, or no terminal, leaves the
+variables that use it as they are in the block. Secret values are never
+printed. While a secret is read, SIGQUIT and SIGHUP are caught too: the
+terminal is put back as it was and unpack stops (exit 131 and 129).
+
 Hooks (hooks.post_unpack) run last, only when every step succeeded and
 after sudo -k drops any sudo credentials cached before, by you or by a
 step (unless sudo is not installed); they never run when it fails. They
@@ -124,12 +151,14 @@ each question, what was typed ahead in the terminal is discarded.
 
 unpack refuses, before changing anything, when it runs as root, when
 valise.toml is invalid, when the plan has errors, when sudo or a program
-it runs fails the checks above and, when there are steps to run, when
-standard input is not a terminal and --yes is not given. Sections other
-than tools and hooks are not applied yet.
+it runs fails the checks above and, when the plan changes anything
+(steps, a folder to create or the rc file), when standard input is not a
+terminal and --yes is not given. Sections other
+than tools, folders, env_vars and hooks are not applied yet.
 
-Ctrl-C (SIGINT) or SIGTERM: at a question, it cancels and nothing is
-changed. While a step or a hook runs, the program gets Ctrl-C from the
+Ctrl-C (SIGINT) or SIGTERM: at a question, it cancels and nothing more
+is changed (at the questions about the variables, the rc file is not
+written). While a step or a hook runs, the program gets Ctrl-C from the
 terminal, and unpack passes SIGTERM on to it (sudo passes it on to the
 program it runs); unpack waits for the program to end, then stops: it
 lists the steps done, interrupted and not run, and drops the sudo
@@ -143,12 +172,13 @@ accepted but not used yet.
 Exit status is 0 when the plan was applied or the confirmation declined,
 3 when the plan has errors (also when a package of a new repository is
 not offered after adding it), 2 when valise.toml is invalid, 130 after
-Ctrl-C (SIGINT), 143 after SIGTERM and 1 when a step or a hook fails or
-unpack cannot run.`,
+Ctrl-C (SIGINT), 143 after SIGTERM and 1 when a step, a folder, the rc
+file or a hook fails or unpack cannot run.`,
 		Example: `  valise unpack
   valise unpack -f path/to/valise.toml
   valise unpack --yes                  # in a script: hooks are skipped
-  valise unpack --yes --allow-hooks    # in a script, hooks included`,
+  valise unpack --yes --allow-hooks    # in a script, hooks included
+  valise unpack --yes --allow-risky-env  # in a script, risky env_vars included`,
 		GroupID: groupCore,
 		Args:    usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -159,6 +189,8 @@ unpack cannot run.`,
 	cmd.Flags().BoolVar(&opts.yes, "yes", false, "apply the plan without asking for confirmation (hooks are still confirmed)")
 	cmd.Flags().BoolVar(&opts.allowHooks, "allow-hooks", false,
 		"run the hooks when standard input is not a terminal (in a terminal they are always confirmed)")
+	cmd.Flags().BoolVar(&opts.allowRiskyEnv, "allow-risky-env", false,
+		"write the risky env_vars when standard input is not a terminal (in a terminal they are always confirmed)")
 	cmd.Flags().BoolVar(&noVerify, "no-verify", false, "do not check packages and versions with the package manager")
 	// The value must be apply, manual or keep; it is validated with the
 	// security checkpoint (milestone 5). unpack does not use it yet.
@@ -217,6 +249,10 @@ type unpacker struct {
 	// downloaded: what is written as root, from memory, and what each file
 	// must hold when it is read back.
 	contents map[string][]byte
+	// later names the sections applied after the steps, such as
+	// "folders" and "env_vars": the summary of a stop lists them as not
+	// done.
+	later []string
 }
 
 // step is a command of the plan ready to run.
@@ -258,12 +294,12 @@ func (u *unpacker) run(path string) error {
 	}
 	u.planned = planned
 	pl := planned.plan
-	if !pl.HasSteps() && len(pl.Hooks) == 0 {
+	if !pl.HasChanges() && len(pl.Hooks) == 0 {
 		u.out.printf("\nNothing was changed.\n")
 		return u.writeErr()
 	}
-	if pl.HasSteps() {
-		applied, err := u.applySteps()
+	if pl.HasChanges() {
+		applied, err := u.apply()
 		if err != nil || !applied {
 			return errors.Join(err, u.writeErr())
 		}
@@ -286,7 +322,11 @@ func (u *unpacker) prepare(path string) (planned, error) {
 	if err != nil {
 		return planned, err
 	}
-	printPlan(u.out, planned.platform, planned.plan, u.opts.verify, true)
+	prompt := promptNone
+	if u.interactive {
+		prompt = promptTerminal
+	}
+	printPlan(u.out, planned.platform, planned.plan, u.opts.verify, true, prompt)
 	if reportProblems(u.errOut, planned.problems) {
 		u.out.printf("\nNothing was changed. Fix the errors of this plan before applying it.\n")
 		// The exit code alone tells the plan has errors, even if a write failed.
@@ -295,10 +335,11 @@ func (u *unpacker) prepare(path string) (planned, error) {
 	return planned, nil
 }
 
-// applySteps confirms and runs the steps of the plan, in order: the ones
-// that add repositories, then the commands of the plan. applied is false
-// when the user declined.
-func (u *unpacker) applySteps() (applied bool, err error) {
+// apply confirms and applies the plan, in order: the steps that add
+// repositories, the commands of the plan, then as the user the folders
+// and the valise block of the rc file. applied is false when the user
+// declined.
+func (u *unpacker) apply() (applied bool, err error) {
 	if !u.opts.yes && !u.interactive {
 		return false, &failure{
 			code: ExitError,
@@ -307,42 +348,16 @@ func (u *unpacker) applySteps() (applied bool, err error) {
 		}
 	}
 	pl := u.planned.plan
-	files, err := pl.RepoFiles()
-	if err != nil {
-		return false, &failure{code: ExitError, err: fmt.Errorf("cannot add the repositories: %w; nothing was changed", err)}
-	}
-	u.files = files
-	repoSteps := repoCommands(files)
-	steps, sudo, err := u.resolve(append(repoSteps, pl.Steps()...), u.planned.platform.PackageManager)
-	if err != nil {
-		return false, err
-	}
-	if len(repoSteps) > 0 {
-		// The first step creates the keyring directory; each file follows.
-		for i, f := range files {
-			steps[i+1].writes, steps[i+1].leavesFiles = f.Path, true
+	u.later = laterSections(pl)
+	var (
+		steps []step
+		sudo  string
+		check sudoCheck
+	)
+	if pl.HasSteps() {
+		if steps, sudo, check, err = u.prepareSteps(); err != nil {
+			return false, err
 		}
-		steps[len(repoSteps)-1].checksFiles = true
-	}
-	if pl.Update != nil {
-		steps[len(repoSteps)].updatesLists = true
-		steps[len(repoSteps)].leavesFiles = len(files) > 0
-	}
-	u.printFiles(files)
-	var check sudoCheck
-	if sudo != "" {
-		check = u.checkSudo()
-		u.out.printf("\nThese steps run as root with sudo (%s):\n", termsafe.Escape(sudo))
-		for _, s := range steps {
-			if s.command.Sudo {
-				u.out.printf("  %s\n", termsafe.Escape(s.shown()))
-			}
-		}
-	}
-	if len(pl.Repos) > 0 && !pl.Checked {
-		u.errOut.printf("warning: the packages were not checked, so unpack cannot tell whether these repositories " +
-			"are already configured on this machine; adding one that is, with another keyring, " +
-			"can make apt-get update fail with conflicting Signed-By values\n")
 	}
 	// Never apply a plan that could not be shown.
 	if err := u.writeErr(); err != nil {
@@ -361,14 +376,63 @@ func (u *unpacker) applySteps() (applied bool, err error) {
 			return false, err
 		}
 	}
-	if err := u.loadContents(files); err != nil {
-		return false, err
+	if pl.HasSteps() {
+		if err := u.loadContents(u.files); err != nil {
+			return false, err
+		}
+		if err := u.runSteps(steps, sudo, check, len(pl.Hooks)); err != nil {
+			return false, err
+		}
 	}
-	if err := u.runSteps(steps, sudo, check, len(pl.Hooks)); err != nil {
+	if err := u.applyUserConfig(); err != nil {
 		return false, err
 	}
 	u.out.printf("\nPlan applied.\n")
 	return true, nil
+}
+
+// prepareSteps resolves the steps of the plan, the ones that add
+// repositories first, and lists the files they write and the steps that
+// run as root, before the confirmation.
+func (u *unpacker) prepareSteps() (steps []step, sudo string, check sudoCheck, err error) {
+	pl := u.planned.plan
+	files, err := pl.RepoFiles()
+	if err != nil {
+		return nil, "", sudoCheck{}, &failure{code: ExitError, err: fmt.Errorf("cannot add the repositories: %w; nothing was changed", err)}
+	}
+	u.files = files
+	repoSteps := repoCommands(files)
+	steps, sudo, err = u.resolve(append(repoSteps, pl.Steps()...), u.planned.platform.PackageManager)
+	if err != nil {
+		return nil, "", sudoCheck{}, err
+	}
+	if len(repoSteps) > 0 {
+		// The first step creates the keyring directory; each file follows.
+		for i, f := range files {
+			steps[i+1].writes, steps[i+1].leavesFiles = f.Path, true
+		}
+		steps[len(repoSteps)-1].checksFiles = true
+	}
+	if pl.Update != nil {
+		steps[len(repoSteps)].updatesLists = true
+		steps[len(repoSteps)].leavesFiles = len(files) > 0
+	}
+	u.printFiles(files)
+	if sudo != "" {
+		check = u.checkSudo()
+		u.out.printf("\nThese steps run as root with sudo (%s):\n", termsafe.Escape(sudo))
+		for _, s := range steps {
+			if s.command.Sudo {
+				u.out.printf("  %s\n", termsafe.Escape(s.shown()))
+			}
+		}
+	}
+	if len(pl.Repos) > 0 && !pl.Checked {
+		u.errOut.printf("warning: the packages were not checked, so unpack cannot tell whether these repositories " +
+			"are already configured on this machine; adding one that is, with another keyring, " +
+			"can make apt-get update fail with conflicting Signed-By values\n")
+	}
+	return steps, sudo, check, nil
 }
 
 // repoCommands returns the commands that write files as root, each from
@@ -1061,6 +1125,9 @@ func (u *unpacker) printStopped(steps []step, r stopped) {
 		next++
 	}
 	list("Not run", steps[next:])
+	if len(u.later) > 0 {
+		u.out.printf("Not done: %s.\n", strings.Join(u.later, ", "))
+	}
 	if r.hooks > 0 {
 		u.out.printf("Hooks not run: %s.\n", plural(r.hooks, "hook"))
 	}

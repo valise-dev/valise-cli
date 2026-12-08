@@ -30,6 +30,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a non-public host.
 - `shellquote.Unquote` and `UnquoteFish`, the exact inverses of `Quote`
   and `QuoteFish`.
+- `valise plan` and `valise unpack` handle `[folders]` and `[env_vars]`,
+  as your user and never with sudo, after the steps. Folders are expanded
+  (`~`, templates), resolved through symbolic links and checked against
+  the system directories again before `mkdir -p`; a folder that exists
+  and is not a directory is a plan error. Variables go to the
+  `# >>> valise >>>` block of `~/.bashrc`, `${ZDOTDIR:-~}/.zshrc` or
+  `config.fish`, which is replaced as a whole (or added at the end)
+  keeping the rest of the file byte for byte, written atomically with its
+  mode kept (new files `0644`, `0600` with a secret). The rc file must be
+  a regular file of yours inside your home directory once its links are
+  resolved. `${secret:NAME}` values are asked once each in a terminal,
+  without echo, and never printed. Risky variables (`PATH`, `LD_*`,
+  `PS1`, `NODE_OPTIONS`, proxies, TLS trust, package sources such as
+  `GOPROXY` or `PIP_INDEX_URL`, ...) need their own
+  confirmation, or `--allow-risky-env` without a terminal. See
+  [ADR 0005](docs/adr/0005-unpack-user-configuration.md).
 
 ## [0.3.0] - 2026-12-07
 

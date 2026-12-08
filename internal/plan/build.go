@@ -211,9 +211,27 @@ func withNames(cmd, names []string) []string {
 	return append(slices.Clone(cmd), slices.Compact(names)...)
 }
 
+// planned are the sections, other than [valise], [envs], [tools] and
+// [hooks], that the plan handles; see Configure.
+var planned = []string{"folders", "env_vars"}
+
 // notPlanned returns the sections of m that the plan does not handle yet,
 // in the order of the schema.
 func notPlanned(m *manifest.Manifest) []string {
+	var out []string
+	for _, s := range PresentSections(m) {
+		if !slices.Contains(planned, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// PresentSections returns the sections of m, other than [valise], [envs],
+// [tools] and [hooks], that are present and not empty, in the order of
+// the schema: shell, git, folders, env_vars, dotfiles, ports, firewall,
+// network.
+func PresentSections(m *manifest.Manifest) []string {
 	sections := []struct {
 		name    string
 		present bool

@@ -246,7 +246,7 @@ func TestBuildEmbedded(t *testing.T) {
 			target: trixie,
 			want: summary{
 				hooks:      []string{"docker ps --format '{{.Names}}'", "./setup.sh"},
-				notPlanned: []string{"shell", "folders", "env_vars", "firewall", "network"},
+				notPlanned: []string{"shell", "firewall", "network"},
 			},
 		},
 	}

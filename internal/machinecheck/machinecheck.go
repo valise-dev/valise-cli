@@ -134,7 +134,9 @@ func Expect(m *manifest.Manifest, c *catalog.Catalog, p plan.Plan) Expected {
 	for _, s := range p.Services {
 		e.Services = append(e.Services, Service{ToolID: s.ToolID, Name: s.Name})
 	}
-	e.NotCompared = slices.Clone(p.NotPlanned)
+	// check does not compare the user configuration yet, not even the
+	// sections that plan handles.
+	e.NotCompared = plan.PresentSections(m)
 	return e
 }
 

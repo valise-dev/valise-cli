@@ -1,0 +1,16 @@
+# Folders and env_vars, applied as the user: a template, a value that a
+# shell must not interpret, a secret (not asked without a terminal) and a
+# risky variable (written only with --allow-risky-env).
+[valise]
+schema = 1
+
+[folders]
+code = "~/code"
+work = "{{ user.home }}/work/{{ user.name }}"
+
+[env_vars]
+EDITOR = "nano"
+GOPATH = "{{ user.home }}/go"
+MSG = "it's $(echo not-run) `x` \\ ok"
+API_PIN = "${secret:API_PIN}"
+PATH = "/opt/valise-e2e/bin:/usr/bin:/bin"

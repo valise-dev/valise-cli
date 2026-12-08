@@ -1,0 +1,8 @@
+# A later version of userconf.toml: EDITOR changes, GOPATH is no longer
+# set, no secret and no risky variable.
+[valise]
+schema = 1
+
+[env_vars]
+EDITOR = "vim"
+MSG = "it's $(echo not-run) `x` \\ ok"

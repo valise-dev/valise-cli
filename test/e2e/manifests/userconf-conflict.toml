@@ -1,0 +1,10 @@
+# A folder that exists as a file: a plan error, so nothing is changed.
+[valise]
+schema = 1
+
+[folders]
+rc = "~/.bashrc"
+other = "~/not-created"
+
+[env_vars]
+EDITOR = "ed"

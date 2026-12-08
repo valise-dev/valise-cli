@@ -16,6 +16,7 @@ import (
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
 	"github.com/valise-dev/valise-cli/internal/shellquote"
+	"github.com/valise-dev/valise-cli/internal/userconf"
 )
 
 // Facts are what the plan needs to know about the machine besides its
@@ -57,17 +58,41 @@ type Plan struct {
 	// asks a separate confirmation, or needs --allow-hooks without a
 	// terminal, before running them.
 	Hooks []string
+	// Folders are the folders of [folders], sorted by path; see Configure.
+	Folders []userconf.Folder
+	// Env is the plan of [env_vars], nil without variables; see
+	// Configure.
+	Env *userconf.Env
 	// NotPlanned names the manifest sections present in the file that the
-	// plan does not handle yet, such as "shell" or "env_vars".
+	// plan does not handle yet, such as "shell" or "git".
 	NotPlanned []string
 	// Checked is true when Verify checked Packages against the package
 	// manager; each Package then has its Check.
 	Checked bool
 }
 
-// HasSteps reports whether the plan installs or enables anything.
+// HasSteps reports whether the plan installs or enables anything: the
+// steps that may need root.
 func (p Plan) HasSteps() bool {
 	return len(p.Repos) > 0 || len(p.Install) > 0 || len(p.Services) > 0
+}
+
+// HasChanges reports whether applying the plan changes the machine,
+// hooks aside: steps to run, a folder to create, or an rc file whose
+// valise block is not known to hold these variables already.
+func (p Plan) HasChanges() bool {
+	return p.HasSteps() || p.FoldersToCreate() > 0 || (p.Env != nil && p.Env.State != userconf.EnvUnchanged)
+}
+
+// FoldersToCreate returns how many of Folders do not exist yet.
+func (p Plan) FoldersToCreate() int {
+	n := 0
+	for _, f := range p.Folders {
+		if f.State == userconf.FolderCreate {
+			n++
+		}
+	}
+	return n
 }
 
 // Steps returns the commands of the plan in the order unpack runs them:

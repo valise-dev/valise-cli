@@ -193,7 +193,7 @@ func (v *validator) folder(p, raw string) {
 	case slices.Contains(strings.Split(dir, "/"), ".."):
 		v.errorf(p, "%q must not contain \"..\"", raw)
 	case strings.HasPrefix(dir, "/"):
-		sys, exact := systemDir(path.Clean(dir))
+		sys, exact := SystemDir(path.Clean(dir))
 		switch {
 		case sys == "":
 		case exact:

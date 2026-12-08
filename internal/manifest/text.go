@@ -1,7 +1,9 @@
 package manifest
 
 import (
+	"errors"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -99,27 +101,144 @@ func (v *validator) checkSecrets(path, s string, allowed bool) bool {
 	}
 }
 
-// expandSamples replaces every known template with its sample value. It must
-// only be called on strings that passed checkTemplates.
+// SegmentKind tells what a Segment of a string field is.
+type SegmentKind int
+
+// Segment kinds.
+const (
+	// Literal is text taken as written.
+	Literal SegmentKind = iota
+	// Template is a {{ variable }}; Segment.Text is the variable name,
+	// without the braces and the spaces around it.
+	Template
+	// Secret is a ${secret:NAME} marker; Segment.Text is NAME.
+	Secret
+)
+
+// Segment is a part of a string field: literal text, a template or a
+// secret marker.
+type Segment struct {
+	Kind SegmentKind
+	Text string
+}
+
+// Segments splits s into literal text, {{ templates }} and
+// ${secret:NAME} markers, in one pass from left to right, so that the
+// value of a template is never read as a marker. An unterminated
+// placeholder is literal text; validation reports it. Adjacent literal
+// text is one segment.
+func Segments(s string) []Segment {
+	var out []Segment
+	literal := func(text string) {
+		if text == "" {
+			return
+		}
+		if n := len(out); n > 0 && out[n-1].Kind == Literal {
+			out[n-1].Text += text
+			return
+		}
+		out = append(out, Segment{Kind: Literal, Text: text})
+	}
+	rest := s
+	for rest != "" {
+		tpl, sec := strings.Index(rest, templateOpen), strings.Index(rest, secretOpen)
+		switch {
+		case tpl < 0 && sec < 0:
+			literal(rest)
+			return out
+		case sec < 0 || (tpl >= 0 && tpl < sec):
+			literal(rest[:tpl])
+			body := rest[tpl+len(templateOpen):]
+			end := strings.Index(body, templateClose)
+			if end < 0 {
+				literal(rest[tpl:])
+				return out
+			}
+			out = append(out, Segment{Kind: Template, Text: strings.TrimSpace(body[:end])})
+			rest = body[end+len(templateClose):]
+		default:
+			literal(rest[:sec])
+			body := rest[sec+len(secretOpen):]
+			end := strings.Index(body, secretClose)
+			if end < 0 {
+				literal(rest[sec:])
+				return out
+			}
+			out = append(out, Segment{Kind: Secret, Text: body[:end]})
+			rest = body[end+len(secretClose):]
+		}
+	}
+	return out
+}
+
+// SecretNames returns the names of the secret markers of s, sorted and
+// without duplicates.
+func SecretNames(s string) []string {
+	var names []string
+	for _, seg := range Segments(s) {
+		if seg.Kind == Secret {
+			names = append(names, seg.Text)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// TemplateValues are the values of the template variables on the machine
+// a manifest is applied to.
+type TemplateValues struct {
+	HostName, UserName, UserHome, OS, Arch string
+}
+
+// Lookup returns the value of the template variable name, such as
+// "user.home", and false when name is not a template variable. The value
+// may be empty when the machine does not know it.
+func (tv TemplateValues) Lookup(name string) (string, bool) {
+	switch name {
+	case "host.name":
+		return tv.HostName, true
+	case "user.name":
+		return tv.UserName, true
+	case "user.home":
+		return tv.UserHome, true
+	case "os":
+		return tv.OS, true
+	case "arch":
+		return tv.Arch, true
+	}
+	return "", false
+}
+
+// expandSamples replaces every known template with its sample value and
+// keeps secret markers as written. It must only be called on strings that
+// passed checkTemplates.
 func expandSamples(s string) string {
 	var b strings.Builder
-	rest := s
-	for {
-		start := strings.Index(rest, templateOpen)
-		if start < 0 {
-			b.WriteString(rest)
-			return b.String()
+	for _, seg := range Segments(s) {
+		switch seg.Kind {
+		case Template:
+			b.WriteString(templateSamples[seg.Text])
+		case Secret:
+			b.WriteString(secretOpen + seg.Text + secretClose)
+		default:
+			b.WriteString(seg.Text)
 		}
-		b.WriteString(rest[:start])
-		rest = rest[start+len(templateOpen):]
-		end := strings.Index(rest, templateClose)
-		if end < 0 {
-			b.WriteString(templateOpen + rest)
-			return b.String()
-		}
-		b.WriteString(templateSamples[strings.TrimSpace(rest[:end])])
-		rest = rest[end+len(templateClose):]
 	}
+	return b.String()
+}
+
+// ErrUnsafeValue is returned by CheckEnvValue.
+var ErrUnsafeValue = errors.New("must not contain line breaks, control, bidirectional or invisible characters")
+
+// CheckEnvValue returns ErrUnsafeValue when s holds a character an
+// env_vars value may not hold (all those of the manifest rules but tab),
+// such as a secret typed during unpack or the value of a template. The
+// error never shows s.
+func CheckEnvValue(s string) error {
+	if strings.ContainsFunc(s, isEnvValueControl) {
+		return ErrUnsafeValue
+	}
+	return nil
 }
 
 // isHostname reports whether s is a valid RFC 1123 host name.
@@ -167,10 +286,12 @@ var (
 	systemDirsExact = []string{"/", "/var"}
 )
 
-// systemDir returns the system directory that the cleaned absolute path p is
-// or lies under, and whether p is that directory itself. The comparison
-// ignores case, as macOS file systems usually do.
-func systemDir(p string) (dir string, exact bool) {
+// SystemDir returns the system directory that the cleaned absolute path p is
+// or lies under, and whether p is that directory itself; empty when p is
+// none. The comparison ignores case, as macOS file systems usually do.
+// Folders may not be any of them, except /var and / only as themselves:
+// see schema section 3.6.
+func SystemDir(p string) (dir string, exact bool) {
 	for _, d := range systemDirsExact {
 		if strings.EqualFold(p, d) {
 			return d, true

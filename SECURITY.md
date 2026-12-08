@@ -32,6 +32,8 @@ In scope for the current release (`check`, `plan`, `unpack`), for example:
 - A root step running a program from outside the system directories (`/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`), or with arguments taken from `valise.toml` as options.
 - Hooks running with the sudo credentials of `unpack` when sudo asks for a password.
 - `valise check` or `valise plan` changing the machine, or output from a file or a program reaching the terminal without escaping.
+- `valise unpack` creating a folder or writing an rc file other than what the plan showed: a folder inside a system directory (also through a symbolic link), an rc file outside your home directory once its links are resolved, not yours or not a regular file, changes outside the `# >>> valise >>>` block, or a variable value that is not quoted as one shell word.
+- A secret value (`${secret:NAME}`) printed to the terminal or a log, kept in an error message, or written anywhere but the rc file; a risky variable (such as `PATH` or `LD_PRELOAD`) written without its own confirmation, or without `--allow-risky-env` when there is no terminal.
 
 Planned features, in scope once released:
 
@@ -44,4 +46,7 @@ These are by design and are not vulnerabilities:
 
 - Hooks (`[hooks] post_unpack`) run the shell commands written in `valise.toml` as your user. Only apply files you trust. Hooks need their own confirmation; without a terminal they need `--allow-hooks`.
 - When your sudo rule is `NOPASSWD`, hooks can use `sudo` even though `unpack` drops its credentials with `sudo -k` first: there are no credentials to drop.
+- `[env_vars]` changes your shell for every new session: a shared file can set variables such as `EDITOR` or `GOPATH` that change how programs behave, and the risky list (`PATH`, `LD_*`, bash and zsh prompts, runtime options and code loading, programs run by git, ssh or sudo, proxies, TLS trust, package sources such as `GOPROXY`, `GOSUMDB`, `NPM_CONFIG_*` or `PIP_INDEX_URL`...) only catches the well-known ones. Only apply files you trust, and read the variables in the plan.
+- The valise block of the rc file is replaced as a whole: lines you added inside it are dropped (the plan warns how many). valise never changes the mode of an existing rc file: when others may read it and a secret will be written, it only warns.
+- Secrets typed during `unpack` are written in clear text to the rc file, like any shell variable; a new rc file holding one is created with mode `0600`.
 - On Fedora, `dnf install -y` may import the GPG keys of repositories that were already configured on the machine, and replace packages that the new ones obsolete. valise adds no dnf repositories itself.
