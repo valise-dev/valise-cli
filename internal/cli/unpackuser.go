@@ -15,7 +15,8 @@ import (
 
 // laterSections names the sections of pl that unpack applies after the
 // steps, as the user: "folders" when one is to be created, "env_vars"
-// when the rc file may change.
+// when the rc file may change, "git" when the git configuration file
+// changes.
 func laterSections(pl plan.Plan) []string {
 	var later []string
 	if pl.FoldersToCreate() > 0 {
@@ -24,30 +25,96 @@ func laterSections(pl plan.Plan) []string {
 	if pl.Env != nil && pl.Env.State != userconf.EnvUnchanged {
 		later = append(later, "env_vars")
 	}
+	if pl.Git != nil && pl.Git.State != userconf.GitUnchanged {
+		later = append(later, "git")
+	}
 	return later
 }
 
-// applyUserConfig creates the folders, then writes the valise block of
-// the rc file, as the user and never with sudo: the steps that needed
-// sudo are done and its credentials dropped. A folder that cannot be
-// created stops unpack before the rc file and the hooks.
+// applyUserConfig creates the folders, writes the valise block of the rc
+// file, then sets the values of [git], as the user and never with sudo:
+// the steps that needed sudo are done and its credentials dropped. A
+// failure stops unpack before the sections after it and the hooks.
 func (u *unpacker) applyUserConfig() error {
 	pl := u.planned.plan
-	if len(pl.Folders) == 0 && pl.Env == nil {
+	if len(pl.Folders) == 0 && pl.Env == nil && pl.Git == nil {
 		return nil
 	}
 	if u.interrupted() != nil {
 		u.printNotDone("Interrupted.")
-		return u.interruptedFailure("folders and env_vars were not applied")
+		return u.interruptedFailure(u.notApplied())
 	}
 	if err := u.applyFolders(pl.Folders); err != nil {
 		return err
 	}
 	if u.interrupted() != nil {
 		u.printNotDone("Interrupted.")
-		return u.interruptedFailure("env_vars were not applied")
+		return u.interruptedFailure(u.notApplied())
 	}
-	return u.applyEnv(pl.Env)
+	if err := u.applyEnv(pl.Env); err != nil {
+		return err
+	}
+	if u.interrupted() != nil {
+		u.printNotDone("Interrupted.")
+		return u.interruptedFailure(u.notApplied())
+	}
+	return u.applyGit(pl.Git)
+}
+
+// notApplied says which sections of u.later were not applied, as "not
+// applied: env_vars, git", for an interruption.
+func (u *unpacker) notApplied() string {
+	if len(u.later) == 0 {
+		return "nothing more was changed"
+	}
+	return "not applied: " + strings.Join(u.later, ", ")
+}
+
+// notWritten says what applyFolders leaves unwritten when it fails: the
+// environment variables, and the git values when [git] changes the git
+// configuration file.
+func (u *unpacker) notWritten() string {
+	if !slices.Contains(u.later, "git") {
+		return "the environment variables were not written"
+	}
+	if slices.Contains(u.later, "env_vars") {
+		return "the environment variables and the git values were not written"
+	}
+	return "the git values were not written"
+}
+
+// done removes section from the sections not applied yet.
+func (u *unpacker) done(section string) {
+	u.later = slices.DeleteFunc(u.later, func(s string) bool { return s == section })
+}
+
+// applyGit sets the values of [git] in the git configuration file, which
+// is checked and read again first.
+func (u *unpacker) applyGit(g *userconf.Git) error {
+	if g == nil {
+		return nil
+	}
+	shown := termsafe.Escape(g.Shown)
+	changed, err := userconf.ApplyGit(g, u.planned.user, u.deps.userMachine, u.deps.userWriter)
+	if err != nil {
+		u.printNotDone("Stopped: the git values were not written.")
+		return &failure{
+			code: ExitError,
+			err:  fmt.Errorf("git: %w; the file was not changed and no hook was run", err),
+			hint: "fix the problem and run 'valise unpack' again",
+		}
+	}
+	u.done("git")
+	if !changed {
+		u.out.printf("\n%s: already holds the git values; not written\n", shown)
+		return nil
+	}
+	vars := make([]string, len(g.Keys))
+	for i, k := range g.Keys {
+		vars[i] = k.Variable()
+	}
+	u.out.printf("\n==> write %s in %s\n", termsafe.Escape(strings.Join(vars, ", ")), shown)
+	return nil
 }
 
 // printNotDone writes title and the sections not applied, from the first
@@ -81,14 +148,14 @@ func (u *unpacker) applyFolders(folders []userconf.Folder) error {
 			u.out.printf("\n%s: already present\n", path)
 		}
 	}
-	u.later = slices.DeleteFunc(u.later, func(s string) bool { return s == "folders" })
+	u.done("folders")
 	if failed == 0 {
 		return nil
 	}
 	u.printNotDone(fmt.Sprintf("Stopped: %s could not be created.", plural(failed, "folder")))
 	return &failure{
 		code: ExitError,
-		err:  fmt.Errorf("%s could not be created; the environment variables were not written and no hook was run", plural(failed, "folder")),
+		err:  fmt.Errorf("%s could not be created; %s and no hook was run", plural(failed, "folder"), u.notWritten()),
 		hint: "fix the problem and run 'valise unpack' again",
 	}
 }
@@ -119,7 +186,7 @@ func (u *unpacker) applyEnv(env *userconf.Env) error {
 			hint: "fix the problem and run 'valise unpack' again",
 		}
 	}
-	u.later = nil
+	u.done("env_vars")
 	switch result {
 	case userconf.EnvNotChanged:
 		u.out.printf("\n%s: the valise block already holds these variables; not written\n", shown)

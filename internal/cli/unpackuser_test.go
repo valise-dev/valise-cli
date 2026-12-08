@@ -33,6 +33,8 @@ type fakeUserFiles struct {
 	written []string
 	// mkdirErr fails MkdirAll of these paths.
 	mkdirErr map[string]error
+	// onWrite, when set, is called after each WriteFileAtomic.
+	onWrite func(path string)
 }
 
 func newUserFiles(nodes map[string]userNode) *fakeUserFiles {
@@ -105,6 +107,9 @@ func (f *fakeUserFiles) MkdirAll(p string, _ fs.FileMode) error {
 func (f *fakeUserFiles) WriteFileAtomic(p string, data []byte, mode fs.FileMode) error {
 	f.written = append(f.written, p)
 	f.nodes[p] = userNode{mode: mode, data: string(data)}
+	if f.onWrite != nil {
+		f.onWrite(p)
+	}
 	return nil
 }
 

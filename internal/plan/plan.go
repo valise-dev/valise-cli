@@ -63,25 +63,33 @@ type Plan struct {
 	// Env is the plan of [env_vars], nil without variables; see
 	// Configure.
 	Env *userconf.Env
+	// Shell is the plan of [shell], nil when the login shell is not
+	// planned; see Configure. When it changes the login shell, its
+	// Command is the last of Steps.
+	Shell *LoginShell
+	// Git is the plan of [git], nil without values; see Configure.
+	Git *userconf.Git
 	// NotPlanned names the manifest sections present in the file that the
-	// plan does not handle yet, such as "shell" or "git".
+	// plan does not handle yet, such as "dotfiles" or "ports".
 	NotPlanned []string
 	// Checked is true when Verify checked Packages against the package
 	// manager; each Package then has its Check.
 	Checked bool
 }
 
-// HasSteps reports whether the plan installs or enables anything: the
-// steps that may need root.
+// HasSteps reports whether the plan installs, enables or changes
+// anything as root: the steps that may need root.
 func (p Plan) HasSteps() bool {
-	return len(p.Repos) > 0 || len(p.Install) > 0 || len(p.Services) > 0
+	return len(p.Repos) > 0 || len(p.Install) > 0 || len(p.Services) > 0 || p.Shell.Changes()
 }
 
 // HasChanges reports whether applying the plan changes the machine,
-// hooks aside: steps to run, a folder to create, or an rc file whose
-// valise block is not known to hold these variables already.
+// hooks aside: steps to run, a folder to create, an rc file whose
+// valise block is not known to hold these variables already, or a git
+// configuration file to write.
 func (p Plan) HasChanges() bool {
-	return p.HasSteps() || p.FoldersToCreate() > 0 || (p.Env != nil && p.Env.State != userconf.EnvUnchanged)
+	return p.HasSteps() || p.FoldersToCreate() > 0 || (p.Env != nil && p.Env.State != userconf.EnvUnchanged) ||
+		(p.Git != nil && p.Git.State != userconf.GitUnchanged)
 }
 
 // FoldersToCreate returns how many of Folders do not exist yet.
@@ -96,8 +104,9 @@ func (p Plan) FoldersToCreate() int {
 }
 
 // Steps returns the commands of the plan in the order unpack runs them:
-// apt-get update when repositories are added, the install commands, then
-// the commands that enable services. Writing the files that add the
+// apt-get update when repositories are added, the install commands, the
+// commands that enable services, then the one that changes the login
+// shell, after the shell is installed. Writing the files that add the
 // repositories (RepoFiles) comes before them and is not a command of this
 // list: unpack writes each file with KeyringDirCommand and
 // InstallFileCommand, giving its content on standard input.
@@ -109,6 +118,9 @@ func (p Plan) Steps() []Command {
 	steps = append(steps, p.Install...)
 	for _, s := range p.Services {
 		steps = append(steps, s.Command)
+	}
+	if p.Shell.Changes() {
+		steps = append(steps, p.Shell.Command)
 	}
 	return steps
 }

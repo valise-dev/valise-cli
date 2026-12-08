@@ -1,7 +1,8 @@
-// Package gitconfig reads values from a git configuration file without
-// running git: valise pack takes the user name, email and default branch
-// from the global configuration, and the origin URL of a dotfiles
-// repository, and runs no program for that.
+// Package gitconfig reads values from a git configuration file, and sets
+// some, without running git: valise pack takes the user name, email and
+// default branch from the global configuration, and the origin URL of a
+// dotfiles repository; valise unpack sets the user name, email and default
+// branch with Set, which changes only the lines of those variables.
 //
 // The parser is strict and small. It follows the syntax of git-config(1):
 // sections ([section], [section "subsection"] and the old
@@ -37,12 +38,34 @@ type Entry struct {
 	// Implicit is true for a key without "=", which git reads as the
 	// boolean true; Value is then empty.
 	Implicit bool
+	// Start is the byte offset of the key in the data given to Parse,
+	// after the indentation; End is the offset just after the line end
+	// of the last line of the value (continuations included), or the
+	// length of the data when the file ends without one. Line is the
+	// line of the key, from 1.
+	Start, End, Line int
+}
+
+// Section is a section header and the lines up to the next header.
+type Section struct {
+	// Name is lower case; Subsection keeps its case, "" for none.
+	Name       string
+	Subsection string
+	// HeaderStart is the byte offset of the "[" of the header in the data
+	// given to Parse, HeaderEnd the offset just after its "]". End is
+	// where the section ends: the start of the line of the next header
+	// (its "[" when something else precedes it on its line), or the
+	// length of the data.
+	HeaderStart, HeaderEnd, End int
 }
 
 // Config is a parsed configuration file.
 type Config struct {
 	// Entries are the variables in the order of the file.
 	Entries []Entry
+	// Sections are the section headers in the order of the file; the same
+	// section may appear more than once.
+	Sections []Section
 	// Includes is true when the file has an [include] or [includeIf]
 	// section, whose files are not read.
 	Includes bool
@@ -78,16 +101,25 @@ func Parse(data []byte) (Config, error) {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return Config{}, errors.New("not a text file: it has NUL bytes")
 	}
-	p := parser{s: strings.TrimPrefix(string(data), "\xef\xbb\xbf"), line: 1}
+	s := string(data)
+	p := parser{s: strings.TrimPrefix(s, bom), line: 1}
+	p.base = len(s) - len(p.s)
 	if err := p.parse(); err != nil {
 		return Config{}, err
 	}
+	p.closeSection(len(data))
 	return p.cfg, nil
 }
 
+// bom is the UTF-8 byte order mark, which a file may start with.
+const bom = "\xef\xbb\xbf"
+
 // parser holds the position in the file and the current section.
 type parser struct {
-	s          string
+	s string
+	// base is the length of the byte order mark left out of s: offsets
+	// in s plus base are offsets in the data.
+	base       int
 	i          int
 	line       int
 	section    string
@@ -155,8 +187,22 @@ func (p *parser) skipComment() {
 	p.i = len(p.s)
 }
 
+// closeSection sets the end of the last section read to end, an offset
+// in the data.
+func (p *parser) closeSection(end int) {
+	if n := len(p.cfg.Sections); n > 0 {
+		p.cfg.Sections[n-1].End = end
+	}
+}
+
 // header reads a section header from its "[".
 func (p *parser) header() error {
+	open := p.i
+	lineStart := strings.LastIndexByte(p.s[:open], '\n') + 1
+	if strings.Trim(p.s[lineStart:open], " \t\r\v\f") != "" {
+		lineStart = open
+	}
+	p.closeSection(lineStart + p.base)
 	p.i++
 	start := p.i
 	for !p.eof() && (isAlnum(p.s[p.i]) || p.s[p.i] == '-' || p.s[p.i] == '.') {
@@ -186,6 +232,9 @@ func (p *parser) header() error {
 		return p.errorf("invalid section name %q", name)
 	}
 	p.section, p.subsection = strings.ToLower(name), subsection
+	p.cfg.Sections = append(p.cfg.Sections, Section{
+		Name: p.section, Subsection: subsection, HeaderStart: open + p.base, HeaderEnd: p.i + p.base,
+	})
 	if p.section == "include" || p.section == "includeif" {
 		p.cfg.Includes = true
 	}
@@ -228,7 +277,10 @@ func (p *parser) variable() error {
 	for !p.eof() && (isAlnum(p.s[p.i]) || p.s[p.i] == '-') {
 		p.i++
 	}
-	e := Entry{Section: p.section, Subsection: p.subsection, Key: strings.ToLower(p.s[start:p.i])}
+	e := Entry{
+		Section: p.section, Subsection: p.subsection, Key: strings.ToLower(p.s[start:p.i]),
+		Start: start + p.base, Line: p.line,
+	}
 	p.skipBlank()
 	switch {
 	case p.eof() || p.s[p.i] == '\n' || p.s[p.i] == '\r' || p.s[p.i] == '#' || p.s[p.i] == ';':
@@ -244,6 +296,9 @@ func (p *parser) variable() error {
 	default:
 		return p.errorf("expected \"=\" after key %q", e.Key)
 	}
+	// The value ends at its line end, which skipSpace consumes, or at the
+	// end of the file.
+	e.End = min(p.i+1, len(p.s)) + p.base
 	p.cfg.Entries = append(p.cfg.Entries, e)
 	return nil
 }

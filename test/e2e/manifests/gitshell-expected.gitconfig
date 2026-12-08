@@ -1,0 +1,10 @@
+# my config
+[alias]
+	st = status
+[include]
+	path = ~/.gitconfig.local
+[user]
+	name = "Jane \"JD\" Doe #1; x"
+	email = jane@example.com
+[init]
+	defaultBranch = trunk

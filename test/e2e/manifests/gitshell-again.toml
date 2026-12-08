@@ -1,0 +1,14 @@
+# gitshell.toml without [tools]: a second unpack changes nothing.
+[valise]
+schema = 1
+
+[shell]
+default = "zsh"
+
+[git]
+name = 'Jane "JD" Doe #1; x'
+email = "jane@example.com"
+default_branch = "trunk"
+
+[env_vars]
+EDITOR = "vim"

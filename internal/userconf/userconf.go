@@ -32,6 +32,10 @@ type Context struct {
 	Rc rcblock.Env
 	// GOOS is the operating system, as runtime.GOOS.
 	GOOS string
+	// GitConfigGlobal is $GIT_CONFIG_GLOBAL, the file git reads instead
+	// of the global configuration files when set; valise does not write
+	// it.
+	GitConfigGlobal string
 }
 
 // Machine reads the file system as the user.
