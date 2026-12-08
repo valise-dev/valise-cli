@@ -224,8 +224,8 @@ func (e unpackEnv) deps() dependencies {
 const unpackManifest = `[valise]
 schema = 1
 
-[shell]
-default = "zsh"
+[dotfiles]
+source = "https://example.com/jane/dotfiles.git"
 
 [tools]
 git = "latest"
@@ -281,7 +281,7 @@ func TestUnpackOutput(t *testing.T) {
 		"  git config --global init.defaultBranch main",
 		"  echo done",
 		"",
-		"Not applied yet: shell. This version of unpack only handles tools, folders, env_vars and hooks.",
+		"Not applied yet: dotfiles. This version of unpack only handles tools, shell, git, folders, env_vars and hooks.",
 		"",
 		"These steps run as root with sudo (/usr/bin/sudo):",
 		"  sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server",

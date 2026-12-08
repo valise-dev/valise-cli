@@ -114,9 +114,16 @@ When an install step fails, the hint says to run 'sudo pacman -Syu' or
 'sudo dnf makecache' first. Services are enabled with systemctl enable
 --now, as with apt.
 
-Folders and environment variables are applied after the steps (and
-after sudo -k), as your user and never with sudo, as the plan shows
-them. Each folder is resolved and checked again, then created
+The login shell ([shell] default) is changed by the last step, run as
+root: 'usermod --shell <path> -- <user>', after the packages and
+services. Right before it runs, /etc/shells is read again: the shell
+must still be listed there (for a shell [tools] installs, its path is
+taken from there now), else unpack stops before it. Log out and back in
+for the new login shell to take effect.
+
+Folders, environment variables and the values of [git] are applied, in
+this order, after the steps (and after sudo -k), as your user and never
+with sudo, as the plan shows them. Each folder is resolved and checked again, then created
 (mkdir -p) when it does not exist; when one cannot be created, unpack
 stops before the variables and the hooks. The variables replace the
 valise block of the rc file of your login shell, or add it at the end;
@@ -124,7 +131,10 @@ the rest of the file is kept byte for byte. The file is checked again,
 then written atomically, keeping its mode; a new file is created with
 mode 0644, or 0600 when it holds a secret (an existing file readable by
 others is only warned about). Lines of the block that valise did not
-write are dropped. Risky variables (PATH, LD_PRELOAD, PS1, NODE_OPTIONS,
+write are dropped. The git configuration file is checked, read and
+edited again, then written atomically, keeping its mode (a new
+~/.gitconfig gets 0644), and not at all when it already holds the
+values; unpack never runs git. Risky variables (PATH, LD_PRELOAD, PS1, NODE_OPTIONS,
 proxies, TLS trust...) need their own confirmation, which --yes does not
 skip; without a terminal they are written only with --allow-risky-env,
 else left out with a warning. Risky variables include PATH, LD_*,
@@ -152,9 +162,10 @@ each question, what was typed ahead in the terminal is discarded.
 unpack refuses, before changing anything, when it runs as root, when
 valise.toml is invalid, when the plan has errors, when sudo or a program
 it runs fails the checks above and, when the plan changes anything
-(steps, a folder to create or the rc file), when standard input is not a
-terminal and --yes is not given. Sections other
-than tools, folders, env_vars and hooks are not applied yet.
+(steps, a folder to create, the rc file or the git configuration file),
+when standard input is not a terminal and --yes is not given. Sections
+other than tools, shell, git, folders, env_vars and hooks are not
+applied yet.
 
 Ctrl-C (SIGINT) or SIGTERM: at a question, it cancels and nothing more
 is changed (at the questions about the variables, the rc file is not
@@ -172,8 +183,9 @@ accepted but not used yet.
 Exit status is 0 when the plan was applied or the confirmation declined,
 3 when the plan has errors (also when a package of a new repository is
 not offered after adding it), 2 when valise.toml is invalid, 130 after
-Ctrl-C (SIGINT), 143 after SIGTERM and 1 when a step, a folder, the rc
-file or a hook fails or unpack cannot run.`,
+Ctrl-C (SIGINT), 143 after SIGTERM and 1 when a step, the login shell, a
+folder, the rc file, the git configuration file or a hook fails or
+unpack cannot run.`,
 		Example: `  valise unpack
   valise unpack -f path/to/valise.toml
   valise unpack --yes                  # in a script: hooks are skipped
@@ -282,6 +294,11 @@ type step struct {
 	// and apt-get update after them: when unpack stops at or right after
 	// one, the files written stay and the hint says how to remove them.
 	leavesFiles bool
+	// checksShell is true for usermod, which changes the login shell:
+	// right before it runs, /etc/shells is read again and must list the
+	// shell; for a shell installed by the plan, the path set is the one
+	// listed then.
+	checksShell bool
 }
 
 // errInterrupted means a signal arrived while unpack waited for an answer.
@@ -383,6 +400,10 @@ func (u *unpacker) apply() (applied bool, err error) {
 		if err := u.runSteps(steps, sudo, check, len(pl.Hooks)); err != nil {
 			return false, err
 		}
+		if pl.Shell.Changes() {
+			u.out.printf("The login shell is now %s: log out and back in for it to take effect.\n",
+				termsafe.Escape(u.planned.plan.Shell.Path))
+		}
 	}
 	if err := u.applyUserConfig(); err != nil {
 		return false, err
@@ -416,6 +437,10 @@ func (u *unpacker) prepareSteps() (steps []step, sudo string, check sudoCheck, e
 	if pl.Update != nil {
 		steps[len(repoSteps)].updatesLists = true
 		steps[len(repoSteps)].leavesFiles = len(files) > 0
+	}
+	if pl.Shell.Changes() {
+		// Steps puts the command that changes the login shell last.
+		steps[len(steps)-1].checksShell = true
 	}
 	u.printFiles(files)
 	if sudo != "" {
@@ -896,6 +921,14 @@ func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks in
 			u.printStopped(steps, stopped{title: "Interrupted. Nothing was rolled back.", done: i, hooks: hooks})
 			return withDropErr(u.withFilesHint(u.interruptedFailure("nothing was rolled back"), i > 0 && steps[i-1].leavesFiles), dropErr)
 		}
+		if steps[i].checksShell {
+			if title, err := u.recheckShell(&steps[i]); err != nil {
+				u.later = append([]string{"shell"}, u.later...)
+				dropErr := u.dropSudo(sudo)
+				u.printStopped(steps, stopped{title: title, done: i, hooks: hooks})
+				return withDropErr(err, dropErr)
+			}
+		}
 		s := steps[i]
 		u.out.printf("\n==> %s\n", termsafe.Escape(s.heading()))
 		err := u.execWith(u.stdin(s), s.name, s.args...)
@@ -953,6 +986,52 @@ func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks in
 		}
 	}
 	return nil
+}
+
+// recheckShell reads /etc/shells again right before s, the step that
+// changes the login shell, runs: the shell planned must still be listed,
+// and a shell the plan installed must be listed now, with the path set
+// taken from there. It updates s and the plan with that path. When the
+// shell is not listed it returns the title of the summary and the
+// failure to report.
+func (u *unpacker) recheckShell(s *step) (title string, err error) {
+	sh := u.planned.plan.Shell
+	name := termsafe.Escape(sh.Name)
+	data, err := u.deps.userMachine.ReadFile(plan.EtcShells)
+	if err != nil {
+		return "Stopped before changing the login shell. Nothing was rolled back.", &failure{
+			code: ExitError,
+			err:  fmt.Errorf("shell.default: cannot read %s: %w; the login shell was not changed", plan.EtcShells, err),
+			hint: "fix the problem and run 'valise unpack' again",
+		}
+	}
+	shellPath, err := sh.Recheck(data, u.deps.userMachine)
+	if err != nil {
+		title := fmt.Sprintf("Stopped: %s cannot be the login shell. Nothing was rolled back.", termsafe.Escape(sh.Path))
+		switch {
+		case errors.Is(err, plan.ErrNotListed) && sh.State == plan.ShellAfterInstall:
+			title = fmt.Sprintf("Stopped: %s is not in %s after installing it. Nothing was rolled back.", name, plan.EtcShells)
+		case errors.Is(err, plan.ErrNotListed):
+			title = fmt.Sprintf("Stopped: %s is no longer in %s. Nothing was rolled back.", termsafe.Escape(sh.Path), plan.EtcShells)
+		}
+		return title, &failure{
+			code: ExitError,
+			err:  fmt.Errorf("shell.default: %w; the login shell was not changed", err),
+			hint: fmt.Sprintf("check that %s is installed and listed in %s, then run 'valise unpack' again", sh.Name, plan.EtcShells),
+		}
+	}
+	if shellPath != sh.Path {
+		// sh is the plan's own LoginShell (a pointer shared with
+		// u.planned.plan): updating its Path makes the summary and the
+		// message after the steps name the shell actually set.
+		// The absolute path of usermod follows the sudo options.
+		usermod := s.args[len(s.sudoOptions)]
+		cmd := plan.ShellCommand(shellPath, sh.User)
+		s.command = cmd
+		s.args = append(append(slices.Clone(s.sudoOptions), usermod), cmd.Argv[1:]...)
+		sh.Path = shellPath
+	}
+	return "", nil
 }
 
 // withDropErr adds to the failure err that sudo -k failed too, when

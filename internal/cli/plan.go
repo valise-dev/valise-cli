@@ -36,12 +36,35 @@ and /etc/apt/sources.list.d/valise-<id>.sources) and the apt-get update
 after them, the repositories already configured on this machine, which
 are not added again, the commands that install the packages, the
 services to enable, the tools skipped because their platforms leave out
-this system, the folders of [folders] (to create, or already present),
+this system, the login shell of [shell] and the usermod command that
+changes it, the folders of [folders] (to create, or already present),
 the lines of the valise block that [env_vars] writes to the rc file of
-your login shell, with the risky variables apart, the hooks exactly as
-written (unpack asks a separate confirmation, or needs --allow-hooks
-without a terminal, before running them) and the sections plan does not
-handle yet. Steps that run as root are shown with sudo.
+your login shell, with the risky variables apart, the values of [git]
+with the ones they replace, the hooks exactly as written (unpack asks a
+separate confirmation, or needs --allow-hooks without a terminal, before
+running them) and the sections plan does not handle yet. Steps that run
+as root are shown with sudo.
+
+The login shell ([shell] default) is changed with
+'sudo usermod --shell <path> -- <user>', a step run as root after the
+packages and services. The path is the one /etc/shells lists
+(/usr/bin/<name>, /bin/<name> or /usr/local/bin/<name> first); a shell
+that /etc/shells does not list is an error, unless [tools] installs it:
+its path is then read from /etc/shells after installing it. Your account
+must be in /etc/passwd, else (LDAP, sssd...) the plan warns and changes
+nothing; on macOS the login shell is not changed yet. The shell must be
+an executable file. With [shell], [env_vars] go to the rc file of the
+login shell of your account (the new one when it changes), not $SHELL.
+
+[git] sets user.name, user.email and init.defaultBranch in your global
+git configuration file, which valise edits itself, never running git:
+~/.gitconfig when it exists, else $XDG_CONFIG_HOME/git/config (or
+~/.config/git/config) when it exists, else a new ~/.gitconfig. Only the
+lines of those values change, and a value already set is left as it is.
+The file must be a regular file of yours inside your home directory,
+once its links are resolved, that git can read and that sets each of
+these values at most once; otherwise the plan has an error. Files it
+includes ([include], [includeIf]) are not read: the plan warns.
 
 Folders and environment variables are written as your user, never with
 sudo. ~ and the templates ({{ user.home }}, {{ user.name }},
@@ -137,8 +160,8 @@ type planned struct {
 	platform platform.Platform
 	plan     plan.Plan
 	problems manifest.Issues
-	// user is the user and machine the folders and env_vars of the plan
-	// are for; the zero value when the manifest has neither.
+	// user is the user and machine the shell, git, folders and env_vars
+	// of the plan are for; the zero value when the manifest has none.
 	user userconf.Context
 }
 
@@ -190,7 +213,7 @@ func makePlan(path string, verify bool, unsupported string, deps dependencies, e
 		pl = pl.WithoutConfiguredRepos()
 	}
 	result := planned{platform: p, plan: pl, problems: problems}
-	if len(m.Folders) > 0 || len(m.EnvVars) > 0 {
+	if len(m.Folders) > 0 || len(m.EnvVars) > 0 || m.Shell != nil || m.Git != nil {
 		if deps.userMachine == nil {
 			return planned{}, errors.New("cannot read the files of your account")
 		}
@@ -202,10 +225,10 @@ func makePlan(path string, verify bool, unsupported string, deps dependencies, e
 	return result, nil
 }
 
-// userContext returns the user and the machine of deps that folders and
-// env_vars are planned for: the home directory ($HOME, cleaned), the user
+// userContext returns the user and the machine of deps that the shell,
+// git, folders and env_vars are planned for: the home directory ($HOME, cleaned), the user
 // name and id, the host name, the rc file of the login shell ($SHELL,
-// $ZDOTDIR, $XDG_CONFIG_HOME) and the system of p. What is not known is
+// $ZDOTDIR, $XDG_CONFIG_HOME), $GIT_CONFIG_GLOBAL and the system of p. What is not known is
 // empty; the plan reports it when it needs it.
 func userContext(deps dependencies, p platform.Platform) userconf.Context {
 	getenv := func(key string) string {
@@ -238,7 +261,8 @@ func userContext(deps dependencies, p platform.Platform) userconf.Context {
 		Rc: rcblock.Env{
 			Home: home, XDGConfigHome: getenv("XDG_CONFIG_HOME"), Shell: getenv("SHELL"), ZDotDir: getenv("ZDOTDIR"),
 		},
-		GOOS: p.OS,
+		GOOS:            p.OS,
+		GitConfigGlobal: getenv("GIT_CONFIG_GLOBAL"),
 	}
 }
 
@@ -303,8 +327,10 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 			out.printf("  %s\n", termsafe.Escape(id))
 		}
 	}
+	printShell(out, pl.Shell)
 	printFolders(out, pl.Folders)
 	printEnv(out, pl.Env, prompt)
+	printGit(out, pl.Git)
 	if len(pl.Hooks) > 0 {
 		out.printf("\nHooks (hooks.post_unpack), shown as written; unpack asks a separate confirmation, " +
 			"or needs --allow-hooks without a terminal, before running them:\n")
@@ -315,9 +341,9 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 	if len(pl.NotPlanned) > 0 {
 		sections := termsafe.Escape(strings.Join(pl.NotPlanned, ", "))
 		if applying {
-			out.printf("\nNot applied yet: %s. This version of unpack only handles tools, folders, env_vars and hooks.\n", sections)
+			out.printf("\nNot applied yet: %s. This version of unpack only handles tools, shell, git, folders, env_vars and hooks.\n", sections)
 		} else {
-			out.printf("\nNot planned yet: %s. This version of plan only handles tools, folders, env_vars and hooks.\n", sections)
+			out.printf("\nNot planned yet: %s. This version of plan only handles tools, shell, git, folders, env_vars and hooks.\n", sections)
 		}
 	}
 	if len(pl.Packages) > 0 && !pl.Checked {

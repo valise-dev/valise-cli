@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `valise plan` and `valise unpack` handle `[shell]`: the login shell is
+  changed with `sudo usermod --shell <path> -- <user>`, the last step run
+  as root, with the path `/etc/shells` lists (read again right before
+  the step; a shell installed by `[tools]` is looked up there after
+  installing it). Users not in `/etc/passwd` and macOS get a warning and
+  no step. When the login shell changes, `[env_vars]` go to the rc file
+  of the new shell.
+- `valise plan` and `valise unpack` handle `[git]`: `user.name`,
+  `user.email` and `init.defaultBranch` are set in `~/.gitconfig` (or the
+  XDG git configuration file when only that one exists) by editing only
+  their lines, never running git; the file is checked like the rc file
+  and written atomically, keeping its mode. See ADR 0006.
+
 - `valise pack` writes `[env_vars]`: from the environment only a fixed
   list (`EDITOR`, `VISUAL`, `PAGER`, `MANPAGER`, `LANG`, `LANGUAGE`, the
   `LC_` variables, `TZ`, `GOPATH`, `GOBIN`, `GOPROXY`, `GOPRIVATE`,

@@ -1,0 +1,21 @@
+# [shell] and [git], applied by unpack: zsh is installed by [tools] and is
+# not in /etc/shells before (the path is read again after installing it);
+# git is installed to read the values back. The name needs quoting in the
+# git configuration file. [env_vars] go to the rc file of the new shell.
+[valise]
+schema = 1
+
+[tools]
+git = "latest"
+zsh = "latest"
+
+[shell]
+default = "zsh"
+
+[git]
+name = 'Jane "JD" Doe #1; x'
+email = "jane@example.com"
+default_branch = "trunk"
+
+[env_vars]
+EDITOR = "vim"

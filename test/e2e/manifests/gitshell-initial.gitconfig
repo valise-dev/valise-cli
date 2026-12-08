@@ -1,0 +1,7 @@
+# my config
+[alias]
+	st = status
+[include]
+	path = ~/.gitconfig.local
+[user]
+	name = Old

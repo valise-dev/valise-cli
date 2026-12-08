@@ -2,9 +2,11 @@ package cli
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
 	"github.com/valise-dev/valise-cli/internal/userconf"
 )
@@ -146,5 +148,58 @@ func envStateText(env *userconf.Env, shown string, prompt secretPrompt) string {
 			"the rest of the file is kept as it is.", shown)
 	default:
 		return fmt.Sprintf("unpack replaces the valise block of %s; the rest of the file is kept as it is.", shown)
+	}
+}
+
+// printShell writes the plan of the login shell: the change and the
+// command that makes it, as root, or that it is already the one asked
+// for. The paths come from /etc/passwd and /etc/shells: they are escaped.
+func printShell(out *lineWriter, sh *plan.LoginShell) {
+	if sh == nil {
+		return
+	}
+	current, target := termsafe.Escape(sh.Current), termsafe.Escape(sh.Path)
+	switch sh.State {
+	case plan.ShellUnchanged:
+		out.printf("\nLogin shell (shell.default):\n  already %s (%s)\n", termsafe.Escape(sh.Name), current)
+	case plan.ShellAfterInstall:
+		name := termsafe.Escape(sh.Name)
+		out.printf("\nLogin shell (shell.default), with sudo, after installing %s:\n", name)
+		out.printf("  %s -> %s (%s)\n", current, target, termsafe.Escape(sh.Command.String()))
+		out.printf("  The path is read again from %s once %s is installed; unpack stops if it is not listed there.\n",
+			plan.EtcShells, name)
+	default:
+		out.printf("\nLogin shell (shell.default), with sudo:\n")
+		out.printf("  %s -> %s (%s)\n", current, target, termsafe.Escape(sh.Command.String()))
+	}
+}
+
+// printGit writes the plan of [git]: each value with the one it
+// replaces, and what happens to the git configuration file. Values come
+// from the manifest and the file: they are quoted and escaped.
+func printGit(out *lineWriter, g *userconf.Git) {
+	if g == nil || g.Target == "" {
+		return
+	}
+	shown := termsafe.Escape(g.Shown)
+	out.printf("\nGit (git), in %s, written as your user, without sudo:\n", shown)
+	for _, k := range g.Keys {
+		want := termsafe.Escape(strconv.Quote(k.Want))
+		switch {
+		case !k.HasCurrent:
+			out.printf("  %s: (not set) -> %s\n", termsafe.Escape(k.Variable()), want)
+		case k.Current == k.Want:
+			out.printf("  %s: %s (unchanged)\n", termsafe.Escape(k.Variable()), want)
+		default:
+			out.printf("  %s: %s -> %s\n", termsafe.Escape(k.Variable()), termsafe.Escape(strconv.Quote(k.Current)), want)
+		}
+	}
+	switch g.State {
+	case userconf.GitCreateFile:
+		out.printf("  %s does not exist: unpack creates it (mode 0644).\n", shown)
+	case userconf.GitUnchanged:
+		out.printf("  %s already holds these values: nothing to write.\n", shown)
+	default:
+		out.printf("  unpack changes only these lines of %s; the rest of the file is kept as it is.\n", shown)
 	}
 }

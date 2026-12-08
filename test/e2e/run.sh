@@ -414,6 +414,101 @@ userconf_suite() {
 	run_env=()
 }
 
+# gitshell_suite applies [shell] and [git] as a fresh user, gshell, who
+# may run sudo without a password: plan, unpack --yes (zsh installed, then
+# usermod; the git configuration file edited in place), a re-run that
+# changes nothing, a git file linked outside home (refused) and an
+# XDG-only git file, edited in place.
+gitshell_suite() {
+	local user=gshell
+	local home=/home/$user
+	docker exec "$container" sh -eu -c '
+		useradd --create-home --shell /bin/bash "$1"
+		printf "%s ALL=(ALL) NOPASSWD: ALL\n" "$1" >/etc/sudoers.d/valise-e2e-gshell
+		chmod 0440 /etc/sudoers.d/valise-e2e-gshell
+		visudo -cq
+	' sh "$user" || problems+=("cannot create $user")
+	docker exec --user "$user" --env HOME="$home" "$container" \
+		cp "$MANIFESTS/gitshell-initial.gitconfig" "$home/.gitconfig" || problems+=("cannot write ~/.gitconfig")
+	run_env=(--env HOME="$home" --env SHELL=/bin/bash)
+
+	in_home() {
+		code=0
+		docker exec --interactive "${run_env[@]}" --user "$user" --workdir "$home" \
+			"$container" valise "$@" </dev/null >"$output" 2>&1 || code=$?
+	}
+	user_sh() {
+		docker exec --user "$user" --env HOME="$home" "$container" bash -c "$1" >"$output" 2>&1 ||
+			problems+=("script failed: $1")
+	}
+
+	start "plan: login shell after installing zsh, git values"
+	in_home plan --no-verify -f "$MANIFESTS/gitshell.toml"
+	expect_code 0
+	expect_line "Login shell (shell.default), with sudo, after installing zsh:"
+	expect_line "  /bin/bash -> /usr/bin/zsh (sudo usermod --shell /usr/bin/zsh -- $user)"
+	expect_line "Environment variables (env_vars), in the valise block of ~/.zshrc, written as your user:"
+	expect_line "Git (git), in ~/.gitconfig, written as your user, without sudo:"
+	expect_line '  user.name: "Old" -> "Jane \"JD\" Doe #1; x"'
+	expect_line '  init.defaultBranch: (not set) -> "trunk"'
+	expect_line "warning: git: ~/.gitconfig has [include] or [includeIf] sections"
+	finish
+
+	start "unpack --yes: zsh installed, login shell changed, git file edited in place"
+	in_home unpack --yes --no-verify -f "$MANIFESTS/gitshell.toml"
+	expect_code 0
+	expect_line "usermod --shell /usr/bin/zsh -- $user"
+	expect_line "==> sudo -n usermod --shell "
+	expect_line "==> write the valise block of ~/.zshrc"
+	expect_line "==> write user.name, user.email, init.defaultBranch in ~/.gitconfig"
+	expect_line "Plan applied."
+	user_sh "getent passwd $user | cut -d: -f7; [ \"\$(sha256sum <~/.gitconfig)\" = \"\$(sha256sum <$MANIFESTS/gitshell-expected.gitconfig)\" ] && echo gitconfig-as-expected;
+		git config --global --get user.name; git config --global --get init.defaultBranch; grep -x \"export EDITOR='vim'\" ~/.zshrc"
+	expect_line "/zsh"
+	expect_line "gitconfig-as-expected"
+	expect_line 'Jane "JD" Doe #1; x'
+	expect_line "trunk"
+	expect_line "export EDITOR='vim'"
+	finish
+
+	# Same session: $SHELL still names bash; the rc file is the one of the
+	# login shell in /etc/passwd, zsh.
+	start "unpack again: nothing to change, same files"
+	user_sh "sha256sum ~/.gitconfig ~/.zshrc >/tmp/gshell-sum"
+	in_home unpack --yes --no-verify -f "$MANIFESTS/gitshell-again.toml"
+	expect_code 0
+	expect_line "Nothing to change."
+	expect_line "  already zsh ("
+	expect_line "~/.gitconfig already holds these values: nothing to write."
+	expect_line "Nothing was changed."
+	user_sh "sha256sum -c /tmp/gshell-sum"
+	expect_line "/.gitconfig: OK"
+	expect_line "/.zshrc: OK"
+	finish
+
+	start "git file linked outside home: refused, untouched (exit 3)"
+	user_sh "mv ~/.gitconfig /tmp/gshell-gc && ln -s /tmp/gshell-gc ~/.gitconfig && sha256sum /tmp/gshell-gc >/tmp/gshell-sum"
+	in_home unpack --yes --no-verify -f "$MANIFESTS/gitshell-again.toml"
+	expect_code 3
+	expect_line "git: ~/.gitconfig is a symbolic link to /tmp/gshell-gc, outside your home directory; valise does not write there."
+	user_sh "sha256sum -c /tmp/gshell-sum; test -L ~/.gitconfig && echo still-link"
+	expect_line ": OK"
+	expect_line "still-link"
+	finish
+
+	start "XDG git file only: edited in place, no ~/.gitconfig created"
+	user_sh "rm ~/.gitconfig && mkdir -p ~/.config/git && printf '[core]\n\teditor = vim\n' >~/.config/git/config"
+	in_home unpack --yes --no-verify -f "$MANIFESTS/gitshell-again.toml"
+	expect_code 0
+	expect_line "==> write user.name, user.email, init.defaultBranch in ~/.config/git/config"
+	user_sh "test -e ~/.gitconfig || echo no-dotfile; head -2 ~/.config/git/config; git config --global --get user.email"
+	expect_line "no-dotfile"
+	expect_line "editor = vim"
+	expect_line "jane@example.com"
+	finish
+	run_env=()
+}
+
 distro_suite() {
 	local happy=$MANIFESTS/happy.toml
 
@@ -499,6 +594,7 @@ distro_suite() {
 	identity_suite
 	env_suite
 	userconf_suite
+	gitshell_suite
 
 	start "unpack: hooks-only file runs its hook as the user"
 	run_as "$E2E_USER" unpack --allow-hooks -f "$MANIFESTS/hooks-only.toml"

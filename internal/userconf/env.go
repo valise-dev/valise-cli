@@ -223,70 +223,18 @@ func shownPath(file, home string) string {
 	return file
 }
 
-// rcFile is the rc file as read: where it is and what it holds.
-type rcFile struct {
-	target string
-	// info is nil when the file does not exist.
-	info    fs.FileInfo
-	content []byte
-}
-
 // errDoesNotWrite ends the errors about an rc file valise refuses.
 const errDoesNotWrite = "valise does not write there. Add the variables to that file yourself, or remove [env_vars]"
 
 // readRC resolves and reads the rc file of e, which must be a regular file
 // of the user inside the home directory, or not exist yet.
-func readRC(e *Env, ctx Context, m Machine) (rcFile, error) {
-	home, homeInfo, err := Resolve(m, path.Clean(ctx.Rc.Home))
-	switch {
-	case err != nil:
-		return rcFile{}, fmt.Errorf("cannot resolve the home directory %s: %w", ctx.Rc.Home, err)
-	case homeInfo == nil:
-		return rcFile{}, fmt.Errorf("the home directory %s does not exist", ctx.Rc.Home)
-	case !homeInfo.IsDir():
-		return rcFile{}, fmt.Errorf("the home directory %s is not a directory", ctx.Rc.Home)
-	}
-	target, info, err := Resolve(m, e.File)
-	if err != nil {
-		return rcFile{}, fmt.Errorf("cannot resolve %s: %w", e.Shown, err)
-	}
-	via := ""
-	if li, err := m.Lstat(e.File); err == nil && li.Mode()&fs.ModeSymlink != 0 {
-		via = " is a symbolic link to " + target + ","
-	} else if target != e.File {
-		via = " resolves to " + target + ","
-	}
-	if !under(home, target) {
-		return rcFile{}, fmt.Errorf("%s%s outside your home directory; %s", e.Shown, cond(via != "", via, " is"), errDoesNotWrite)
-	}
-	if info == nil {
-		if strings.HasPrefix(via, " is a symbolic link") {
-			return rcFile{}, fmt.Errorf("%s which does not exist; %s", e.Shown+via, errDoesNotWrite)
-		}
-		return rcFile{target: target}, nil
-	}
-	if !info.Mode().IsRegular() {
-		return rcFile{}, fmt.Errorf("%s%s not a regular file; %s", e.Shown, cond(via != "", via+" which is", " is"), errDoesNotWrite)
-	}
-	if uid, ok := m.Owner(info); !ok || int64(uid) != int64(ctx.UID) {
-		return rcFile{}, fmt.Errorf("%s%s owned by another user; %s", e.Shown, cond(via != "", via+" which is", " is"), errDoesNotWrite)
-	}
-	if info.Size() > rcblock.MaxSize {
-		return rcFile{}, fmt.Errorf("%s is larger than %d bytes; valise does not rewrite it", e.Shown, rcblock.MaxSize)
-	}
-	content, err := m.ReadFile(target)
-	if err != nil {
-		return rcFile{}, fmt.Errorf("cannot read %s: %w", e.Shown, err)
-	}
-	if len(content) > rcblock.MaxSize {
-		return rcFile{}, fmt.Errorf("%s is larger than %d bytes; valise does not rewrite it", e.Shown, rcblock.MaxSize)
-	}
-	return rcFile{target: target, info: info, content: content}, nil
+func readRC(e *Env, ctx Context, m Machine) (userFile, error) {
+	return readUserFile(ctx.Rc.Home, e.File, e.Shown, errDoesNotWrite, ctx, m)
 }
 
 // planBlock sets the state, the variables removed and the lines dropped,
 // the exposure and the mode of e from the rc file as read.
-func (e *Env) planBlock(rc rcFile) error {
+func (e *Env) planBlock(rc userFile) error {
 	secrets := e.HasSecrets()
 	switch {
 	case rc.info == nil && secrets:

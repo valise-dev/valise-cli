@@ -17,8 +17,8 @@ import (
 const planManifest = `[valise]
 schema = 1
 
-[shell]
-default = "zsh"
+[dotfiles]
+source = "https://example.com/jane/dotfiles.git"
 
 [tools]
 node = "lts"
@@ -140,7 +140,7 @@ func TestPlan(t *testing.T) {
 					"or needs --allow-hooks without a terminal, before running them:",
 				"  docker ps --format '{{.Names}}'",
 				"",
-				"Not planned yet: shell. This version of plan only handles tools, folders, env_vars and hooks.",
+				"Not planned yet: dotfiles. This version of plan only handles tools, shell, git, folders, env_vars and hooks.",
 				"",
 				"Nothing was changed. Run 'valise unpack' to apply this plan.",
 			},
