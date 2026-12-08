@@ -25,6 +25,7 @@ import (
 	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
+	"github.com/valise-dev/valise-cli/internal/userconf"
 	"github.com/valise-dev/valise-cli/internal/version"
 )
 
@@ -48,6 +49,12 @@ const (
 	ExitInterrupted = 130
 	// ExitTerminated means unpack stopped on SIGTERM: 128 + 15.
 	ExitTerminated = 143
+	// ExitHangup means unpack stopped on SIGHUP while it read a secret:
+	// 128 + 1.
+	ExitHangup = 129
+	// ExitQuit means unpack stopped on SIGQUIT while it read a secret:
+	// 128 + 3.
+	ExitQuit = 131
 )
 
 // DefaultManifestFile is the manifest read when --file is not given.
@@ -129,6 +136,29 @@ type dependencies struct {
 	// returns, instead of ending the process, until stop is called. nil
 	// means no signal is ever delivered.
 	signals func() (ch <-chan os.Signal, stop func())
+
+	// The dependencies below are used by plan and unpack for [folders]
+	// and [env_vars], with getenv (HOME, SHELL, ZDOTDIR,
+	// XDG_CONFIG_HOME), userName and euid.
+
+	// userMachine reads the files of the user's account: the folders and
+	// the shell rc file.
+	userMachine userconf.Machine
+	// userWriter creates the folders and writes the rc file, as the user.
+	userWriter userconf.Writer
+	// hostname returns the name of this machine, for {{ host.name }}.
+	hostname func() (string, error)
+	// saveTerminal saves the state of the terminal of stdin before a
+	// secret is read and returns what puts it back, for when a signal ends
+	// the wait for the secret.
+	saveTerminal func() (restore func(), err error)
+	// readSecret reads one line from the terminal of stdin without
+	// echoing it, for the secrets of env_vars. It blocks until the line
+	// is complete.
+	readSecret func() (string, error)
+	// quitSignals delivers SIGQUIT and SIGHUP, like signals, while a
+	// secret is read. nil means none is delivered.
+	quitSignals func() (ch <-chan os.Signal, stop func())
 }
 
 // keyFetcher downloads a file over HTTPS. fetch.Client implements it.
@@ -167,7 +197,7 @@ type fileReader interface {
 // machine, its package manager, what is installed on it and the process:
 // stdin, stdout, user and environment.
 func systemDependencies(stdin io.Reader, stdout io.Writer) dependencies {
-	return dependencies{
+	deps := dependencies{
 		catalog:  loadCatalog,
 		platform: func() (platform.Platform, error) { return platform.Detect(platform.OSSystem{}) },
 		packages: func(p platform.Platform) plan.Querier { return pkgquery.For(platform.OSSystem{}, p) },
@@ -190,7 +220,13 @@ func systemDependencies(stdin io.Reader, stdout io.Writer) dependencies {
 		fetcher:     fetch.New(fetch.Options{UserAgent: "valise/" + version.Version}),
 		files:       platform.OSSystem{},
 		signals:     notifySignals,
+		userMachine: platform.UserFiles{},
+		userWriter:  platform.UserFiles{},
+		hostname:    os.Hostname,
 	}
+	deps.saveTerminal, deps.readSecret = secretTerminal(stdin)
+	deps.quitSignals = notifyQuitSignals
+	return deps
 }
 
 // currentUserName returns the name of the user running valise, from the

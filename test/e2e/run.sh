@@ -293,6 +293,127 @@ env_suite() {
 	run_env=()
 }
 
+# userconf_suite applies [folders] and [env_vars] as a fresh user, uconf,
+# without sudo: plan, unpack --yes (bash), a re-run that writes nothing,
+# a second file that replaces the block in place, fish, --allow-risky-env,
+# a plan error that changes nothing and an rc file linked outside home.
+userconf_suite() {
+	local user=uconf
+	local home=/home/$user
+	local block_re='/^# >>> valise >>>$/,/^# <<< valise <<<$/'
+	docker exec "$container" useradd --create-home --shell /bin/bash "$user" ||
+		problems+=("cannot create $user")
+	# The sentinels around the block must stay as they are.
+	docker exec --user "$user" "$container" sh -c 'printf "# sentinel-before\n" >>"$HOME/.bashrc"' ||
+		problems+=("cannot write ~/.bashrc")
+	run_env=(--env HOME="$home" --env SHELL=/bin/bash)
+
+	# in_home runs valise as the user, from the home directory.
+	in_home() {
+		code=0
+		docker exec --interactive "${run_env[@]}" --user "$user" --workdir "$home" \
+			"$container" valise "$@" </dev/null >"$output" 2>&1 || code=$?
+	}
+	# user_sh runs a shell script as the user, its output in $output.
+	user_sh() {
+		docker exec --user "$user" --env HOME="$home" "$container" bash -c "$1" >"$output" 2>&1 ||
+			problems+=("script failed: $1")
+	}
+
+	start "plan: folders and env_vars"
+	in_home plan --no-verify -f "$MANIFESTS/userconf.toml"
+	expect_code 0
+	expect_line "Folders (folders), created as your user, without sudo:"
+	expect_line "  create   $home/code"
+	expect_line "Environment variables (env_vars), in the valise block of ~/.bashrc, written as your user:"
+	expect_line "export API_PIN='\${secret:API_PIN}'"
+	expect_line "Risky variables (env_vars)"
+	expect_line "export PATH='/opt/valise-e2e/bin:/usr/bin:/bin'"
+	finish
+
+	start "unpack --yes: folders created, block written, risky and secret skipped"
+	in_home unpack --yes --no-verify -f "$MANIFESTS/userconf.toml"
+	expect_code 0
+	expect_line "==> mkdir -p $home/code"
+	expect_line "==> write the valise block of ~/.bashrc"
+	expect_line "1 risky variable not written (PATH)"
+	expect_line "warning: env_vars.API_PIN: not written"
+	expect_line "Plan applied."
+	user_sh "test -d ~/code && test -d ~/work/$user && echo dirs-ok; sed -n '$block_re p' ~/.bashrc >/tmp/uconf-block.sh;
+		bash -c '. /tmp/uconf-block.sh; printf \"%s|%s|%s\n\" \"\$EDITOR\" \"\$GOPATH\" \"\$MSG\"';
+		grep -qx '# sentinel-before' ~/.bashrc && echo sentinel-kept; grep -q '^export PATH=' ~/.bashrc || echo no-path"
+	expect_line "dirs-ok"
+	expect_line "nano|$home/go|it's \$(echo not-run) \`x\` \\ ok"
+	expect_line "sentinel-kept"
+	expect_line "no-path"
+	finish
+
+	start "unpack again: nothing written, same file"
+	user_sh "sha256sum ~/.bashrc >/tmp/uconf-sum"
+	in_home unpack --yes --no-verify -f "$MANIFESTS/userconf.toml"
+	expect_code 0
+	expect_line "~/.bashrc: the valise block already holds these variables; not written"
+	user_sh "sha256sum -c /tmp/uconf-sum"
+	expect_line ": OK"
+	finish
+
+	start "unpack userconf2: the block is replaced in place"
+	user_sh "printf '# sentinel-after\n' >>~/.bashrc; sed '$block_re d' ~/.bashrc | sha256sum >/tmp/uconf-outside"
+	in_home unpack --yes --no-verify -f "$MANIFESTS/userconf2.toml"
+	expect_code 0
+	expect_line "No longer set, removed from the block: GOPATH"
+	user_sh "[ \"\$(sed '$block_re d' ~/.bashrc | sha256sum)\" = \"\$(cat /tmp/uconf-outside)\" ] && echo outside-same; grep -c '^# >>> valise >>>$' ~/.bashrc;
+		sed -n '$block_re p' ~/.bashrc"
+	expect_line "outside-same"
+	expect_line "export EDITOR='vim'"
+	expect_absent "GOPATH" "GOPATH"
+	finish
+
+	start "unpack --allow-risky-env: PATH written"
+	in_home unpack --yes --no-verify --allow-risky-env -f "$MANIFESTS/userconf.toml"
+	expect_code 0
+	user_sh "sed -n '$block_re p' ~/.bashrc"
+	expect_line "export PATH='/opt/valise-e2e/bin:/usr/bin:/bin'"
+	expect_line "export EDITOR='nano'"
+	finish
+
+	start "fish: config.fish created 0644, read back by pack"
+	run_env=(--env HOME="$home" --env SHELL=/usr/bin/fish)
+	in_home unpack --yes --no-verify -f "$MANIFESTS/userconf2.toml"
+	expect_code 0
+	expect_line "==> write the valise block of ~/.config/fish/config.fish"
+	user_sh "stat -c %a ~/.config/fish/config.fish; cat ~/.config/fish/config.fish"
+	expect_line "644"
+	expect_line "set -gx EDITOR 'vim'"
+	expect_line "set -gx MSG 'it\\'s \$(echo not-run) \`x\` \\\\ ok'"
+	in_home pack --yes -f /tmp/uconf-fish.toml
+	expect_code 0
+	expect_line "~/.config/fish/config.fish: valise block read (EDITOR, MSG)"
+	finish
+	run_env=(--env HOME="$home" --env SHELL=/bin/bash)
+
+	start "plan error: a folder that is a file changes nothing (exit 3)"
+	user_sh "sha256sum ~/.bashrc >/tmp/uconf-sum"
+	in_home unpack --yes --no-verify -f "$MANIFESTS/userconf-conflict.toml"
+	expect_code 3
+	expect_line "folders.rc: $home/.bashrc exists and is not a directory"
+	user_sh "sha256sum -c /tmp/uconf-sum; test -e ~/not-created || echo not-created"
+	expect_line ": OK"
+	expect_line "not-created"
+	finish
+
+	start "rc linked outside home: refused, untouched (exit 3)"
+	user_sh "cp ~/.bashrc /tmp/uconf-rc && rm ~/.bashrc && ln -s /tmp/uconf-rc ~/.bashrc && sha256sum /tmp/uconf-rc >/tmp/uconf-sum"
+	in_home unpack --yes --no-verify -f "$MANIFESTS/userconf2.toml"
+	expect_code 3
+	expect_line "~/.bashrc is a symbolic link to /tmp/uconf-rc, outside your home directory; valise does not write there."
+	user_sh "sha256sum -c /tmp/uconf-sum; test -L ~/.bashrc && echo still-link"
+	expect_line ": OK"
+	expect_line "still-link"
+	finish
+	run_env=()
+}
+
 distro_suite() {
 	local happy=$MANIFESTS/happy.toml
 
@@ -377,6 +498,7 @@ distro_suite() {
 
 	identity_suite
 	env_suite
+	userconf_suite
 
 	start "unpack: hooks-only file runs its hook as the user"
 	run_as "$E2E_USER" unpack --allow-hooks -f "$MANIFESTS/hooks-only.toml"

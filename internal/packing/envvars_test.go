@@ -10,6 +10,7 @@ import (
 	"testing/fstest"
 
 	"github.com/valise-dev/valise-cli/internal/packing"
+	"github.com/valise-dev/valise-cli/internal/rcblock"
 )
 
 func TestReadEnvVars(t *testing.T) {
@@ -85,7 +86,7 @@ func TestReadEnvVars(t *testing.T) {
 		},
 		{
 			name:      "rc too large",
-			files:     fstest.MapFS{"home/jane/.bashrc": file(strings.Repeat("#", packing.MaxRCSize+1))},
+			files:     fstest.MapFS{"home/jane/.bashrc": file(strings.Repeat("#", rcblock.MaxSize+1))},
 			env:       packing.Env{Home: home, Shell: "/bin/bash"},
 			want:      map[string]string{"EDITOR": "vim", "LANG": "C.UTF-8"},
 			wantNotes: []string{"~/.bashrc: larger than 1048576 bytes; its valise block is not read"},

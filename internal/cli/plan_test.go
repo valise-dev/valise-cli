@@ -140,7 +140,7 @@ func TestPlan(t *testing.T) {
 					"or needs --allow-hooks without a terminal, before running them:",
 				"  docker ps --format '{{.Names}}'",
 				"",
-				"Not planned yet: shell. This version of plan only handles tools and hooks.",
+				"Not planned yet: shell. This version of plan only handles tools, folders, env_vars and hooks.",
 				"",
 				"Nothing was changed. Run 'valise unpack' to apply this plan.",
 			},
@@ -366,14 +366,14 @@ func TestPlan(t *testing.T) {
 			},
 		},
 		{
-			name:     "nothing to install",
+			name:     "nothing to change",
 			platform: trixieSystemd,
 			content:  validManifest,
 			wantCode: ExitOK,
 			wantStdout: []string{
 				"Plan for Debian GNU/Linux 13 (trixie), apt, systemd",
 				"",
-				"Nothing to install.",
+				"Nothing to change.",
 				"",
 				"Nothing was changed. Run 'valise unpack' to apply this plan.",
 			},
@@ -532,7 +532,7 @@ func TestPlanHelp(t *testing.T) {
 		t.Fatalf("exit code = %d, want %d", r.code, ExitOK)
 	}
 	assertContains(t, "stdout", r.stdout, "without changing anything", "Exit status is 0", "3 when", "--file",
-		"--no-verify", "apt-cache madison")
+		"--no-verify", "apt-cache madison", "# >>> valise >>>", "Risky")
 }
 
 var (

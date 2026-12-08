@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -15,7 +16,9 @@ import (
 	"github.com/valise-dev/valise-cli/internal/manifest/tomlfile"
 	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
+	"github.com/valise-dev/valise-cli/internal/rcblock"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
+	"github.com/valise-dev/valise-cli/internal/userconf"
 )
 
 func newPlanCommand(global *globalOptions, deps dependencies) *cobra.Command {
@@ -33,10 +36,29 @@ and /etc/apt/sources.list.d/valise-<id>.sources) and the apt-get update
 after them, the repositories already configured on this machine, which
 are not added again, the commands that install the packages, the
 services to enable, the tools skipped because their platforms leave out
-this system, the hooks exactly as written (unpack asks a separate
-confirmation, or needs --allow-hooks without a terminal, before running
-them) and the sections plan does not handle yet. Steps that run as root
-are shown with sudo.
+this system, the folders of [folders] (to create, or already present),
+the lines of the valise block that [env_vars] writes to the rc file of
+your login shell, with the risky variables apart, the hooks exactly as
+written (unpack asks a separate confirmation, or needs --allow-hooks
+without a terminal, before running them) and the sections plan does not
+handle yet. Steps that run as root are shown with sudo.
+
+Folders and environment variables are written as your user, never with
+sudo. ~ and the templates ({{ user.home }}, {{ user.name }},
+{{ host.name }}, {{ os }}, {{ arch }}) are expanded with the values of
+this machine, and symbolic links are resolved: a folder that is, or
+leads into, a system directory, or that exists and is not a directory,
+is an error. The variables go to the block between '# >>> valise >>>'
+and '# <<< valise <<<' of ~/.bashrc (bash), $ZDOTDIR/.zshrc or ~/.zshrc
+(zsh) or $XDG_CONFIG_HOME/fish/config.fish or ~/.config/fish/config.fish
+(fish); the rest of the file is never changed. That file must be a
+regular file of yours inside your home directory, once its links are
+resolved, or not exist yet; otherwise, or when the file has more than one
+valise block, the plan has an error. A ${secret:NAME} is shown as
+written: unpack asks for its value, which is never shown. Risky
+variables, those that change which programs run or how they run (PATH,
+LD_PRELOAD, PS1, NODE_OPTIONS, proxies, TLS trust, package sources such
+as GOPROXY or PIP_INDEX_URL...), are listed apart.
 
 plan then checks the packages with the package manager, without updating
 its package lists (apt-cache madison with apt; dnf -C repoquery, which
@@ -100,7 +122,7 @@ func runPlan(path string, verify bool, deps dependencies, stdout, stderr io.Writ
 	if err != nil {
 		return err
 	}
-	printPlan(out, planned.platform, planned.plan, verify, false)
+	printPlan(out, planned.platform, planned.plan, verify, false, promptUnknown)
 	if reportProblems(errOut, planned.problems) {
 		out.printf("\nNothing was changed. Fix the errors of this plan before applying it with 'valise unpack'.\n")
 		// The exit code alone tells the plan has errors, even if a write failed.
@@ -115,6 +137,9 @@ type planned struct {
 	platform platform.Platform
 	plan     plan.Plan
 	problems manifest.Issues
+	// user is the user and machine the folders and env_vars of the plan
+	// are for; the zero value when the manifest has neither.
+	user userconf.Context
 }
 
 // makePlan loads the manifest at path and builds its plan for the machine
@@ -164,7 +189,57 @@ func makePlan(path string, verify bool, unsupported string, deps dependencies, e
 		problems = append(problems, checkProblems...)
 		pl = pl.WithoutConfiguredRepos()
 	}
-	return planned{platform: p, plan: pl, problems: problems}, nil
+	result := planned{platform: p, plan: pl, problems: problems}
+	if len(m.Folders) > 0 || len(m.EnvVars) > 0 {
+		if deps.userMachine == nil {
+			return planned{}, errors.New("cannot read the files of your account")
+		}
+		result.user = userContext(deps, p)
+		var userProblems manifest.Issues
+		result.plan, userProblems = plan.Configure(result.plan, m, result.user, deps.userMachine)
+		result.problems = append(result.problems, userProblems...)
+	}
+	return result, nil
+}
+
+// userContext returns the user and the machine of deps that folders and
+// env_vars are planned for: the home directory ($HOME, cleaned), the user
+// name and id, the host name, the rc file of the login shell ($SHELL,
+// $ZDOTDIR, $XDG_CONFIG_HOME) and the system of p. What is not known is
+// empty; the plan reports it when it needs it.
+func userContext(deps dependencies, p platform.Platform) userconf.Context {
+	getenv := func(key string) string {
+		if deps.getenv == nil {
+			return ""
+		}
+		return deps.getenv(key)
+	}
+	home := getenv("HOME")
+	if filepath.IsAbs(home) {
+		home = filepath.Clean(home)
+	}
+	var host, name string
+	if deps.hostname != nil {
+		if h, err := deps.hostname(); err == nil {
+			host = h
+		}
+	}
+	if deps.userName != nil {
+		name = deps.userName()
+	}
+	uid := -1
+	if deps.euid != nil {
+		uid = deps.euid()
+	}
+	return userconf.Context{
+		Templates: manifest.TemplateValues{HostName: host, UserName: name, UserHome: home, OS: p.OS, Arch: p.Arch},
+		Home:      home,
+		UID:       uid,
+		Rc: rcblock.Env{
+			Home: home, XDGConfigHome: getenv("XDG_CONFIG_HOME"), Shell: getenv("SHELL"), ZDotDir: getenv("ZDOTDIR"),
+		},
+		GOOS: p.OS,
+	}
 }
 
 // reportProblems writes the problems of a plan to errOut, followed by how
@@ -187,11 +262,12 @@ func reportProblems(errOut *lineWriter, problems manifest.Issues) (hasErrors boo
 // the manifest, versions from the package manager, the rest from the
 // catalog and the machine. verify tells whether the packages were meant to
 // be checked; applying is true for unpack, which applies the plan, and
-// false for plan, which only shows it.
-func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, applying bool) {
+// false for plan, which only shows it; prompt says whether the secrets of
+// env_vars will be asked.
+func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, applying bool, prompt secretPrompt) {
 	out.printf("%s\n", termsafe.Escape(planHeader(p)))
-	if !pl.HasSteps() {
-		out.printf("\nNothing to install.\n")
+	if !pl.HasChanges() {
+		out.printf("\nNothing to change.\n")
 	}
 	if len(pl.Repos) > 0 {
 		out.printf("\nRepositories to add (sudo):\n")
@@ -227,6 +303,8 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 			out.printf("  %s\n", termsafe.Escape(id))
 		}
 	}
+	printFolders(out, pl.Folders)
+	printEnv(out, pl.Env, prompt)
 	if len(pl.Hooks) > 0 {
 		out.printf("\nHooks (hooks.post_unpack), shown as written; unpack asks a separate confirmation, " +
 			"or needs --allow-hooks without a terminal, before running them:\n")
@@ -237,9 +315,9 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 	if len(pl.NotPlanned) > 0 {
 		sections := termsafe.Escape(strings.Join(pl.NotPlanned, ", "))
 		if applying {
-			out.printf("\nNot applied yet: %s. This version of unpack only handles tools and hooks.\n", sections)
+			out.printf("\nNot applied yet: %s. This version of unpack only handles tools, folders, env_vars and hooks.\n", sections)
 		} else {
-			out.printf("\nNot planned yet: %s. This version of plan only handles tools and hooks.\n", sections)
+			out.printf("\nNot planned yet: %s. This version of plan only handles tools, folders, env_vars and hooks.\n", sections)
 		}
 	}
 	if len(pl.Packages) > 0 && !pl.Checked {

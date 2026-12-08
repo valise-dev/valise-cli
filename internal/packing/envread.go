@@ -1,7 +1,6 @@
 package packing
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -9,8 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/valise-dev/valise-cli/internal/manifest"
-	"github.com/valise-dev/valise-cli/internal/shellquote"
+	"github.com/valise-dev/valise-cli/internal/rcblock"
 )
 
 // KnownEnvVars are the only variables of the process environment that
@@ -56,24 +54,14 @@ func IsSecretName(name string) bool {
 		slices.ContainsFunc(secretNameSuffixes, func(s string) bool { return strings.HasSuffix(up, s) })
 }
 
-// The lines that open and close the block of an rc file that valise
-// manages.
-const (
-	BlockStart = "# >>> valise >>>"
-	BlockEnd   = "# <<< valise <<<"
-)
-
-// MaxRCSize is the largest rc file pack reads, in bytes.
-const MaxRCSize = 1 << 20
-
-// errRCTooLarge is returned for an rc file larger than MaxRCSize.
-var errRCTooLarge = fmt.Errorf("larger than %d bytes", MaxRCSize)
+// errRCTooLarge is returned for an rc file larger than rcblock.MaxSize.
+var errRCTooLarge = fmt.Errorf("larger than %d bytes", rcblock.MaxSize)
 
 // ReadEnvVars returns the variables pack proposes for [env_vars], as read:
 //
 //   - from environ, the process environment, only the names of
 //     KnownEnvVars, and only those that are not empty;
-//   - from the valise block (BlockStart … BlockEnd) of the rc file of the
+//   - from the valise block (rcblock.Start … rcblock.End) of the rc file of the
 //     login shell in env.Shell: ~/.bashrc for bash, $ZDOTDIR/.zshrc (or
 //     ~/.zshrc) for zsh, $XDG_CONFIG_HOME/fish/config.fish (or
 //     ~/.config/fish/config.fish) for fish. A value of the block wins
@@ -93,11 +81,11 @@ func ReadEnvVars(fsys fs.FS, env Env, environ map[string]string) (map[string]str
 			vars[name] = v
 		}
 	}
-	rc, fish := rcFile(env)
-	if fsys == nil || rc == "" {
+	rc, syn, ok := rcblock.Locate(rcblock.Env(env))
+	if fsys == nil || !ok {
 		return vars, nil
 	}
-	data, found, err := readRegular(fsys, rc, MaxRCSize, errRCTooLarge)
+	data, found, err := readRegular(fsys, rc, rcblock.MaxSize, errRCTooLarge)
 	shown := reader{home: path.Clean(env.Home)}.shown(rc)
 	switch {
 	case err != nil:
@@ -105,14 +93,19 @@ func ReadEnvVars(fsys fs.FS, env Env, environ map[string]string) (map[string]str
 	case !found:
 		return vars, nil
 	}
-	block, notes := parseBlock(string(data), fish)
-	for i := range notes {
-		notes[i].Text = shown + ": " + notes[i].Text
+	parsed, texts := rcblock.Parse(string(data), syn)
+	block := parsed.Vars
+	notes := make([]Note, 0, len(texts)+1)
+	for _, text := range texts {
+		notes = append(notes, Note{"env", shown + ": " + text})
 	}
 	if len(block) > 0 {
 		notes = append(notes, Note{"env", fmt.Sprintf("%s: valise block read (%s)", shown, shownNames(block))})
 	}
 	maps.Copy(vars, block)
+	if len(notes) == 0 {
+		return vars, nil
+	}
 	return vars, notes
 }
 
@@ -133,97 +126,4 @@ func shownNames(vars map[string]string) string {
 		names = append(names, fmt.Sprintf("%d name hidden: it looks like a secret", hidden))
 	}
 	return strings.Join(names, ", ")
-}
-
-// rcFile returns the absolute path of the rc file of the login shell in
-// env, and whether it is fish; empty when the shell or the home directory
-// is not known.
-func rcFile(env Env) (file string, fish bool) {
-	if env.Home == "" || !path.IsAbs(env.Home) {
-		return "", false
-	}
-	home := path.Clean(env.Home)
-	switch path.Base(env.Shell) {
-	case "bash":
-		return path.Join(home, ".bashrc"), false
-	case "zsh":
-		dir := home
-		if env.ZDotDir != "" && path.IsAbs(env.ZDotDir) {
-			dir = path.Clean(env.ZDotDir)
-		}
-		return path.Join(dir, ".zshrc"), false
-	case "fish":
-		config := path.Join(home, ".config")
-		if env.XDGConfigHome != "" && path.IsAbs(env.XDGConfigHome) {
-			config = path.Clean(env.XDGConfigHome)
-		}
-		return path.Join(config, "fish", "config.fish"), true
-	}
-	return "", false
-}
-
-// errNotUnderstood is a line of the block that is not one valise writes.
-var errNotUnderstood = errors.New("not understood")
-
-// parseBlock returns the variables of the first valise block of rc, the
-// later of two with the same name winning, and notes about the lines it
-// skipped, numbered from 1 for the first line inside the block.
-func parseBlock(rc string, fish bool) (map[string]string, []Note) {
-	lines := strings.Split(strings.ReplaceAll(rc, "\r\n", "\n"), "\n")
-	start := slices.IndexFunc(lines, func(l string) bool { return strings.TrimSpace(l) == BlockStart })
-	if start < 0 {
-		return nil, nil
-	}
-	vars := map[string]string{}
-	var notes []Note
-	for i, line := range lines[start+1:] {
-		line = strings.TrimSpace(line)
-		switch {
-		case line == BlockEnd:
-			if slices.ContainsFunc(lines[start+i+2:], func(l string) bool { return strings.TrimSpace(l) == BlockStart }) {
-				notes = append(notes, Note{"env", "more than one valise block; only the first is read"})
-			}
-			return vars, notes
-		case line == "" || (strings.HasPrefix(line, "#") && line != BlockStart):
-			continue
-		}
-		name, value, err := parseLine(line, fish)
-		if err != nil {
-			notes = append(notes, Note{"env", fmt.Sprintf("line %d of the valise block not understood; skipped", i+1)})
-			continue
-		}
-		vars[name] = value
-	}
-	return nil, []Note{{"env", "the valise block has no end line (" + BlockEnd + "); not read"}}
-}
-
-// parseLine returns the variable a line of the block sets: export
-// NAME='value' for sh, set -gx NAME 'value' for fish.
-func parseLine(line string, fish bool) (name, value string, err error) {
-	var word string
-	if fish {
-		rest, ok := strings.CutPrefix(line, "set -gx ")
-		if !ok {
-			return "", "", errNotUnderstood
-		}
-		name, word, ok = strings.Cut(rest, " ")
-		if !ok {
-			return "", "", errNotUnderstood
-		}
-		value, err = shellquote.UnquoteFish(word)
-	} else {
-		rest, ok := strings.CutPrefix(line, "export ")
-		if !ok {
-			return "", "", errNotUnderstood
-		}
-		name, word, ok = strings.Cut(rest, "=")
-		if !ok {
-			return "", "", errNotUnderstood
-		}
-		value, err = shellquote.Unquote(word)
-	}
-	if err != nil || !manifest.EnvNamePattern.MatchString(name) {
-		return "", "", errNotUnderstood
-	}
-	return name, value, nil
 }
