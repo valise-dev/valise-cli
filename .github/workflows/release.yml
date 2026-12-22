@@ -98,7 +98,7 @@ jobs:
       # (MISE_LOCKED). No cache: tools are downloaded fresh. No shims: the
       # tools reach PATH directly, so the mise.toml of the tag worktree is
       # never read.
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.11.10
           sha256: b603a4f48563fc379a794d9ea2cf9f709ed276c9141068604cb0c59fa3e674a9
@@ -134,7 +134,7 @@ jobs:
 
       # The write token is not given to mise: every download comes from the
       # URLs in mise.lock and needs no GitHub API token.
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.11.10
           sha256: b603a4f48563fc379a794d9ea2cf9f709ed276c9141068604cb0c59fa3e674a9
