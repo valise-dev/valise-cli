@@ -60,6 +60,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   confirmation, or `--allow-risky-env` without a terminal. See
   [ADR 0005](docs/adr/0005-unpack-user-configuration.md).
 
+### Security
+
+- Built with Go 1.27.5, which fixes vulnerabilities in the standard
+  library that the binary reaches: `net/http` and HTTP/2 (GO-2026-7049,
+  GO-2026-7051, GO-2026-7052), used to download the signing keys of
+  third-party repositories, and `encoding/json` (GO-2026-7038), used to
+  read `brew services`. Releases up to 0.3.0 were built with Go 1.27.4.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

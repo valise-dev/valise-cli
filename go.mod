@@ -2,7 +2,7 @@ module github.com/valise-dev/valise-cli
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
