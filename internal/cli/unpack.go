@@ -37,6 +37,10 @@ type unpackOptions struct {
 	// terminal (--allow-risky-env). In a terminal, they are always
 	// confirmed.
 	allowRiskyEnv bool
+	// allowDotfilesClone clones an https:// dotfiles source when stdin is
+	// not a terminal (--allow-dotfiles-clone). In a terminal, the clone
+	// is always confirmed.
+	allowDotfilesClone bool
 }
 
 func newUnpackCommand(global *globalOptions, deps dependencies) *cobra.Command {
@@ -121,9 +125,28 @@ must still be listed there (for a shell [tools] installs, its path is
 taken from there now), else unpack stops before it. Log out and back in
 for the new login shell to take effect.
 
-Folders, environment variables and the values of [git] are applied, in
-this order, after the steps (and after sudo -k), as your user and never
-with sudo, as the plan shows them. Each folder is resolved and checked again, then created
+Dotfiles, folders, environment variables and the values of [git] are
+applied, in this order, after the steps (and after sudo -k), as your
+user and never with sudo, as the plan shows them.
+
+Dotfiles: when the source is an https:// URL not cloned yet, unpack
+first asks "Clone this repository?", a question --yes does not skip;
+without a terminal it clones only with --allow-dotfiles-clone, else it
+leaves the dotfiles out with a warning and goes on. git, from the system
+directories only, clones into a new directory next to ~/.dotfiles (mode
+0700), with a fixed environment (the GIT_ variables of yours dropped, no
+system configuration, no prompt, no credential helper) and only the
+https protocol; the clone is renamed to ~/.dotfiles once its origin is
+checked, and removed when git fails or is interrupted. A private
+repository fails: clone it yourself and set source to its path. The
+dotfiles, folders, env_vars and git are then planned again and shown;
+in a terminal, without --yes, unpack asks again before placing them.
+Each dotfile is checked again before it is written: a file that changed
+since the plan is left alone, with an error. A file it replaces is
+moved to ~/.local/state/valise/backup/<timestamp>/ first; a link is
+written under a temporary name and renamed into place, a copy written
+atomically. When a dotfile cannot be placed, the others still are, and
+unpack stops before the folders and the hooks. Each folder is resolved and checked again, then created
 (mkdir -p) when it does not exist; when one cannot be created, unpack
 stops before the variables and the hooks. The variables replace the
 valise block of the rc file of your login shell, or add it at the end;
@@ -162,10 +185,11 @@ each question, what was typed ahead in the terminal is discarded.
 unpack refuses, before changing anything, when it runs as root, when
 valise.toml is invalid, when the plan has errors, when sudo or a program
 it runs fails the checks above and, when the plan changes anything
-(steps, a folder to create, the rc file or the git configuration file),
+(steps, a clone or a dotfile, a folder to create, the rc file or the git
+configuration file),
 when standard input is not a terminal and --yes is not given. Sections
-other than tools, shell, git, folders, env_vars and hooks are not
-applied yet.
+other than tools, shell, git, folders, env_vars, dotfiles and hooks are
+not applied yet.
 
 Ctrl-C (SIGINT) or SIGTERM: at a question, it cancels and nothing more
 is changed (at the questions about the variables, the rc file is not
@@ -182,15 +206,17 @@ accepted but not used yet.
 
 Exit status is 0 when the plan was applied or the confirmation declined,
 3 when the plan has errors (also when a package of a new repository is
-not offered after adding it), 2 when valise.toml is invalid, 130 after
-Ctrl-C (SIGINT), 143 after SIGTERM and 1 when a step, the login shell, a
-folder, the rc file, the git configuration file or a hook fails or
-unpack cannot run.`,
+not offered after adding it, or the plan made again after the clone of
+the dotfiles has errors), 2 when valise.toml is invalid, 130 after
+Ctrl-C (SIGINT), 143 after SIGTERM and 1 when a step, the login shell,
+the clone, a dotfile, a folder, the rc file, the git configuration file
+or a hook fails or unpack cannot run.`,
 		Example: `  valise unpack
   valise unpack -f path/to/valise.toml
   valise unpack --yes                  # in a script: hooks are skipped
   valise unpack --yes --allow-hooks    # in a script, hooks included
-  valise unpack --yes --allow-risky-env  # in a script, risky env_vars included`,
+  valise unpack --yes --allow-risky-env  # in a script, risky env_vars included
+  valise unpack --yes --allow-dotfiles-clone  # in a script, https dotfiles cloned`,
 		GroupID: groupCore,
 		Args:    usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -203,6 +229,8 @@ unpack cannot run.`,
 		"run the hooks when standard input is not a terminal (in a terminal they are always confirmed)")
 	cmd.Flags().BoolVar(&opts.allowRiskyEnv, "allow-risky-env", false,
 		"write the risky env_vars when standard input is not a terminal (in a terminal they are always confirmed)")
+	cmd.Flags().BoolVar(&opts.allowDotfilesClone, "allow-dotfiles-clone", false,
+		"clone an https:// dotfiles source when standard input is not a terminal (in a terminal the clone is always confirmed)")
 	cmd.Flags().BoolVar(&noVerify, "no-verify", false, "do not check packages and versions with the package manager")
 	// The value must be apply, manual or keep; it is validated with the
 	// security checkpoint (milestone 5). unpack does not use it yet.
@@ -303,6 +331,10 @@ type step struct {
 
 // errInterrupted means a signal arrived while unpack waited for an answer.
 var errInterrupted = errors.New("interrupted")
+
+// errCancelled means the user declined, after the clone of the dotfiles,
+// the plan made again: unpack stops there, with no error and no hook run.
+var errCancelled = errors.New("cancelled")
 
 func (u *unpacker) run(path string) error {
 	planned, err := u.prepare(path)
@@ -406,6 +438,9 @@ func (u *unpacker) apply() (applied bool, err error) {
 		}
 	}
 	if err := u.applyUserConfig(); err != nil {
+		if errors.Is(err, errCancelled) {
+			return false, u.writeErr()
+		}
 		return false, err
 	}
 	u.out.printf("\nPlan applied.\n")
@@ -1333,11 +1368,23 @@ func (u *unpacker) exec(name string, args ...string) error {
 // the programs it started. SIGINT is not: Ctrl-C reaches the program from
 // the terminal.
 func (u *unpacker) execWith(stdin io.Reader, name string, args ...string) error {
+	return u.execEnv(stdin, nil, name, args...)
+}
+
+// execEnv runs the program as execWith does, with env as its whole
+// environment; a nil env inherits the environment of valise.
+func (u *unpacker) execEnv(stdin io.Reader, env []string, name string, args ...string) error {
 	u.sudoDropped = false
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	run := func() error {
+		if env == nil {
+			return u.deps.runner.Run(ctx, stdin, u.stdout, u.stderr, name, args...)
+		}
+		return u.deps.runner.RunEnv(ctx, env, stdin, u.stdout, u.stderr, name, args...)
+	}
 	if u.signals == nil {
-		return u.deps.runner.Run(ctx, stdin, u.stdout, u.stderr, name, args...)
+		return run()
 	}
 	// watch receives the signals while the program runs; it ends after it.
 	done := make(chan struct{})
@@ -1360,7 +1407,7 @@ func (u *unpacker) execWith(stdin io.Reader, name string, args ...string) error 
 			}
 		}
 	})
-	err := u.deps.runner.Run(ctx, stdin, u.stdout, u.stderr, name, args...)
+	err := run()
 	close(done)
 	watch.Wait()
 	if u.caught == nil {

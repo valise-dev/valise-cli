@@ -1,0 +1,10 @@
+# Dotfiles linked from a tree in the home directory, and a variable whose
+# block lands in the rc file the dotfiles link: in the dotfiles tree.
+[valise]
+schema = 1
+
+[dotfiles]
+source = "~/dots"
+
+[env_vars]
+EDITOR = "nano"

@@ -240,6 +240,7 @@ func TestBuildEmbedded(t *testing.T) {
 				Shell:    &manifest.Shell{},
 				Folders:  map[string]string{"code": "~/code"},
 				EnvVars:  map[string]string{"EDITOR": "vim"},
+				Dotfiles: &manifest.Dotfiles{},
 				Firewall: &manifest.Firewall{},
 				Network:  &manifest.Network{},
 			},

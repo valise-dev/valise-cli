@@ -1,8 +1,13 @@
 package userconf_test
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"path"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/valise-dev/valise-cli/internal/manifest"
@@ -19,6 +24,8 @@ type node struct {
 	uid  uint32
 	// size, when not zero, replaces the length of data.
 	size int64
+	// mtime is the modification time, in nanoseconds since 1970.
+	mtime int64
 }
 
 func dir() node                             { return node{mode: fs.ModeDir | 0o755, uid: uid} }
@@ -39,6 +46,12 @@ type fakeFS struct {
 	mkdirs []string
 	// writeErr fails every write.
 	writeErr error
+	// ops records the changes of the Dotfiles writer, such as
+	// "symlink /src -> /home/jane/.bashrc".
+	ops []string
+	// failOp fails the change of the Dotfiles writer whose record starts
+	// with it.
+	failOp string
 }
 
 func newFS(nodes map[string]node) *fakeFS {
@@ -67,10 +80,10 @@ func (i fakeInfo) Size() int64 {
 	}
 	return int64(len(i.n.data))
 }
-func (i fakeInfo) Mode() fs.FileMode { return i.n.mode }
-func (fakeInfo) ModTime() time.Time  { return time.Time{} }
-func (i fakeInfo) IsDir() bool       { return i.n.mode.IsDir() }
-func (i fakeInfo) Sys() any          { return i.n }
+func (i fakeInfo) Mode() fs.FileMode  { return i.n.mode }
+func (i fakeInfo) ModTime() time.Time { return time.Unix(0, i.n.mtime) }
+func (i fakeInfo) IsDir() bool        { return i.n.mode.IsDir() }
+func (i fakeInfo) Sys() any           { return i.n }
 
 func (f *fakeFS) Lstat(p string) (fs.FileInfo, error) {
 	n, ok := f.nodes[p]
@@ -120,6 +133,108 @@ func (f *fakeFS) WriteFileAtomic(p string, data []byte, mode fs.FileMode) error 
 	}
 	f.written[p] = mode
 	f.nodes[p] = node{mode: mode, data: string(data), uid: uid}
+	return nil
+}
+
+// errFake is the error of an operation failOp fails.
+var errFake = errors.New("fake failure")
+
+// record records the change op, or fails it.
+func (f *fakeFS) record(op string) error {
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	if f.failOp != "" && strings.HasPrefix(op, f.failOp) {
+		return errFake
+	}
+	f.ops = append(f.ops, op)
+	return nil
+}
+
+func (f *fakeFS) ReadDir(p string, n int) ([]string, error) {
+	nd, ok := f.nodes[p]
+	if !ok || !nd.mode.IsDir() {
+		return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrInvalid}
+	}
+	var names []string
+	for _, q := range slices.Sorted(maps.Keys(f.nodes)) {
+		if q != "/" && path.Dir(q) == p && len(names) < n {
+			names = append(names, path.Base(q))
+		}
+	}
+	return names, nil
+}
+
+func (f *fakeFS) Symlink(target, p string) error {
+	if n, ok := f.nodes[p]; ok && n.mode.IsDir() {
+		return &fs.PathError{Op: "rename", Path: p, Err: fs.ErrExist}
+	}
+	if err := f.record(fmt.Sprintf("symlink %s -> %s", p, target)); err != nil {
+		return err
+	}
+	f.nodes[p] = link(target)
+	return nil
+}
+
+func (f *fakeFS) Rename(oldpath, newpath string) error {
+	if _, ok := f.nodes[oldpath]; !ok {
+		return &fs.PathError{Op: "rename", Path: oldpath, Err: fs.ErrNotExist}
+	}
+	if err := f.record(fmt.Sprintf("rename %s -> %s", oldpath, newpath)); err != nil {
+		return err
+	}
+	for _, q := range slices.Sorted(maps.Keys(f.nodes)) {
+		if q == oldpath || strings.HasPrefix(q, oldpath+"/") {
+			f.nodes[newpath+q[len(oldpath):]] = f.nodes[q]
+			delete(f.nodes, q)
+		}
+	}
+	return nil
+}
+
+func (f *fakeFS) CopyFileAtomic(src, p string, mode fs.FileMode, maxSize int64) error {
+	n, ok := f.nodes[src]
+	if !ok || !n.mode.IsRegular() || int64(len(n.data)) > maxSize {
+		return &fs.PathError{Op: "open", Path: src, Err: fs.ErrInvalid}
+	}
+	if err := f.record(fmt.Sprintf("copy %s -> %s %v", src, p, mode)); err != nil {
+		return err
+	}
+	f.nodes[p] = node{mode: mode, data: n.data, uid: uid}
+	return nil
+}
+
+func (f *fakeFS) MkdirTemp(dir, pattern string) (string, error) {
+	p := path.Join(dir, strings.Replace(pattern, "*", "1", 1))
+	if err := f.record("mkdirtemp " + p); err != nil {
+		return "", err
+	}
+	f.nodes[p] = node{mode: fs.ModeDir | 0o700, uid: uid}
+	return p, nil
+}
+
+func (f *fakeFS) RemoveAll(p string) error {
+	if err := f.record("removeall " + p); err != nil {
+		return err
+	}
+	for q := range f.nodes {
+		if q == p || strings.HasPrefix(q, p+"/") {
+			delete(f.nodes, q)
+		}
+	}
+	return nil
+}
+
+func (f *fakeFS) Chmod(p string, mode fs.FileMode) error {
+	n, ok := f.nodes[p]
+	if !ok || n.mode.Type() != mode.Type() || (!mode.IsDir() && !mode.IsRegular()) {
+		return &fs.PathError{Op: "open", Path: p, Err: fs.ErrInvalid}
+	}
+	if err := f.record(fmt.Sprintf("chmod %s %04o", p, uint32(mode.Perm()))); err != nil {
+		return err
+	}
+	n.mode = mode
+	f.nodes[p] = n
 	return nil
 }
 

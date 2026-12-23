@@ -213,7 +213,7 @@ func withNames(cmd, names []string) []string {
 
 // planned are the sections, other than [valise], [envs], [tools] and
 // [hooks], that the plan handles; see Configure.
-var planned = []string{"shell", "git", "folders", "env_vars"}
+var planned = []string{"shell", "git", "folders", "env_vars", "dotfiles"}
 
 // notPlanned returns the sections of m that the plan does not handle yet,
 // in the order of the schema.

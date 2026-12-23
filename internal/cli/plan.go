@@ -37,7 +37,9 @@ after them, the repositories already configured on this machine, which
 are not added again, the commands that install the packages, the
 services to enable, the tools skipped because their platforms leave out
 this system, the login shell of [shell] and the usermod command that
-changes it, the folders of [folders] (to create, or already present),
+changes it, the dotfiles of [dotfiles] (the clone, the links or copies
+to write, the files they replace and where those are moved, how many are
+already in place), the folders of [folders] (to create, or already present),
 the lines of the valise block that [env_vars] writes to the rc file of
 your login shell, with the risky variables apart, the values of [git]
 with the ones they replace, the hooks exactly as written (unpack asks a
@@ -65,6 +67,30 @@ The file must be a regular file of yours inside your home directory,
 once its links are resolved, that git can read and that sets each of
 these values at most once; otherwise the plan has an error. Files it
 includes ([include], [includeIf]) are not read: the plan warns.
+
+[dotfiles] mirrors the dotfiles tree into your home directory, file by
+file: every regular file under a top-level entry whose name starts with
+"." (but .git, .github, .gitignore, .gitmodules and .gitattributes) goes
+to ~/<its path in the tree>, as a symbolic link to it (mode = "symlink",
+the default) or as a copy (mode = "copy"); the directories on the way
+are created, never replaced by a link. A file already there that is not
+that link or copy is moved first to
+~/.local/state/valise/backup/<timestamp>/<path> (directories 0700). The
+source is a path (relative to valise.toml, absolute, or ~/path), or an
+https:// URL without credentials, cloned into ~/.dotfiles by the git of
+the system directories (or, when [tools] installs it, after the
+packages): only public repositories clone, with no credential helper, no
+prompt, no hooks and no submodules. An existing ~/.dotfiles must be a
+clone of that URL, used as it is. A git@ address is a warning: clone it
+yourself and set source to its path. The tree must be yours or root's,
+the files placed must resolve inside your home directory, and limits
+apply (32 levels, 10000 entries, 16 MiB per copied file). Folders,
+[env_vars] and [git] are planned against the files as the dotfiles leave
+them: in symlink mode, the rc file or git configuration they link is
+written in the dotfiles tree, and the plan says so; with a tree outside
+your home directory, valise refuses to write those files. When the
+dotfiles are cloned first, folders, env_vars and git are planned again
+after the clone.
 
 Folders and environment variables are written as your user, never with
 sudo. ~ and the templates ({{ user.home }}, {{ user.name }},
@@ -160,9 +186,24 @@ type planned struct {
 	platform platform.Platform
 	plan     plan.Plan
 	problems manifest.Issues
-	// user is the user and machine the shell, git, folders and env_vars
-	// of the plan are for; the zero value when the manifest has none.
+	// user is the user and machine the shell, git, folders, env_vars and
+	// dotfiles of the plan are for; the zero value when the manifest has
+	// none.
 	user userconf.Context
+	// manifest is the manifest planned, for planning its sections again
+	// after the clone of the dotfiles.
+	manifest *manifest.Manifest
+}
+
+// manifestDir returns the absolute directory of the manifest at path,
+// which a relative dotfiles source starts from; empty when it cannot be
+// known.
+func manifestDir(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(abs)
 }
 
 // makePlan loads the manifest at path and builds its plan for the machine
@@ -212,14 +253,15 @@ func makePlan(path string, verify bool, unsupported string, deps dependencies, e
 		problems = append(problems, checkProblems...)
 		pl = pl.WithoutConfiguredRepos()
 	}
-	result := planned{platform: p, plan: pl, problems: problems}
-	if len(m.Folders) > 0 || len(m.EnvVars) > 0 || m.Shell != nil || m.Git != nil {
+	result := planned{platform: p, plan: pl, problems: problems, manifest: m}
+	if len(m.Folders) > 0 || len(m.EnvVars) > 0 || m.Shell != nil || m.Git != nil || m.Dotfiles != nil {
 		if deps.userMachine == nil {
 			return planned{}, errors.New("cannot read the files of your account")
 		}
 		result.user = userContext(deps, p)
+		result.user.ManifestDir = manifestDir(path)
 		var userProblems manifest.Issues
-		result.plan, userProblems = plan.Configure(result.plan, m, result.user, deps.userMachine)
+		result.plan, userProblems = plan.Configure(result.plan, m, result.user, deps.userMachine, deps.runner)
 		result.problems = append(result.problems, userProblems...)
 	}
 	return result, nil
@@ -328,9 +370,12 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 		}
 	}
 	printShell(out, pl.Shell)
+	printDotfiles(out, pl)
 	printFolders(out, pl.Folders)
 	printEnv(out, pl.Env, prompt)
+	printAfterClone(out, pl, pl.Env != nil && pl.Env.Target != "")
 	printGit(out, pl.Git)
+	printAfterClone(out, pl, pl.Git != nil && pl.Git.Target != "")
 	if len(pl.Hooks) > 0 {
 		out.printf("\nHooks (hooks.post_unpack), shown as written; unpack asks a separate confirmation, " +
 			"or needs --allow-hooks without a terminal, before running them:\n")
@@ -341,9 +386,9 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 	if len(pl.NotPlanned) > 0 {
 		sections := termsafe.Escape(strings.Join(pl.NotPlanned, ", "))
 		if applying {
-			out.printf("\nNot applied yet: %s. This version of unpack only handles tools, shell, git, folders, env_vars and hooks.\n", sections)
+			out.printf("\nNot applied yet: %s. This version of unpack only handles tools, shell, git, folders, env_vars, dotfiles and hooks.\n", sections)
 		} else {
-			out.printf("\nNot planned yet: %s. This version of plan only handles tools, shell, git, folders, env_vars and hooks.\n", sections)
+			out.printf("\nNot planned yet: %s. This version of plan only handles tools, shell, git, folders, env_vars, dotfiles and hooks.\n", sections)
 		}
 	}
 	if len(pl.Packages) > 0 && !pl.Checked {

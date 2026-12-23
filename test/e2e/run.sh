@@ -509,6 +509,107 @@ gitshell_suite() {
 	run_env=()
 }
 
+# dotfiles_suite places [dotfiles] from a tree in the home directory as
+# fresh users, without sudo: plan and unpack --yes in symlink mode (a
+# ~/.bashrc of the user backed up, the env_vars block written into the
+# dotfiles tree through the link), a re-run that writes nothing, then copy
+# mode as another user, whose tree others can then write. The clone of an
+# https:// source is not tested here: it needs a remote repository
+# (file:// is refused by design).
+dotfiles_suite() {
+	local user home
+	# as_user runs valise as $user, from its home directory.
+	as_user() {
+		code=0
+		docker exec --interactive --env HOME="$home" --env SHELL=/bin/bash --user "$user" --workdir "$home" \
+			"$container" valise "$@" </dev/null >"$output" 2>&1 || code=$?
+	}
+	# df_sh runs a shell script as $user, its output in $output.
+	df_sh() {
+		docker exec --user "$user" --env HOME="$home" "$container" bash -c "$1" >"$output" 2>&1 ||
+			problems+=("script failed: $1")
+	}
+	# new_user creates $1 with the dotfiles tree in ~/dots, a .gitignore
+	# there that is not placed, and a ~/.bashrc of its own.
+	new_user() {
+		user=$1
+		home=/home/$user
+		docker exec "$container" useradd --create-home --shell /bin/bash "$user" ||
+			problems+=("cannot create $user")
+		df_sh "cp -R $MANIFESTS/dotfiles ~/dots && printf 'x\n' >~/dots/.gitignore && printf '# mine\n' >~/.bashrc"
+	}
+
+	new_user dfsym
+	start "plan: dotfiles linked, ~/.bashrc replaced, env_vars into the tree"
+	as_user plan --no-verify -f "$MANIFESTS/dotfiles-symlink.toml"
+	expect_code 0
+	expect_line "Dotfiles (dotfiles), from ~/dots, symlink mode, placed as your user, without sudo:"
+	expect_line "  link  ~/.config/valise-e2e/settings -> ~/dots/.config/valise-e2e/settings"
+	expect_line "  link  ~/.bashrc -> ~/dots/.bashrc (replaces the file there)"
+	expect_line "  The files replaced are moved first to ~/.local/state/valise/backup/<timestamp>/ (mode 0700)"
+	expect_line "  Note: env_vars writes into the dotfiles repository: ~/.bashrc is ~/dots/.bashrc."
+	expect_absent ".gitignore" "the .gitignore of the tree"
+	expect_absent "README.md" "the README.md of the tree"
+	finish
+
+	start "unpack --yes: links written, ~/.bashrc backed up, block in the tree"
+	as_user unpack --yes --no-verify -f "$MANIFESTS/dotfiles-symlink.toml"
+	expect_code 0
+	expect_line "==> back up ~/.bashrc to ~/.local/state/valise/backup/"
+	expect_line "==> link ~/.bashrc -> ~/dots/.bashrc"
+	expect_line "==> link ~/.config/valise-e2e/settings -> ~/dots/.config/valise-e2e/settings"
+	expect_line "==> write the valise block of ~/.bashrc"
+	expect_line "Plan applied."
+	df_sh "readlink ~/.bashrc; readlink ~/.config/valise-e2e/settings; test -L ~/.config || echo config-is-dir;
+		test -e ~/.gitignore || echo no-gitignore; grep -c \"^export EDITOR='nano'\$\" ~/dots/.bashrc;
+		cat ~/.local/state/valise/backup/*/.bashrc; stat -c 'backup-%a' ~/.local/state/valise/backup/*/"
+	expect_line "$home/dots/.bashrc"
+	expect_line "$home/dots/.config/valise-e2e/settings"
+	expect_line "config-is-dir"
+	expect_line "no-gitignore"
+	expect_line "# mine"
+	expect_line "backup-700"
+	finish
+
+	start "unpack again: nothing written"
+	df_sh "sha256sum ~/dots/.bashrc >/tmp/dfsym-sum"
+	as_user unpack --yes --no-verify -f "$MANIFESTS/dotfiles-symlink.toml"
+	expect_code 0
+	expect_line "  2 files already in place."
+	expect_line "Nothing was changed."
+	df_sh "sha256sum -c /tmp/dfsym-sum; ls ~/.local/state/valise/backup | wc -l"
+	expect_line ": OK"
+	expect_line "1"
+	finish
+
+	new_user dfcopy
+	start "unpack --yes in copy mode: copies, ~/.bashrc backed up"
+	as_user unpack --yes --no-verify -f "$MANIFESTS/dotfiles-copy.toml"
+	expect_code 0
+	expect_line "  copy  ~/.bashrc from ~/dots/.bashrc (mode 0644) (replaces the file there)"
+	expect_line "==> copy ~/dots/.bashrc to ~/.bashrc"
+	expect_line "==> copy ~/dots/.config/valise-e2e/settings to ~/.config/valise-e2e/settings"
+	df_sh "test -L ~/.bashrc || echo not-link; [ \"\$(sha256sum <~/.bashrc)\" = \"\$(sha256sum <~/dots/.bashrc)\" ] && echo same; stat -c 'mode-%a' ~/.bashrc"
+	expect_line "not-link"
+	expect_line "same"
+	expect_line "mode-644"
+	as_user unpack --yes --no-verify -f "$MANIFESTS/dotfiles-copy.toml"
+	expect_code 0
+	expect_line "Nothing was changed."
+	finish
+
+	start "plan: a file others can write skipped, a tree others can write refused"
+	df_sh "chmod g+w ~/dots/.config/valise-e2e/settings"
+	as_user plan --no-verify -f "$MANIFESTS/dotfiles-copy.toml"
+	expect_code 0
+	expect_line "warning: dotfiles: .config/valise-e2e/settings: writable by its group or by others (mode 0664); skipped"
+	df_sh "chmod 0757 ~/dots"
+	as_user plan --no-verify -f "$MANIFESTS/dotfiles-copy.toml"
+	expect_code 3
+	expect_line "error: dotfiles.source: the dotfiles source $home/dots is not safe: $home/dots is writable by its group or by others (mode 0757)"
+	finish
+}
+
 distro_suite() {
 	local happy=$MANIFESTS/happy.toml
 
@@ -595,6 +696,7 @@ distro_suite() {
 	env_suite
 	userconf_suite
 	gitshell_suite
+	dotfiles_suite
 
 	start "unpack: hooks-only file runs its hook as the user"
 	run_as "$E2E_USER" unpack --allow-hooks -f "$MANIFESTS/hooks-only.toml"

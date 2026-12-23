@@ -1,6 +1,6 @@
 # 0006. `[git]` and `[shell]` in `valise plan` and `valise unpack`
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-08
 - Deciders: project maintainer (+ Claude Opus 5.5 as assistant)
 - Related: schema v1 sections 3.4 and 3.5; [ADR 0001](0001-unpack-execution-model.md) (execution model); [ADR 0005](0005-unpack-user-configuration.md) (user configuration); branch `feat/unpack-git-shell`

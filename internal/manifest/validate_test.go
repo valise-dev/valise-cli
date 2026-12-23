@@ -259,12 +259,38 @@ func TestValidateDotfiles(t *testing.T) {
 		{"https", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("https://example.com/jane/dotfiles.git")} }, nil},
 		{"missing source", func(m *Manifest) { m.Dotfiles = &Dotfiles{} }, []string{"dotfiles: missing required key source"}},
 		{"empty source", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr(" ")} }, []string{"dotfiles.source: must not be empty"}},
+		{"leading space", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr(" ~/dotfiles")} },
+			[]string{"dotfiles.source: must not have leading or trailing spaces"}},
+		{"trailing space", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("https://example.com/d.git ")} },
+			[]string{"dotfiles.source: must not have leading or trailing spaces"}},
 		{"option-like source", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("--upload-pack=touch /tmp/x")} },
 			[]string{`dotfiles.source: source must not start with "-"`}},
 		{"git transport source", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("ext::sh -c x")} },
 			[]string{`dotfiles.source: unsupported source "ext::sh -c x"; git transport syntax ("::") is not allowed`}},
 		{"http source", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("http://example.com/d.git")} },
 			[]string{`dotfiles.source: unsupported URL "http://example.com/d.git"; use a path, an https:// URL or a git@ address`}},
+		{"home path", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("~/src/dotfiles")} }, nil},
+		{"absolute path with space", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("/srv/my dotfiles")} }, nil},
+		{"https with space", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("https://example.com/a b.git")} },
+			[]string{`dotfiles.source: URL "https://example.com/a b.git" must not contain white space`}},
+		{"https without host", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("https:///d.git")} },
+			[]string{`dotfiles.source: URL "https:///d.git" has no host`}},
+		{"https with user", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("https://jane@example.com/d.git")} },
+			[]string{"dotfiles.source: " + credentialsMessage}},
+		{"https with token", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("https://jane:token1@example.com/d.git")} },
+			[]string{"dotfiles.source: " + credentialsMessage}},
+		{"https with token and space", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("https://jane:a b@example.com/d.git")} },
+			[]string{"dotfiles.source: " + credentialsMessage}},
+		{"https with slash in password", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("https://jane:pa/ss@example.com/d.git")} },
+			[]string{"dotfiles.source: " + credentialsMessage}},
+		{"https with at in fragment", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("https://example.com/d.git#v@1")} }, nil},
+		{"git ssh with space", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("git@example.com:a b")} },
+			[]string{`dotfiles.source: address "git@example.com:a b" must not contain white space`}},
+		{"git ssh without path", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("git@example.com/jane/d.git")} },
+			[]string{`dotfiles.source: invalid git address "git@example.com/jane/d.git"; use git@host:path`}},
+		{"other user's home", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("~jane/dotfiles")} },
+			[]string{`dotfiles.source: unsupported source "~jane/dotfiles"; ~ stands only for your home directory: ` +
+				`use ~/path, an absolute path or a path relative to valise.toml`}},
 		{"bad mode", func(m *Manifest) { m.Dotfiles = &Dotfiles{Source: ptr("d"), Mode: ptr(DotfilesMode("hardlink"))} },
 			[]string{`dotfiles.mode: invalid value "hardlink"; use "symlink" or "copy"`}},
 	})
@@ -272,6 +298,10 @@ func TestValidateDotfiles(t *testing.T) {
 		t.Errorf("EffectiveMode() default = %q, want symlink", got)
 	}
 }
+
+// credentialsMessage is the error of a dotfiles URL with credentials.
+const credentialsMessage = "URL must not contain credentials (user@ or user:token@ before the host); " +
+	"unpack clones public repositories only: remove them, or clone the repository yourself and set source to its path"
 
 func TestValidatePorts(t *testing.T) {
 	runValidateCases(t, []validateCase{

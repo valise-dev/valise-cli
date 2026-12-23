@@ -45,6 +45,10 @@ func (e *RootProgramNotFoundError) Error() string {
 	return fmt.Sprintf("%s is not in %s", e.Name, strings.Join(rootProgramDirs, ", "))
 }
 
+// Unwrap returns fs.ErrNotExist, so that callers that do not know this
+// type can tell a missing program with errors.Is.
+func (*RootProgramNotFoundError) Unwrap() error { return fs.ErrNotExist }
+
 // LookRootProgram returns the absolute path of the program name for running
 // it as root with sudo. It looks for name only in /usr/sbin, /usr/bin, /sbin
 // and /bin, in this order, and takes the first one that exists. It resolves

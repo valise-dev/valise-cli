@@ -53,6 +53,11 @@ type fakeRunner struct {
 	onDisk map[string][]byte
 	// modes replaces the mode of a destination, a regular file otherwise.
 	modes map[string]fs.FileMode
+	// envs are the environments given to RunEnv, by command line.
+	envs map[string][]string
+	// onRunEnv, when set, runs for each program RunEnv runs, before its
+	// error from fail is returned, as the program would act.
+	onRunEnv func(name string, args []string) error
 }
 
 func (f *fakeRunner) Lstat(path string) (fs.FileInfo, error) {
@@ -105,6 +110,23 @@ func (f *fakeRunner) LookRootProgram(name string) (string, error) {
 		return path, nil
 	}
 	return "", &platform.RootProgramNotFoundError{Name: name}
+}
+
+func (f *fakeRunner) RunEnv(ctx context.Context, env []string, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
+	line := strings.Join(append([]string{name}, args...), " ")
+	if f.envs == nil {
+		f.envs = map[string][]string{}
+	}
+	f.envs[line] = env
+	if f.onRunEnv != nil {
+		if _, ok := f.fail[line]; !ok {
+			if err := f.onRunEnv(name, args); err != nil {
+				f.ran = append(f.ran, line)
+				return err
+			}
+		}
+	}
+	return f.Run(ctx, stdin, stdout, stderr, name, args...)
 }
 
 func (f *fakeRunner) Run(ctx context.Context, stdin io.Reader, stdout, _ io.Writer, name string, args ...string) error {
@@ -224,8 +246,8 @@ func (e unpackEnv) deps() dependencies {
 const unpackManifest = `[valise]
 schema = 1
 
-[dotfiles]
-source = "https://example.com/jane/dotfiles.git"
+[ports]
+listen = [{ port = 8080 }]
 
 [tools]
 git = "latest"
@@ -281,7 +303,7 @@ func TestUnpackOutput(t *testing.T) {
 		"  git config --global init.defaultBranch main",
 		"  echo done",
 		"",
-		"Not applied yet: dotfiles. This version of unpack only handles tools, shell, git, folders, env_vars and hooks.",
+		"Not applied yet: ports. This version of unpack only handles tools, shell, git, folders, env_vars, dotfiles and hooks.",
 		"",
 		"These steps run as root with sudo (/usr/bin/sudo):",
 		"  sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server",

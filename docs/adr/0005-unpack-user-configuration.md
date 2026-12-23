@@ -1,6 +1,6 @@
 # 0005. `[folders]` and `[env_vars]` in `valise plan` and `valise unpack`
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-08
 - Deciders: project maintainer (+ Claude Opus 5.5 as assistant)
 - Related: schema v1 sections 3.6, 3.7, 4 and 5; [ADR 0001](0001-unpack-execution-model.md) (execution model); branch `feat/unpack-env-folders`
