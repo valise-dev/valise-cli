@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
 ### Added
 
 - New `[mise]` section: tools that [mise](https://mise.jdx.dev/)
@@ -63,8 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `valise check` says where a tool installed without mise comes from:
   `found via nvm (...)` instead of `not managed` for a `[tools]` program
   in `PATH` under the directories of a version manager or of an install
-  by hand (a warning, as before), and `missing (requested 22; found via nvm at ...)` for a
-  `[mise]` tool not installed with mise (still a difference, exit `4`).
+  by hand (a warning, as before), and
+  `missing (requested 22; found via nvm at ...)` for a `[mise]` tool not installed with mise (still a difference, exit `4`).
 - Catalog 2026.12.4: `catalog/mise-names.txt`, the curated list of mise
   registry short names (and the programs they put in `PATH`) that `pack`
   looks for as loose programs, checked against the mise registry on
@@ -348,7 +350,8 @@ machine against the file.
 - macOS support is covered by unit tests only, not yet on a real Mac.
 - No prebuilt binaries yet: build from source (see the README).
 
-[Unreleased]: https://github.com/valise-dev/valise-cli/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/valise-dev/valise-cli/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/valise-dev/valise-cli/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/valise-dev/valise-cli/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/valise-dev/valise-cli/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/valise-dev/valise-cli/compare/v0.1.1...v0.2.0
