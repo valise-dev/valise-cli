@@ -247,7 +247,7 @@ func TestCheck(t *testing.T) {
 			wantStdout: []string{
 				"{file} is valid (1 warning)",
 				"",
-				"Not compared yet: firewall. This version of check only compares tools and services.",
+				"Not compared yet: firewall. This version of check only compares tools, services and mise tools.",
 				"",
 				"No tools to compare.",
 			},

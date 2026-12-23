@@ -54,6 +54,9 @@ func (m Manifest) Validate() Issues {
 		v.envs(*m.Envs)
 	}
 	v.tools(m.Tools)
+	if m.Mise != nil {
+		v.mise(*m.Mise, m.Tools)
+	}
 	if m.Shell != nil && m.Shell.Default != nil {
 		oneOf(v, "shell.default", *m.Shell.Default, ShellBash, ShellZsh, ShellFish)
 	}

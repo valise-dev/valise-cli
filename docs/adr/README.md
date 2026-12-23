@@ -9,3 +9,4 @@
 | [0005](0005-unpack-user-configuration.md) | `[folders]` and `[env_vars]` in `valise plan` and `valise unpack` | Accepted | 2026-12-08 |
 | [0006](0006-unpack-git-and-shell.md) | `[git]` and `[shell]` in `valise plan` and `valise unpack` | Accepted | 2026-12-08 |
 | [0007](0007-unpack-dotfiles.md) | `[dotfiles]` in `valise plan` and `valise unpack` | Proposed | 2026-12-22 |
+| [0008](0008-mise-tools.md) | `[mise]`: tools managed by mise in `pack`, `plan`, `unpack` and `check` | Proposed | 2026-12-22 |

@@ -357,7 +357,7 @@ func TestCheckCompare(t *testing.T) {
 				"Services:",
 				"  redis  not running (redis-server: enabled, inactive)",
 				"",
-				"Not compared yet: shell. This version of check only compares tools and services.",
+				"Not compared yet: shell. This version of check only compares tools, services and mise tools.",
 				"",
 				"This machine differs from the file: 2 tools, 1 service.",
 			},

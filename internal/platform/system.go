@@ -156,16 +156,21 @@ func (OSSystem) OutputWith(opts CommandOptions, name string, args ...string) ([]
 // error, the error is an *exec.ExitError; when it ends on its own with
 // status 0, even after SIGTERM, the error is nil.
 func (s OSSystem) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
-	return s.RunEnv(ctx, nil, stdin, stdout, stderr, name, args...)
+	return s.RunEnvDir(ctx, "", nil, stdin, stdout, stderr, name, args...)
 }
 
-// RunEnv runs the program at the absolute path name with args as Run does,
-// with env, "KEY=value" entries, as its whole environment: nothing of the
-// environment of valise is added. A nil env inherits the environment of
-// valise, as Run.
-func (OSSystem) RunEnv(ctx context.Context, env []string, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
+// RunEnvDir runs the program at the absolute path name with args as Run
+// does, in the directory dir, and with env, "KEY=value" entries, as its
+// whole environment: nothing of the environment of valise is added. An
+// empty dir runs it in the current directory of valise, and a nil env
+// inherits the environment of valise, as Run; a dir that is not absolute
+// is an error.
+func (OSSystem) RunEnvDir(ctx context.Context, dir string, env []string, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
 	if !filepath.IsAbs(name) {
 		return fmt.Errorf("run %q: program path must be absolute", name)
+	}
+	if dir != "" && !filepath.IsAbs(dir) {
+		return fmt.Errorf("run %q: directory %q must be absolute", name, dir)
 	}
 	for _, kv := range env {
 		if k, _, ok := strings.Cut(kv, "="); !ok || k == "" {
@@ -177,6 +182,7 @@ func (OSSystem) RunEnv(ctx context.Context, env []string, stdin io.Reader, stdou
 	if env != nil {
 		cmd.Env = env
 	}
+	cmd.Dir = dir
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr

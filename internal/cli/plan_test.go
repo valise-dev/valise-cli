@@ -140,7 +140,7 @@ func TestPlan(t *testing.T) {
 					"or needs --allow-hooks without a terminal, before running them:",
 				"  docker ps --format '{{.Names}}'",
 				"",
-				"Not planned yet: ports. This version of plan only handles tools, shell, git, folders, env_vars, dotfiles and hooks.",
+				"Not planned yet: ports. This version of plan only handles tools, mise, shell, git, folders, env_vars, dotfiles and hooks.",
 				"",
 				"Nothing was changed. Run 'valise unpack' to apply this plan.",
 			},

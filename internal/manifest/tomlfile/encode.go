@@ -14,11 +14,13 @@ import (
 
 // Encode writes m as the content of a valise.toml file: header as comment
 // lines ("# " and the line), then the [valise] section and the [tools]
-// section with one line per tool, sorted by id, then the [shell], [git],
-// [folders], [env_vars] and [dotfiles] sections when m has them, the keys
-// of [folders] and [env_vars] sorted. A tool is written as its
+// section with one line per tool, sorted by id, then the [mise], [shell],
+// [git], [folders], [env_vars] and [dotfiles] sections when m has them, the
+// keys of [folders] and [env_vars] sorted. A tool is written as its
 // version string (node = "22"), or as an inline table when it has a
 // service or platforms (redis = { version = "latest", service = true }).
+// [mise] is written as a [mise.tools] table with one line per tool, sorted
+// by name (node = "lts"), and left out when it has no tool.
 //
 // Only what valise pack captures is supported: a manifest with other
 // sections is an error, and so is a header line or a value with control
@@ -28,8 +30,8 @@ func Encode(m *manifest.Manifest, header []string) ([]byte, error) {
 		return nil, errors.New("encode manifest: no [valise] section")
 	}
 	if m.Envs != nil || m.Ports != nil || m.Firewall != nil || m.Network != nil || m.Hooks != nil {
-		return nil, errors.New("encode manifest: only the [valise], [tools], [shell], [git], [folders], [env_vars] " +
-			"and [dotfiles] sections are supported")
+		return nil, errors.New("encode manifest: only the [valise], [tools], [mise], [shell], [git], [folders], " +
+			"[env_vars] and [dotfiles] sections are supported")
 	}
 	for name := range m.EnvVars {
 		if !manifest.EnvNamePattern.MatchString(name) {
@@ -70,6 +72,9 @@ func Encode(m *manifest.Manifest, header []string) ([]byte, error) {
 			return nil, err
 		}
 		b.WriteString(line + "\n")
+	}
+	if err := writeMise(&b, m.Mise); err != nil {
+		return nil, err
 	}
 	if err := writeIdentity(&b, m); err != nil {
 		return nil, err
@@ -138,6 +143,22 @@ func writeIdentity(b *bytes.Buffer, m *manifest.Manifest) error {
 			}
 		}
 	}
+	return nil
+}
+
+// writeMise writes the [mise] section, unless m is nil or has no tool.
+func writeMise(b *bytes.Buffer, m *manifest.Mise) error {
+	if m == nil || len(m.Tools) == 0 {
+		return nil
+	}
+	var section bytes.Buffer
+	section.WriteString("\n[mise.tools]\n")
+	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
+		if err := writeKeyString(&section, name, m.Tools[name]); err != nil {
+			return err
+		}
+	}
+	b.Write(section.Bytes())
 	return nil
 }
 

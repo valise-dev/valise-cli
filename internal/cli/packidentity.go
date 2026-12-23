@@ -243,11 +243,14 @@ func printIdentityNotes(review *lineWriter, r packing.Result, redact bool) {
 	}
 }
 
-// writtenSummary says what a file holds: its tools and identity sections,
+// writtenSummary says what a file holds: its tools and other sections,
 // such as "3 tools and [shell], [git]", or "[shell] and [git]" without
-// tools.
+// tools. The tools count mise when pack adds it for [mise].
 func writtenSummary(r packing.Result) string {
 	var sections []string
+	if len(r.Mise) > 0 {
+		sections = append(sections, "[mise]")
+	}
 	for _, row := range identityRows(r.Identity) {
 		if s := "[" + row.section + "]"; !slices.Contains(sections, s) {
 			sections = append(sections, s)
@@ -259,11 +262,15 @@ func writtenSummary(r packing.Result) string {
 		at--
 	}
 	sections = slices.Insert(sections, at, envFolderSections(r)...)
+	tools := len(r.Tools)
+	if r.MiseAdded() {
+		tools++
+	}
 	switch {
 	case len(sections) == 0:
-		return plural(len(r.Tools), "tool")
-	case len(r.Tools) > 0:
-		return plural(len(r.Tools), "tool") + " and " + strings.Join(sections, ", ")
+		return plural(tools, "tool")
+	case tools > 0:
+		return plural(tools, "tool") + " and " + strings.Join(sections, ", ")
 	case len(sections) == 1:
 		return sections[0]
 	}

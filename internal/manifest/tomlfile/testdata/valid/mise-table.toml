@@ -1,0 +1,6 @@
+[valise]
+schema = 1
+
+[mise.tools]
+node = "22"
+python = "3.13"

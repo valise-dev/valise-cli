@@ -4,6 +4,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,6 +71,30 @@ func TestDecodeReturnsManifest(t *testing.T) {
 	}
 	if got := m.Valise.EffectiveType(); got != manifest.EnvDev {
 		t.Errorf("EffectiveType() = %q, want %q", got, manifest.EnvDev)
+	}
+}
+
+func TestDecodeMise(t *testing.T) {
+	m, diags := Decode(fileName, readFile(t, filepath.Join("testdata", "valid", "mise.toml")))
+	if diags.HasErrors() {
+		t.Fatalf("Decode() errors:\n%s", render(diags))
+	}
+	want := []manifest.MiseTool{{Name: "k3s.io", Version: "1"}, {Name: "node", Version: "lts"},
+		{Name: "opentofu", Version: "1.9"}, {Name: "pnpm", Version: "latest"}}
+	if m.Mise == nil || !slices.Equal(m.Mise.Entries(), want) {
+		t.Errorf("mise = %+v, want entries %v", m.Mise, want)
+	}
+	if m, _ := Decode(fileName, readFile(t, filepath.Join("testdata", "valid", "minimal.toml"))); m.Mise != nil {
+		t.Errorf("mise = %+v without a [mise] section, want nil", m.Mise)
+	}
+
+	// An explicit backend is a warning: the manifest still loads.
+	m, diags = Decode(fileName, []byte("[valise]\nschema = 1\n\n[mise]\ntools = { \"npm:prettier\" = \"3\" }\n"))
+	if m == nil || diags.HasErrors() || len(diags) != 1 || diags[0].Severity != manifest.Warning {
+		t.Fatalf("want a manifest and one warning, got manifest=%v diagnostics:\n%s", m != nil, render(diags))
+	}
+	if got := m.Mise.Entries(); len(got) != 0 {
+		t.Errorf("Entries() = %v, want the backend skipped", got)
 	}
 }
 

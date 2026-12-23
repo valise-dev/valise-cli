@@ -1,0 +1,2 @@
+valise.toml:4:1: mise: missing required key tools
+valise.toml:6:1: mise: unknown section [mise.tool]; did you mean [mise.tools]?

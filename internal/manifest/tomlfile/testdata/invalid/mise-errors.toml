@@ -1,0 +1,6 @@
+[valise]
+schema = 1
+
+[mise]
+tols = "x"
+tools = { Node = "22", go = "ref:master", "npm:prettier" = "latest", python = "3 13" }

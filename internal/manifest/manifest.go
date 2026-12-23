@@ -88,9 +88,11 @@ const FirewallUFW = "ufw"
 // Manifest is the content of a valise.toml file.
 type Manifest struct {
 	// Valise is nil when the mandatory [valise] section is missing.
-	Valise  *Valise
-	Envs    *Envs
-	Tools   map[string]Tool
+	Valise *Valise
+	Envs   *Envs
+	Tools  map[string]Tool
+	// Mise is nil when the [mise] section is absent.
+	Mise    *Mise
 	Shell   *Shell
 	Git     *Git
 	Folders map[string]string

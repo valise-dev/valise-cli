@@ -1,0 +1,2 @@
+valise.toml:5:1: mise.tools: must list at least one tool
+valise.toml:7:1: unknown section [mse]; did you mean [mise]?

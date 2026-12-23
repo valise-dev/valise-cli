@@ -41,6 +41,10 @@ type unpackOptions struct {
 	// not a terminal (--allow-dotfiles-clone). In a terminal, the clone
 	// is always confirmed.
 	allowDotfilesClone bool
+	// allowMiseInstall runs mise use for the tools of [mise] when stdin
+	// is not a terminal (--allow-mise-install). In a terminal, it is
+	// always confirmed.
+	allowMiseInstall bool
 }
 
 func newUnpackCommand(global *globalOptions, deps dependencies) *cobra.Command {
@@ -125,9 +129,21 @@ must still be listed there (for a shell [tools] installs, its path is
 taken from there now), else unpack stops before it. Log out and back in
 for the new login shell to take effect.
 
-Dotfiles, folders, environment variables and the values of [git] are
-applied, in this order, after the steps (and after sudo -k), as your
+Dotfiles, folders, environment variables (the valise block, with the
+line that activates mise), the values of [git] and the tools of [mise]
+are applied, in this order, after the steps (and after sudo -k), as your
 user and never with sudo, as the plan shows them.
+
+mise: after the packages, mise is looked for again in the system
+directories only (with Homebrew, next to brew), never in PATH; the
+activation line of the valise block uses the mise found. unpack then
+asks "Install these tools with mise?", a question --yes does not skip;
+without a terminal it runs mise only with --allow-mise-install, else it
+leaves the tools out with a warning and goes on. 'mise use --global
+<tool>@<version>...' runs as your user, connected to your terminal,
+with your environment minus every MISE_ variable; mise downloads the
+tools and runs their installers. When it fails or is interrupted,
+unpack stops before the hooks.
 
 Dotfiles: when the source is an https:// URL not cloned yet, unpack
 first asks "Clone this repository?", a question --yes does not skip;
@@ -158,13 +174,14 @@ write are dropped. The git configuration file is checked, read and
 edited again, then written atomically, keeping its mode (a new
 ~/.gitconfig gets 0644), and not at all when it already holds the
 values; unpack never runs git. Risky variables (PATH, LD_PRELOAD, PS1, NODE_OPTIONS,
-proxies, TLS trust...) need their own confirmation, which --yes does not
+proxies, TLS trust, MISE_*...) need their own confirmation, which --yes does not
 skip; without a terminal they are written only with --allow-risky-env,
 else left out with a warning. Risky variables include PATH, LD_*,
 prompts (PS1, PROMPT, RPROMPT...), runtime options and code loading
 (NODE_OPTIONS, PYTHONPATH, GCONV_PATH...), programs run by git, ssh or
 sudo (GIT_SSH_COMMAND, GIT_PAGER, GIT_EDITOR...), proxies and TLS trust,
-and package sources (GOPROXY, GOSUMDB, NPM_CONFIG_*, PIP_INDEX_URL...).
+package sources (GOPROXY, GOSUMDB, NPM_CONFIG_*, PIP_INDEX_URL...) and
+the settings of mise (MISE_*).
 Each ${secret:NAME} is asked once, in a terminal and without echo; an empty answer, or no terminal, leaves the
 variables that use it as they are in the block. Secret values are never
 printed. While a secret is read, SIGQUIT and SIGHUP are caught too: the
@@ -186,10 +203,10 @@ unpack refuses, before changing anything, when it runs as root, when
 valise.toml is invalid, when the plan has errors, when sudo or a program
 it runs fails the checks above and, when the plan changes anything
 (steps, a clone or a dotfile, a folder to create, the rc file or the git
-configuration file),
+configuration file, tools to install with mise),
 when standard input is not a terminal and --yes is not given. Sections
-other than tools, shell, git, folders, env_vars, dotfiles and hooks are
-not applied yet.
+other than tools, mise, shell, git, folders, env_vars, dotfiles and hooks
+are not applied yet.
 
 Ctrl-C (SIGINT) or SIGTERM: at a question, it cancels and nothing more
 is changed (at the questions about the variables, the rc file is not
@@ -209,14 +226,15 @@ Exit status is 0 when the plan was applied or the confirmation declined,
 not offered after adding it, or the plan made again after the clone of
 the dotfiles has errors), 2 when valise.toml is invalid, 130 after
 Ctrl-C (SIGINT), 143 after SIGTERM and 1 when a step, the login shell,
-the clone, a dotfile, a folder, the rc file, the git configuration file
-or a hook fails or unpack cannot run.`,
+the clone, a dotfile, a folder, the rc file, the git configuration file,
+mise or a hook fails or unpack cannot run.`,
 		Example: `  valise unpack
   valise unpack -f path/to/valise.toml
   valise unpack --yes                  # in a script: hooks are skipped
   valise unpack --yes --allow-hooks    # in a script, hooks included
   valise unpack --yes --allow-risky-env  # in a script, risky env_vars included
-  valise unpack --yes --allow-dotfiles-clone  # in a script, https dotfiles cloned`,
+  valise unpack --yes --allow-dotfiles-clone  # in a script, https dotfiles cloned
+  valise unpack --yes --allow-mise-install    # in a script, [mise] tools installed`,
 		GroupID: groupCore,
 		Args:    usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -231,6 +249,8 @@ or a hook fails or unpack cannot run.`,
 		"write the risky env_vars when standard input is not a terminal (in a terminal they are always confirmed)")
 	cmd.Flags().BoolVar(&opts.allowDotfilesClone, "allow-dotfiles-clone", false,
 		"clone an https:// dotfiles source when standard input is not a terminal (in a terminal the clone is always confirmed)")
+	cmd.Flags().BoolVar(&opts.allowMiseInstall, "allow-mise-install", false,
+		"install the tools of [mise] with mise when standard input is not a terminal (in a terminal it is always confirmed)")
 	cmd.Flags().BoolVar(&noVerify, "no-verify", false, "do not check packages and versions with the package manager")
 	// The value must be apply, manual or keep; it is validated with the
 	// security checkpoint (milestone 5). unpack does not use it yet.
@@ -293,6 +313,10 @@ type unpacker struct {
 	// "folders" and "env_vars": the summary of a stop lists them as not
 	// done.
 	later []string
+	// misePath is the mise program found after the packages are
+	// installed, when [mise] has tools; miseErr is why none was found.
+	misePath string
+	miseErr  error
 }
 
 // step is a command of the plan ready to run.
@@ -1368,20 +1392,21 @@ func (u *unpacker) exec(name string, args ...string) error {
 // the programs it started. SIGINT is not: Ctrl-C reaches the program from
 // the terminal.
 func (u *unpacker) execWith(stdin io.Reader, name string, args ...string) error {
-	return u.execEnv(stdin, nil, name, args...)
+	return u.execEnv(stdin, "", nil, name, args...)
 }
 
-// execEnv runs the program as execWith does, with env as its whole
-// environment; a nil env inherits the environment of valise.
-func (u *unpacker) execEnv(stdin io.Reader, env []string, name string, args ...string) error {
+// execEnv runs the program as execWith does, in the directory dir, with env
+// as its whole environment; an empty dir runs it in the current directory
+// of valise, and a nil env inherits the environment of valise.
+func (u *unpacker) execEnv(stdin io.Reader, dir string, env []string, name string, args ...string) error {
 	u.sudoDropped = false
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	run := func() error {
-		if env == nil {
+		if env == nil && dir == "" {
 			return u.deps.runner.Run(ctx, stdin, u.stdout, u.stderr, name, args...)
 		}
-		return u.deps.runner.RunEnv(ctx, env, stdin, u.stdout, u.stderr, name, args...)
+		return u.deps.runner.RunEnvDir(ctx, dir, env, stdin, u.stdout, u.stderr, name, args...)
 	}
 	if u.signals == nil {
 		return run()

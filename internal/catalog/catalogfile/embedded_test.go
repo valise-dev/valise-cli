@@ -40,7 +40,10 @@ func TestEmbeddedCatalog(t *testing.T) {
 			}
 		}
 	}
-	for _, id := range []string{"pgdg", "nodesource", "docker", "github-cli", "microsoft"} {
+	if _, ok := c.Tool("mise"); !ok {
+		t.Error(`tool "mise" is missing; [mise] needs it`)
+	}
+	for _, id := range []string{"pgdg", "nodesource", "docker", "github-cli", "microsoft", "mise"} {
 		if _, ok := c.Repo(id); !ok {
 			t.Errorf("repository %q is missing", id)
 		}

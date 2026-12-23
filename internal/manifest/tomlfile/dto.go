@@ -20,6 +20,7 @@ type fileDTO struct {
 	Valise   *valiseDTO         `toml:"valise"`
 	Envs     *envsDTO           `toml:"envs"`
 	Tools    map[string]toolDTO `toml:"tools"`
+	Mise     *miseDTO           `toml:"mise"`
 	Shell    *shellDTO          `toml:"shell"`
 	Git      *gitDTO            `toml:"git"`
 	Folders  map[string]string  `toml:"folders"`
@@ -45,6 +46,10 @@ type toolTableDTO struct {
 	Version   *string  `toml:"version"`
 	Service   *bool    `toml:"service"`
 	Platforms []string `toml:"platforms"`
+}
+
+type miseDTO struct {
+	Tools map[string]string `toml:"tools"`
 }
 
 type shellDTO struct {
@@ -230,6 +235,9 @@ func (f fileDTO) toDomain() manifest.Manifest {
 		for _, id := range slices.Sorted(maps.Keys(f.Tools)) {
 			m.Tools[id] = f.Tools[id].toDomain()
 		}
+	}
+	if f.Mise != nil {
+		m.Mise = &manifest.Mise{Tools: f.Mise.Tools}
 	}
 	if f.Shell != nil {
 		m.Shell = &manifest.Shell{Default: (*manifest.ShellName)(f.Shell.Default)}

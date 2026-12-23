@@ -54,6 +54,10 @@ var riskyGroups = []riskyGroup{
 		},
 	},
 	{
+		reason:   "changes where mise reads its configuration and installs tools, or what it runs",
+		prefixes: []string{"MISE_"},
+	},
+	{
 		reason: "runs a program when less opens a file",
 		names:  []string{"LESSOPEN", "LESSCLOSE"},
 	},

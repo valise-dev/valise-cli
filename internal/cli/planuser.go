@@ -59,10 +59,10 @@ func printFolders(out *lineWriter, folders []userconf.Folder) {
 	}
 }
 
-// printEnv writes the plan of env_vars: the lines of the valise block,
-// the variables it no longer sets and what happens to the rc file, then
-// the risky variables apart, with why each is risky. Secret markers are
-// shown as written, never a value.
+// printEnv writes the plan of the valise block: the lines of env_vars,
+// the line that activates mise ([mise]), the variables it no longer sets
+// and what happens to the rc file, then the risky variables apart, with
+// why each is risky. Secret markers are shown as written, never a value.
 func printEnv(out *lineWriter, env *userconf.Env, prompt secretPrompt) {
 	if env == nil || env.Target == "" {
 		return
@@ -76,13 +76,22 @@ func printEnv(out *lineWriter, env *userconf.Env, prompt secretPrompt) {
 		}
 	}
 	shown := termsafe.Escape(env.Shown)
-	out.printf("\nEnvironment variables (env_vars), in the valise block of %s, written as your user:\n", shown)
+	if len(env.Vars) > 0 {
+		out.printf("\nEnvironment variables (env_vars), in the valise block of %s, written as your user:\n", shown)
+	} else {
+		out.printf("\nThe valise block of %s, written as your user:\n", shown)
+	}
 	printEnvLines(out, plain, env, prompt, func(userconf.EnvVar) string { return "" })
-	if len(plain) == 0 {
+	if env.Activation != "" {
+		out.printf("  %s  (activates mise, for [mise])\n", termsafe.Escape(env.Activation))
+	} else if len(plain) == 0 {
 		out.printf("  (only the risky variables below)\n")
 	}
 	if len(env.Removed) > 0 {
 		out.printf("  No longer set, removed from the block: %s\n", termsafe.Escape(strings.Join(env.Removed, ", ")))
+	}
+	if env.ActivationRemoved {
+		out.printf("  The line that activates mise is removed from the block.\n")
 	}
 	out.printf("  %s\n", envStateText(env, shown, prompt))
 	if len(risky) > 0 {
@@ -135,6 +144,9 @@ func envStateText(env *userconf.Env, shown string, prompt secretPrompt) string {
 	case userconf.EnvAppend:
 		return fmt.Sprintf("unpack adds this block at the end of %s; the rest of the file is kept as it is.", shown)
 	case userconf.EnvUnchanged:
+		if len(env.Vars) == 0 {
+			return fmt.Sprintf("The valise block of %s already activates mise: nothing to write.", shown)
+		}
 		return fmt.Sprintf("The valise block of %s already holds these variables: nothing to write.", shown)
 	case userconf.EnvAfterSecrets:
 		switch prompt {

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/valise-dev/valise-cli/internal/manifest"
+	"github.com/valise-dev/valise-cli/internal/misecfg"
 	"github.com/valise-dev/valise-cli/internal/rcblock"
 )
 
@@ -86,8 +87,9 @@ func (v EnvVar) value(secrets map[string]string) (string, bool) {
 	return b.String(), true
 }
 
-// Env is the plan of [env_vars]: the valise block of the rc file of the
-// login shell.
+// Env is the plan of the valise block of the rc file of the login shell:
+// the variables of [env_vars] and, when [mise] is planned, the line that
+// activates mise.
 type Env struct {
 	// File is the rc file of the login shell.
 	File string
@@ -96,9 +98,17 @@ type Env struct {
 	// Shown is File for display, with ~ for the home directory.
 	Shown  string
 	Syntax rcblock.Syntax
+	// Shell is the login shell the rc file is for: bash, zsh or fish.
+	Shell manifest.ShellName
 	// Vars are the variables of the block, sorted by name.
-	Vars  []EnvVar
-	State EnvState
+	Vars []EnvVar
+	// Activation is the line of the block that activates mise
+	// (misecfg.Activation), after the variables; empty without [mise].
+	Activation string
+	// ActivationRemoved is true when the current block activates mise
+	// and the new one does not.
+	ActivationRemoved bool
+	State             EnvState
 	// Removed are the variables of the current block that [env_vars] no
 	// longer has, sorted: the new block leaves them out.
 	Removed []string
@@ -111,6 +121,26 @@ type Env struct {
 	// Mode is the mode of the file once written: the mode it has, or for
 	// a new file 0644, 0600 when it holds a secret.
 	Mode fs.FileMode
+	// section is where the problems of the block point: "env_vars", or
+	// "mise" when the block only activates mise.
+	section string
+}
+
+// SetMise sets the line of e that activates mise to the one for the mise
+// program at misePath, or removes it when misePath is empty: unpack calls
+// it with the mise found after the packages are installed, which may not
+// be where the plan expected it.
+func (e *Env) SetMise(misePath string) error {
+	if misePath == "" {
+		e.Activation = ""
+		return nil
+	}
+	line, err := misecfg.Activation(e.Shell, misePath)
+	if err != nil {
+		return fmt.Errorf("mise: %w", err)
+	}
+	e.Activation = line
+	return nil
 }
 
 // Modes of a new rc file.
@@ -127,23 +157,31 @@ func (e *Env) HasSecrets() bool {
 	return slices.ContainsFunc(e.Vars, func(v EnvVar) bool { return len(v.Secrets) > 0 })
 }
 
-// PlanEnv returns the plan of [env_vars] for this machine, nil when vars
-// is empty, and its problems. Errors: a template without a value, no rc
-// file valise can write (unknown shell or home directory), an rc file
-// outside the home directory once its links are resolved, not a regular
-// file, owned by another user or larger than rcblock.MaxSize, a symbolic
-// link to nothing, or a file whose valise markers are broken. Warnings:
-// lines of the block valise did not write, and a secret going to a file
-// others may read.
-func PlanEnv(vars map[string]string, ctx Context, m Machine) (*Env, manifest.Issues) {
-	if len(vars) == 0 {
+// PlanEnv returns the plan of the valise block for this machine: the
+// variables of [env_vars] and, when misePath is not empty, the line that
+// activates the mise program at misePath ([mise]). It is nil when there
+// are neither, and returns its problems. Errors: a template without a
+// value, no rc file valise can write (unknown shell or home directory),
+// an rc file outside the home directory once its links are resolved, not
+// a regular file, owned by another user or larger than rcblock.MaxSize, a
+// symbolic link to nothing, or a file whose valise markers are broken.
+// Without variables, an rc file valise cannot find is only a warning: the
+// block is not planned and mise is not activated. Warnings: lines of the
+// block valise did not write, a secret going to a file others may read,
+// and a line of the rc file, outside the block, that already activates
+// mise.
+func PlanEnv(vars map[string]string, misePath string, ctx Context, m Machine) (*Env, manifest.Issues) {
+	if len(vars) == 0 && misePath == "" {
 		return nil, nil
 	}
 	var issues manifest.Issues
 	problem := func(sev manifest.Severity, p, format string, args ...any) {
 		issues = append(issues, manifest.Issue{Severity: sev, Path: p, Message: fmt.Sprintf(format, args...)})
 	}
-	e := &Env{}
+	e := &Env{section: "env_vars"}
+	if len(vars) == 0 {
+		e.section = miseSection
+	}
 	for _, name := range slices.Sorted(maps.Keys(vars)) {
 		v, err := planVar(name, vars[name], ctx.Templates)
 		if err != nil {
@@ -154,26 +192,39 @@ func PlanEnv(vars map[string]string, ctx Context, m Machine) (*Env, manifest.Iss
 	}
 	file, syn, ok := rcblock.Locate(ctx.Rc)
 	if !ok {
+		if len(vars) == 0 {
+			problem(manifest.Warning, miseSection, "%s", noRCReasonMise(ctx.Rc))
+			return nil, issues
+		}
 		problem(manifest.Error, "env_vars", "%s", noRCReason(ctx.Rc))
 		return e, issues
 	}
-	e.File, e.Syntax, e.Shown = file, syn, shownPath(file, ctx.Rc.Home)
+	e.File, e.Syntax, e.Shown = file, syn, ShownPath(file, ctx.Rc.Home)
+	e.Shell = manifest.ShellName(path.Base(ctx.Rc.Shell))
+	if err := e.SetMise(misePath); err != nil {
+		problem(manifest.Error, miseSection, "%s", strings.TrimPrefix(err.Error(), "mise: "))
+		return e, issues
+	}
 	rc, err := readRC(e, ctx, m)
 	if err != nil {
-		problem(manifest.Error, "env_vars", "%s", err)
+		problem(manifest.Error, e.section, "%s", err)
 		return e, issues
 	}
 	e.Target = rc.target
 	if err := e.planBlock(rc); err != nil {
-		problem(manifest.Error, "env_vars", "%s", err)
+		problem(manifest.Error, e.section, "%s", err)
 		return e, issues
 	}
+	if line, ok := rcblock.ActivationOutside(rc.content); ok && e.Activation != "" {
+		problem(manifest.Warning, miseSection, "%s already activates mise (line %d), outside the valise block, "+
+			"and the block activates it too; remove one of them", e.Shown, line)
+	}
 	if e.Dropped > 0 {
-		problem(manifest.Warning, "env_vars", "%s: %s of the valise block %s not written by valise; unpack drops %s when it replaces the block",
+		problem(manifest.Warning, e.section, "%s: %s of the valise block %s not written by valise; unpack drops %s when it replaces the block",
 			e.Shown, plural(e.Dropped, "line"), wasWere(e.Dropped), itThem(e.Dropped))
 	}
 	if e.Exposed {
-		problem(manifest.Warning, "env_vars", "%s can be read by other users and a secret will be written to it; "+
+		problem(manifest.Warning, e.section, "%s can be read by other users and a secret will be written to it; "+
 			"valise does not change its mode: run 'chmod 600 %s' to keep it private", e.Shown, e.Shown)
 	}
 	return e, issues
@@ -213,8 +264,27 @@ func noRCReason(env rcblock.Env) string {
 		"set them yourself, or remove [env_vars]", shell)
 }
 
-// shownPath returns file with ~ for the home directory.
-func shownPath(file, home string) string {
+// miseSection is where the problems of a block that only activates mise
+// point.
+const miseSection = "mise"
+
+// noRCReasonMise says why the line that activates mise cannot be written.
+func noRCReasonMise(env rcblock.Env) string {
+	if env.Home == "" || !path.IsAbs(env.Home) {
+		return "the home directory is not known ($HOME is empty or not an absolute path), so valise cannot find your " +
+			"shell rc file: mise is not activated; activate it yourself (mise activate)"
+	}
+	shell := env.Shell
+	if shell == "" {
+		shell = "not set"
+	}
+	return fmt.Sprintf("valise writes the line that activates mise to the rc file of bash, zsh or fish, and your login "+
+		"shell ($SHELL) is %s: mise is not activated; activate it yourself (mise activate)", shell)
+}
+
+// ShownPath returns file with ~ for the home directory, when it is inside
+// the absolute directory home.
+func ShownPath(file, home string) string {
 	if home != "" && path.IsAbs(home) {
 		if rel, ok := strings.CutPrefix(file, path.Clean(home)+"/"); ok {
 			return "~/" + rel
@@ -223,13 +293,20 @@ func shownPath(file, home string) string {
 	return file
 }
 
-// errDoesNotWrite ends the errors about an rc file valise refuses.
-const errDoesNotWrite = "valise does not write there. Add the variables to that file yourself, or remove [env_vars]"
+// Endings of the errors about an rc file valise refuses.
+const (
+	errDoesNotWrite     = "valise does not write there. Add the variables to that file yourself, or remove [env_vars]"
+	errDoesNotWriteMise = "valise does not write there. Activate mise in that file yourself (mise activate)"
+)
 
 // readRC resolves and reads the rc file of e, which must be a regular file
 // of the user inside the home directory, or not exist yet.
 func readRC(e *Env, ctx Context, m Machine) (userFile, error) {
-	return readUserFile(ctx.Rc.Home, e.File, e.Shown, errDoesNotWrite, ctx, m)
+	ending := errDoesNotWrite
+	if e.section == miseSection {
+		ending = errDoesNotWriteMise
+	}
+	return readUserFile(ctx.Rc.Home, e.File, e.Shown, ending, ctx, m)
 }
 
 // planBlock sets the state, the variables removed and the lines dropped,
@@ -253,7 +330,7 @@ func (e *Env) planBlock(rc userFile) error {
 		}
 		vars = append(vars, rcblock.Var{Name: v.Name, Value: value})
 	}
-	block, err := rcblock.Render(vars, e.Syntax)
+	block, err := rcblock.RenderWith(vars, e.Activation, e.Syntax)
 	if err != nil {
 		return err
 	}
@@ -268,6 +345,7 @@ func (e *Env) planBlock(rc userFile) error {
 		}
 	}
 	e.Dropped = len(current.Skipped) + len(current.Comments)
+	e.ActivationRemoved = current.MisePath != "" && e.Activation == ""
 	switch {
 	case rc.info == nil:
 		e.State = EnvCreateFile
@@ -305,6 +383,10 @@ const (
 	// EnvAllLeftOut means every variable was left out (risky declined,
 	// secrets without value) and the file was not changed.
 	EnvAllLeftOut
+	// EnvVarsLeftOut means every variable was left out, and the block,
+	// which activates mise, already held what was to be written: the file
+	// was not changed.
+	EnvVarsLeftOut
 )
 
 // ErrChanged is wrapped by the error of ApplyEnv when the rc file resolves
@@ -312,7 +394,8 @@ const (
 var ErrChanged = errors.New("changed since the plan")
 
 // ApplyEnv writes the valise block of the rc file of e as the user, with
-// the secrets of in, and reports what it did. The rc file is
+// the secrets of in and the line that activates mise, if any, and reports
+// what it did. The rc file is
 // resolved, checked and read again first. A variable left out by
 // in.Include, or with a secret without value, keeps the value it has in
 // the current block, if any. The file is written atomically, keeping its
@@ -351,13 +434,16 @@ func ApplyEnv(e *Env, in EnvInput, ctx Context, m Machine, w Writer) (EnvResult,
 		vars = append(vars, rcblock.Var{Name: v.Name, Value: value})
 	}
 	unchanged := EnvNotChanged
-	if given == 0 {
+	switch {
+	case given == 0 && e.Activation == "":
 		unchanged = EnvAllLeftOut
+	case given == 0 && len(e.Vars) > 0:
+		unchanged = EnvVarsLeftOut
 	}
-	if rc.info == nil && len(vars) == 0 {
+	if rc.info == nil && len(vars) == 0 && e.Activation == "" {
 		return unchanged, nil
 	}
-	block, err := rcblock.Render(vars, e.Syntax)
+	block, err := rcblock.RenderWith(vars, e.Activation, e.Syntax)
 	if err != nil {
 		return EnvNotChanged, err
 	}

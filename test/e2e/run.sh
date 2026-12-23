@@ -8,8 +8,8 @@
 #
 #   distro  distribution packages only (default; needs the distribution
 #           mirrors, nothing else); any of the images above
-#   repos   third-party apt repositories (NodeSource, GitHub CLI); needs
-#           network access to them; Debian and Ubuntu only
+#   repos   third-party apt repositories (NodeSource, GitHub CLI, mise) and
+#           mise use; needs network access to them; Debian and Ubuntu only
 #
 # Prints PASS or FAIL per scenario and exits 1 when any scenario fails,
 # 2 on a usage or setup error. Needs Docker. The container is removed on exit.
@@ -122,6 +122,9 @@ problems=()
 code=0
 # run_env holds extra docker exec options, such as --env, for run_as.
 run_env=()
+# run_dir is the working directory of run_as; empty means the home
+# directory of $E2E_USER.
+run_dir=
 
 # start names the scenario that the next run and expect calls belong to.
 start() {
@@ -135,7 +138,7 @@ run_as() {
 	local user=$1
 	shift
 	code=0
-	docker exec --interactive "${run_env[@]}" --user "$user" --workdir "/home/$E2E_USER" \
+	docker exec --interactive "${run_env[@]}" --user "$user" --workdir "${run_dir:-/home/$E2E_USER}" \
 		"$container" valise "$@" </dev/null >"$output" 2>&1 || code=$?
 }
 
@@ -651,6 +654,8 @@ distro_suite() {
 	expect_line "jq --version"
 	finish
 
+	mise_plan_suite
+
 	start "unpack: installs the packages and runs the hook"
 	run_as "$E2E_USER" unpack --yes --allow-hooks -f "$happy"
 	expect_code 0
@@ -716,6 +721,41 @@ distro_suite() {
 	fi
 }
 
+# mise_plan_suite shows the plan of mise.toml: mise from [tools] and the
+# mise use command, with the activation line in the valise block; on
+# Fedora mise is not available (COPR only), a plan error.
+mise_plan_suite() {
+	local home=/home/$E2E_USER
+	run_env=(--env HOME="$home" --env SHELL=/bin/bash)
+	start "plan: [mise] tools, mise from [tools]"
+	run_as "$E2E_USER" plan -f "$MANIFESTS/mise.toml"
+	case $family in
+	apt)
+		expect_code 0
+		expect_line "  mise: mise, for mise"
+		expect_line "    URIs:        https://mise.jdx.dev/deb"
+		expect_line "    Fingerprint: 24853EC9F655CE80B48E6C3A8B81C9D17413A06D"
+		;;
+	pacman)
+		expect_code 0
+		expect_line "--needed --noconfirm -- mise"
+		;;
+	dnf)
+		expect_code 3
+		expect_line "error: tools.mise: mise is not available with dnf"
+		expect_line "sudo dnf copr enable jdxcode/mise && sudo dnf install mise"
+		;;
+	esac
+	if [[ $family != dnf ]]; then
+		expect_line "  /usr/bin/mise use --global jq@latest"
+		expect_line "  mise: /usr/bin/mise, after installing mise with the packages above"
+		expect_line "mise writes the tools to ~/.config/mise/config.toml"
+		expect_line "eval \"\$('/usr/bin/mise' activate bash)\"  (activates mise, for [mise])"
+	fi
+	finish
+	run_env=()
+}
+
 repos_suite() {
 	local repos=$MANIFESTS/repos.toml
 
@@ -734,6 +774,57 @@ repos_suite() {
 	expect_code 0
 	expect_line "This machine matches the file."
 	finish
+
+	local home=/home/$E2E_USER
+	run_env=(--env HOME="$home" --env SHELL=/bin/bash)
+	start "unpack: mise from its repository, then jq with mise use"
+	run_as "$E2E_USER" unpack --yes --allow-mise-install -f "$MANIFESTS/mise.toml"
+	expect_code 0
+	expect_line "  mise: mise, for mise"
+	expect_line "==> /usr/bin/mise use --global jq@latest"
+	expect_line "==> write the valise block of ~/.bashrc"
+	expect_line "Plan applied."
+	finish
+
+	start "unpack: the valise block activates mise"
+	docker exec "$container" cat "$home/.bashrc" >"$output" 2>&1 ||
+		problems+=("cannot read ~/.bashrc")
+	expect_line "eval \"\$('/usr/bin/mise' activate bash)\""
+	finish
+
+	start "check: mise tools match after unpack"
+	run_as "$E2E_USER" check -f "$MANIFESTS/mise.toml"
+	expect_code 0
+	expect_line "mise tools:"
+	expect_line "  jq  ok ("
+	expect_line "This machine matches the file."
+	finish
+
+	# unpack runs mise in the home directory, with MISE_CEILING_PATHS: the
+	# untrusted mise.toml of the directory valise is run from, whose [env]
+	# mise would refuse, must not reach it.
+	local project=$home/project
+	start "control: mise refuses the untrusted mise.toml of a project"
+	docker exec --user "$E2E_USER" "$container" sh -c \
+		'mkdir -p "$1" && printf "%s\n" "[env]" "VALISE_E2E_UNTRUSTED = \"1\"" >"$1/mise.toml"' sh "$project" ||
+		problems+=("cannot write $project/mise.toml")
+	code=0
+	docker exec "${run_env[@]}" --user "$E2E_USER" --workdir "$project" "$container" /usr/bin/mise env \
+		</dev/null >"$output" 2>&1 || code=$?
+	expect_line "not trusted"
+	finish
+
+	start "unpack: mise is not affected by the mise.toml of the current directory"
+	run_dir=$project
+	run_as "$E2E_USER" unpack --yes --allow-mise-install -f "$MANIFESTS/mise.toml"
+	run_dir=
+	expect_code 0
+	expect_line "==> /usr/bin/mise use --global jq@latest"
+	expect_line "Plan applied."
+	expect_absent "not trusted" "a mise trust error"
+	expect_absent "mise trust" "a mise trust hint"
+	finish
+	run_env=()
 }
 
 "${suite}_suite"

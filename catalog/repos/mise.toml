@@ -1,0 +1,31 @@
+# mise apt repository (mise, the polyglot tool version manager).
+# Distribution-agnostic suite "stable", so no codenames: the same source
+# serves Debian and Ubuntu.
+#
+# Source format from https://mise.jdx.dev/installing-mise.html (apt section)
+# and https://salsa.debian.org/extrepo-team/extrepo-data/-/raw/master/repos/debian/mise.yaml
+# (checked 2026-12-22): URIs https://mise.jdx.dev/deb, suite "stable",
+# component "main", architectures amd64 and arm64. extrepo-data lists the
+# entry for bullseye, bookworm and trixie; the suite itself is "stable" for
+# every release. dists/stable/Release (fetched 2026-12-22) has suite and
+# codename "stable", architectures amd64 arm64 and component main.
+#
+# fingerprint verified against https://salsa.debian.org/extrepo-team/extrepo-data/-/raw/master/repos/debian/mise.yaml on 2026-12-22
+# (key "mise releases <release@mise.jdx.dev>", expires 2028-01). The key
+# at key.url is byte for byte the key in extrepo-data, and
+# dists/stable/InRelease is signed by it.
+
+[repo]
+id = "mise"
+name = "mise"
+homepage = "https://mise.jdx.dev/installing-mise.html"
+
+[key]
+url = "https://mise.jdx.dev/gpg-key.pub"
+fingerprint = "24853EC9F655CE80B48E6C3A8B81C9D17413A06D"
+
+[source]
+uris = ["https://mise.jdx.dev/deb"]
+suite = "stable"
+components = ["main"]
+architectures = ["amd64", "arm64"]

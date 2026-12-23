@@ -1,0 +1,8 @@
+[valise]
+schema = 1
+
+[mise]
+tools = {}
+
+[mse]
+tools = { node = "lts" }

@@ -97,7 +97,7 @@ func (u *unpacker) cloneDotfiles(c *userconf.Clone) (cloned bool, err error) {
 	if err := u.writeErr(); err != nil {
 		return false, withAbort(err, run.Abort(u.deps.userWriter))
 	}
-	err = u.execEnv(nil, run.Command.Env, run.Command.Path, run.Command.Args...)
+	err = u.execEnv(nil, "", run.Command.Env, run.Command.Path, run.Command.Args...)
 	if u.noteExit(err) != nil {
 		abortErr := run.Abort(u.deps.userWriter)
 		u.printNotDone("Interrupted while cloning the dotfiles.")

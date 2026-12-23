@@ -1,6 +1,7 @@
 package tomlfile
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -76,7 +77,7 @@ func TestEncodeErrors(t *testing.T) {
 	}{
 		{"nil", nil, nil, "no [valise] section"},
 		{"no valise", &manifest.Manifest{}, nil, "no [valise] section"},
-		{"other section", &manifest.Manifest{Valise: schema, Hooks: &manifest.Hooks{}}, nil, "only the [valise], [tools], [shell], [git], [folders], [env_vars]"},
+		{"other section", &manifest.Manifest{Valise: schema, Hooks: &manifest.Hooks{}}, nil, "only the [valise], [tools], [mise], [shell], [git], [folders], [env_vars]"},
 		{"env var name", &manifest.Manifest{Valise: schema, EnvVars: map[string]string{"a = 1\n[x]": "v"}}, nil, "invalid env_vars name"},
 		{"env var value with a newline", &manifest.Manifest{Valise: schema, EnvVars: map[string]string{"A": "x\n[hooks]"}}, nil, "control characters"},
 		{"folder with a newline", &manifest.Manifest{Valise: schema, Folders: map[string]string{"a": "~/a\n"}}, nil, "control characters"},
@@ -86,6 +87,12 @@ func TestEncodeErrors(t *testing.T) {
 		{"version with a newline", &manifest.Manifest{Valise: schema, Tools: map[string]manifest.Tool{
 			"jq": {Version: ptr("1\n[x]")},
 		}}, nil, "control characters"},
+		{"mise version with a newline", &manifest.Manifest{Valise: schema, Mise: &manifest.Mise{Tools: map[string]string{
+			"node": "22\n[hooks]",
+		}}}, nil, "control characters"},
+		{"mise name with a newline", &manifest.Manifest{Valise: schema, Mise: &manifest.Mise{Tools: map[string]string{
+			"node\n[hooks]": "22",
+		}}}, nil, "control characters"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -201,6 +208,44 @@ func TestEncodeEnvVarsAndFoldersRoundTrip(t *testing.T) {
 	for k, v := range m.Folders {
 		if back.Folders[k] != v {
 			t.Errorf("folders.%s = %q, want %q", k, back.Folders[k], v)
+		}
+	}
+}
+
+func TestEncodeMiseRoundTrip(t *testing.T) {
+	t.Parallel()
+	shell := manifest.ShellBash
+	m := &manifest.Manifest{
+		Valise: &manifest.Valise{Schema: ptr(int64(1))},
+		Tools:  map[string]manifest.Tool{"mise": {Version: ptr("latest")}},
+		Mise:   &manifest.Mise{Tools: map[string]string{"pnpm": "latest", "node": "lts", "opentofu": "1.9", "k3s.io": "1"}},
+		Shell:  &manifest.Shell{Default: &shell},
+	}
+	got, err := Encode(m, nil)
+	if err != nil {
+		t.Fatalf("Encode error: %v", err)
+	}
+	want := "[valise]\nschema = 1\n\n[tools]\nmise = \"latest\"\n\n" +
+		"[mise.tools]\n\"k3s.io\" = \"1\"\nnode = \"lts\"\nopentofu = \"1.9\"\npnpm = \"latest\"\n\n" +
+		"[shell]\ndefault = \"bash\"\n"
+	if string(got) != want {
+		t.Errorf("Encode =\n%s\nwant\n%s", got, want)
+	}
+	back, diags := Decode("valise.toml", got)
+	if len(diags) > 0 {
+		t.Fatalf("Decode diagnostics: %v", diags)
+	}
+	if back.Mise == nil || !maps.Equal(back.Mise.Tools, m.Mise.Tools) {
+		t.Errorf("Decode(Encode(m)).Mise = %+v, want %+v", back.Mise, m.Mise)
+	}
+}
+
+func TestEncodeEmptyMiseSkipped(t *testing.T) {
+	t.Parallel()
+	for _, mise := range []*manifest.Mise{{}, {Tools: map[string]string{}}} {
+		got, err := Encode(&manifest.Manifest{Valise: &manifest.Valise{Schema: ptr(int64(1))}, Mise: mise}, nil)
+		if err != nil || strings.Contains(string(got), "[mise]") {
+			t.Errorf("Encode = %q, %v; want no [mise]", got, err)
 		}
 	}
 }

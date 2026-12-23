@@ -16,10 +16,11 @@ const toolsAnyID = "*"
 // the free-form maps in freeFormTables and [tools], whose keys are ids.
 // TestAllowedKeysMatchDTO keeps it in sync with the DTO struct tags.
 var allowedKeys = map[string][]string{
-	"":                    {"valise", "envs", "tools", "shell", "git", "folders", "env_vars", "dotfiles", "ports", "firewall", "network", "hooks"},
+	"":                    {"valise", "envs", "tools", "mise", "shell", "git", "folders", "env_vars", "dotfiles", "ports", "firewall", "network", "hooks"},
 	"valise":              {"schema", "type", "name"},
 	"envs":                {"include"},
 	"tools." + toolsAnyID: {"version", "service", "platforms"},
+	"mise":                {"tools"},
 	"shell":               {"default"},
 	"git":                 {"name", "email", "default_branch"},
 	"dotfiles":            {"source", "mode"},
@@ -32,8 +33,10 @@ var allowedKeys = map[string][]string{
 	"hooks":               {"post_unpack"},
 }
 
-// freeFormTables accept any key; their values are checked by the domain.
-var freeFormTables = []string{"folders", "env_vars"}
+// freeFormTables accept any key; their keys and values are checked by the
+// domain. mise.tools maps mise tool names, which follow other rules than the
+// ids of [tools], to versions.
+var freeFormTables = []string{"folders", "env_vars", "mise.tools"}
 
 // dottedToolKeyMessage is reported for dotted keys in [tools]; tool is the
 // tool path, e.g. "tools.postgresql".

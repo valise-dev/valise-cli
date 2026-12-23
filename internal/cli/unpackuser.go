@@ -16,7 +16,8 @@ import (
 // laterSections names the sections of pl that unpack applies after the
 // steps, as the user: "dotfiles" when a clone or a dotfile is to be
 // made, "folders" when one is to be created, "env_vars" when the rc file
-// may change, "git" when the git configuration file changes.
+// may change, "git" when the git configuration file changes, "mise" when
+// tools are installed with mise.
 func laterSections(pl plan.Plan) []string {
 	var later []string
 	if pl.Dotfiles.Changes() {
@@ -31,18 +32,21 @@ func laterSections(pl plan.Plan) []string {
 	if pl.Git != nil && pl.Git.State != userconf.GitUnchanged {
 		later = append(later, "git")
 	}
+	if pl.Mise.HasChanges() {
+		later = append(later, "mise")
+	}
 	return later
 }
 
 // applyUserConfig places the dotfiles (after cloning them, when their
 // source is an https:// URL not cloned yet), creates the folders, writes
-// the valise block of the rc file, then sets the values of [git], as the
-// user and never with sudo: the steps that needed sudo are done and its
-// credentials dropped. A failure stops unpack before the sections after
-// it and the hooks.
+// the valise block of the rc file, sets the values of [git], then installs
+// the tools of [mise], as the user and never with sudo: the steps that
+// needed sudo are done and its credentials dropped. A failure stops
+// unpack before the sections after it and the hooks.
 func (u *unpacker) applyUserConfig() error {
 	pl := u.planned.plan
-	if pl.Dotfiles == nil && len(pl.Folders) == 0 && pl.Env == nil && pl.Git == nil {
+	if pl.Dotfiles == nil && len(pl.Folders) == 0 && pl.Env == nil && pl.Git == nil && !pl.Mise.HasChanges() {
 		return nil
 	}
 	if u.interrupted() != nil {
@@ -65,6 +69,9 @@ func (u *unpacker) applyUserConfig() error {
 		u.printNotDone("Interrupted.")
 		return u.interruptedFailure(u.notApplied())
 	}
+	if err := u.findMise(); err != nil {
+		return err
+	}
 	if err := u.applyEnv(pl.Env); err != nil {
 		return err
 	}
@@ -72,7 +79,10 @@ func (u *unpacker) applyUserConfig() error {
 		u.printNotDone("Interrupted.")
 		return u.interruptedFailure(u.notApplied())
 	}
-	return u.applyGit(pl.Git)
+	if err := u.applyGit(pl.Git); err != nil {
+		return err
+	}
+	return u.applyMise(pl.Mise)
 }
 
 // notApplied says which sections of u.later were not applied, as "not
@@ -181,6 +191,12 @@ func (u *unpacker) applyEnv(env *userconf.Env) error {
 	if env == nil {
 		return nil
 	}
+	if len(env.Vars) == 0 && env.Activation == "" {
+		// The block only activated mise, which was not found: it is left
+		// as it is.
+		u.done("env_vars")
+		return nil
+	}
 	include, err := u.confirmRisky(env)
 	if err != nil {
 		return err
@@ -203,13 +219,25 @@ func (u *unpacker) applyEnv(env *userconf.Env) error {
 	u.done("env_vars")
 	switch result {
 	case userconf.EnvNotChanged:
+		if len(env.Vars) == 0 {
+			u.out.printf("\n%s: the valise block already activates mise; not written\n", shown)
+			return nil
+		}
 		u.out.printf("\n%s: the valise block already holds these variables; not written\n", shown)
 		return nil
 	case userconf.EnvAllLeftOut:
 		u.out.printf("\n%s: nothing written: every variable was left out\n", shown)
 		return nil
+	case userconf.EnvVarsLeftOut:
+		u.out.printf("\n%s: every variable was left out, and the valise block, which activates mise, does not change; "+
+			"not written\n", shown)
+		return nil
 	}
 	u.out.printf("\n==> write the valise block of %s\n", shown)
+	if len(env.Vars) == 0 {
+		u.out.printf("Open a new shell for mise to be activated.\n")
+		return nil
+	}
 	u.out.printf("Open a new shell for the variables to take effect.\n")
 	return nil
 }

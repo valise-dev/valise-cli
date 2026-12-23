@@ -50,7 +50,7 @@ func TestConfigure(t *testing.T) {
 		EnvVars: map[string]string{"EDITOR": "vim"},
 		Shell:   &manifest.Shell{},
 	}
-	pl, issues := plan.Configure(plan.Plan{}, m, ctx, homeOnly{}, nil)
+	pl, issues := plan.Configure(plan.Plan{}, m, ctx, homeOnly{}, nil, nil)
 	if len(issues) != 1 || issues[0].Path != "folders.bad" {
 		t.Errorf("issues = %+v, want one on folders.bad", issues)
 	}
@@ -66,8 +66,13 @@ func TestConfigure(t *testing.T) {
 	if got := plan.PresentSections(m); !slices.Equal(got, []string{"shell", "folders", "env_vars"}) {
 		t.Errorf("PresentSections() = %q", got)
 	}
+	withMise := *m
+	withMise.Mise = &manifest.Mise{Tools: map[string]string{"node": "lts"}}
+	if got := plan.PresentSections(&withMise); !slices.Equal(got, []string{"mise", "shell", "folders", "env_vars"}) {
+		t.Errorf("PresentSections() with [mise] = %q", got)
+	}
 	// Without the sections nothing is read.
-	empty, issues := plan.Configure(plan.Plan{}, &manifest.Manifest{}, userconf.Context{}, nil, nil)
+	empty, issues := plan.Configure(plan.Plan{}, &manifest.Manifest{}, userconf.Context{}, nil, nil, nil)
 	if len(issues) != 0 || empty.Env != nil || empty.Folders != nil || empty.HasChanges() {
 		t.Errorf("Configure() of an empty manifest = %+v, %+v", empty, issues)
 	}
@@ -193,7 +198,7 @@ func TestConfigureDotfiles(t *testing.T) {
 		EnvVars:  map[string]string{"EDITOR": "vim"},
 		Git:      &manifest.Git{Name: str("Jane")},
 	}
-	pl, issues := plan.Configure(plan.Plan{}, m, ctx, tree, gitFinder(""))
+	pl, issues := plan.Configure(plan.Plan{}, m, ctx, tree, gitFinder(""), nil)
 	if len(issues) != 0 {
 		t.Fatalf("issues = %+v", issues)
 	}
@@ -209,7 +214,7 @@ func TestConfigureDotfiles(t *testing.T) {
 	}
 
 	// Only the dotfiles: a change on their own.
-	only, _ := plan.Configure(plan.Plan{}, &manifest.Manifest{Dotfiles: m.Dotfiles}, ctx, tree, nil)
+	only, _ := plan.Configure(plan.Plan{}, &manifest.Manifest{Dotfiles: m.Dotfiles}, ctx, tree, nil, nil)
 	if !only.HasChanges() || only.HasSteps() {
 		t.Errorf("HasChanges() = %v, HasSteps() = %v; want true, false", only.HasChanges(), only.HasSteps())
 	}
@@ -222,7 +227,7 @@ func TestConfigureDotfilesClone(t *testing.T) {
 	m := &manifest.Manifest{Dotfiles: &manifest.Dotfiles{Source: &url}, EnvVars: map[string]string{"EDITOR": "vim"}}
 	tree := newTree(map[string]treeNode{"/home/jane": {mode: fs.ModeDir | 0o755}})
 	packages := []plan.Package{{ToolID: "git", Name: "git"}}
-	pl, issues := plan.Configure(plan.Plan{Packages: packages}, m, ctx, tree, gitFinder(""))
+	pl, issues := plan.Configure(plan.Plan{Packages: packages}, m, ctx, tree, gitFinder(""), nil)
 	if len(issues) != 0 || pl.Dotfiles.Clone == nil || !pl.Dotfiles.Clone.GitAfterInstall {
 		t.Fatalf("clone = %+v, issues %+v; want git found after the packages", pl.Dotfiles.Clone, issues)
 	}
@@ -243,7 +248,7 @@ func TestConfigureDotfilesClone(t *testing.T) {
 		t.Errorf("after the clone: env = %+v", again.Env)
 	}
 	// Without git anywhere, the clone is an error.
-	if _, issues := plan.Configure(plan.Plan{}, m, ctx, newTree(map[string]treeNode{"/home/jane": {mode: fs.ModeDir | 0o755}}), gitFinder("")); !issues.HasErrors() {
+	if _, issues := plan.Configure(plan.Plan{}, m, ctx, newTree(map[string]treeNode{"/home/jane": {mode: fs.ModeDir | 0o755}}), gitFinder(""), nil); !issues.HasErrors() {
 		t.Errorf("no git: issues = %+v, want an error", issues)
 	}
 }

@@ -74,6 +74,10 @@ type Plan struct {
 	Shell *LoginShell
 	// Git is the plan of [git], nil without values; see Configure.
 	Git *userconf.Git
+	// Mise is the plan of [mise], nil without the section; see Configure.
+	// unpack runs its command as the user after git, with its own
+	// confirmation; when it has tools, Env also activates mise.
+	Mise *Mise
 	// NotPlanned names the manifest sections present in the file that the
 	// plan does not handle yet, such as "ports" or "firewall".
 	NotPlanned []string
@@ -91,11 +95,11 @@ func (p Plan) HasSteps() bool {
 // HasChanges reports whether applying the plan changes the machine,
 // hooks aside: steps to run, a dotfiles repository to clone or a dotfile
 // to place, a folder to create, an rc file whose valise block is not
-// known to hold these variables already, or a git configuration file to
-// write.
+// known to hold these variables already, a git configuration file to
+// write, or tools to install with mise.
 func (p Plan) HasChanges() bool {
 	return p.HasSteps() || p.Dotfiles.Changes() || p.FoldersToCreate() > 0 || (p.Env != nil && p.Env.State != userconf.EnvUnchanged) ||
-		(p.Git != nil && p.Git.State != userconf.GitUnchanged)
+		(p.Git != nil && p.Git.State != userconf.GitUnchanged) || p.Mise.HasChanges()
 }
 
 // FoldersToCreate returns how many of Folders do not exist yet.

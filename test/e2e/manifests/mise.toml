@@ -1,0 +1,12 @@
+# [mise]: mise itself from [tools] (the mise apt repository with apt,
+# extra with pacman; not available with dnf), then jq installed as the
+# user with mise use --global. unpack needs network access to mise.jdx.dev
+# and to the publisher of jq (repos suite only).
+[valise]
+schema = 1
+
+[tools]
+mise = "latest"
+
+[mise]
+tools = { jq = "latest" }

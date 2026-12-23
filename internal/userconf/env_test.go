@@ -136,7 +136,7 @@ func TestPlanEnv(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, issues := userconf.PlanEnv(tt.vars, tt.ctx, newFS(tt.nodes))
+			got, issues := userconf.PlanEnv(tt.vars, "", tt.ctx, newFS(tt.nodes))
 			var errs manifest.Issues
 			var warns []string
 			for _, is := range issues {
@@ -174,7 +174,7 @@ func TestPlanEnvVars(t *testing.T) {
 		"HOST": "{{ host.name }}",
 	}
 	ctx := context()
-	env, issues := userconf.PlanEnv(vars, ctx, newFS(map[string]node{"/home/jane": dir()}))
+	env, issues := userconf.PlanEnv(vars, "", ctx, newFS(map[string]node{"/home/jane": dir()}))
 	if len(issues) != 0 {
 		t.Fatal(issues)
 	}
@@ -200,7 +200,7 @@ func TestPlanEnvVars(t *testing.T) {
 	}
 	// A template whose value would add a line is refused.
 	ctx.Templates.HostName = "box\nexport X=1"
-	_, issues = userconf.PlanEnv(map[string]string{"HOST": "{{ host.name }}"}, ctx, newFS(map[string]node{"/home/jane": dir()}))
+	_, issues = userconf.PlanEnv(map[string]string{"HOST": "{{ host.name }}"}, "", ctx, newFS(map[string]node{"/home/jane": dir()}))
 	if len(issues) != 1 || issues[0].Path != "env_vars.HOST" || strings.Contains(issues[0].Message, "export X") {
 		t.Errorf("issues = %+v, want one error on env_vars.HOST without the value", issues)
 	}
@@ -276,7 +276,7 @@ func TestApplyEnv(t *testing.T) {
 			t.Parallel()
 			ctx := context()
 			m := newFS(map[string]node{"/home/jane": dir()})
-			env, issues := userconf.PlanEnv(vars, ctx, m)
+			env, issues := userconf.PlanEnv(vars, "", ctx, m)
 			if issues.HasErrors() {
 				t.Fatal(issues)
 			}
@@ -312,7 +312,7 @@ func TestApplyEnvTargetChanged(t *testing.T) {
 	t.Parallel()
 	ctx := context()
 	m := newFS(map[string]node{"/home/jane/.bashrc": link("a/rc"), "/home/jane/a/rc": file("")})
-	env, issues := userconf.PlanEnv(map[string]string{"EDITOR": "vim"}, ctx, m)
+	env, issues := userconf.PlanEnv(map[string]string{"EDITOR": "vim"}, "", ctx, m)
 	if issues.HasErrors() {
 		t.Fatal(issues)
 	}
@@ -323,5 +323,119 @@ func TestApplyEnvTargetChanged(t *testing.T) {
 	}
 	if len(m.written) != 0 {
 		t.Errorf("written = %v", m.written)
+	}
+}
+
+func TestPlanEnvMiseActivation(t *testing.T) {
+	t.Parallel()
+	const bashLine = `eval "$('/usr/bin/mise' activate bash)"`
+	block := func(lines ...string) string {
+		return rcblock.Start + "\n" + rcblock.Comment + "\n" + strings.Join(lines, "\n") + "\n" + rcblock.End + "\n"
+	}
+	tests := []struct {
+		name        string
+		vars        map[string]string
+		rc          *string
+		misePath    string
+		wantState   userconf.EnvState
+		wantRemoved bool
+		wantIssue   string
+	}{
+		{name: "new file, activation only", misePath: "/usr/bin/mise", wantState: userconf.EnvCreateFile},
+		{name: "already there", rc: ptr("echo hi\n" + block(bashLine)), misePath: "/usr/bin/mise", wantState: userconf.EnvUnchanged},
+		{name: "other path", rc: ptr(block(`eval "$('/usr/local/bin/mise' activate bash)"`)), misePath: "/usr/bin/mise", wantState: userconf.EnvReplace},
+		{
+			name: "removed when [mise] goes", vars: map[string]string{"EDITOR": "vim"},
+			rc: ptr(block("export EDITOR='vim'", bashLine)), wantState: userconf.EnvReplace, wantRemoved: true,
+		},
+		{
+			name: "activated outside the block", rc: ptr("eval \"$(mise activate bash)\"\n"), misePath: "/usr/bin/mise",
+			wantState: userconf.EnvAppend, wantIssue: "~/.bashrc already activates mise (line 1)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			nodes := map[string]node{"/home/jane": dir()}
+			if tt.rc != nil {
+				nodes["/home/jane/.bashrc"] = file(*tt.rc)
+			}
+			env, issues := userconf.PlanEnv(tt.vars, tt.misePath, context(), newFS(nodes))
+			if env == nil || env.State != tt.wantState || env.ActivationRemoved != tt.wantRemoved {
+				t.Fatalf("PlanEnv() = %+v, want state %v, removed %v", env, tt.wantState, tt.wantRemoved)
+			}
+			if tt.misePath != "" && env.Activation != bashLine {
+				t.Errorf("Activation = %q", env.Activation)
+			}
+			switch {
+			case tt.wantIssue == "" && len(issues) != 0:
+				t.Errorf("issues = %+v", issues)
+			case tt.wantIssue != "" && (len(issues) != 1 || issues[0].Path != "mise" || !strings.Contains(issues[0].Message, tt.wantIssue)):
+				t.Errorf("issues = %+v, want %q", issues, tt.wantIssue)
+			}
+		})
+	}
+}
+
+func TestApplyEnvMiseActivation(t *testing.T) {
+	t.Parallel()
+	ctx := context()
+	m := newFS(map[string]node{"/home/jane": dir()})
+	env, issues := userconf.PlanEnv(nil, "/usr/bin/mise", ctx, m)
+	if len(issues) != 0 || env == nil {
+		t.Fatalf("PlanEnv() = %+v, %+v", env, issues)
+	}
+	// unpack finds mise elsewhere after the packages.
+	if err := env.SetMise("/usr/local/bin/mise"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := userconf.ApplyEnv(env, userconf.EnvInput{}, ctx, m, m)
+	if err != nil || got != userconf.EnvWritten {
+		t.Fatalf("ApplyEnv() = %v, %v", got, err)
+	}
+	want := rcblock.Start + "\n" + rcblock.Comment + "\n" + `eval "$('/usr/local/bin/mise' activate bash)"` + "\n" + rcblock.End + "\n"
+	if rc := m.nodes["/home/jane/.bashrc"]; rc.data != want || rc.mode.Perm() != 0o644 {
+		t.Errorf("~/.bashrc (%v) = %q, want %q", rc.mode, rc.data, want)
+	}
+	if got, err := userconf.ApplyEnv(env, userconf.EnvInput{}, ctx, m, m); err != nil || got != userconf.EnvNotChanged {
+		t.Errorf("ApplyEnv() again = %v, %v; want EnvNotChanged", got, err)
+	}
+	if err := env.SetMise("relative/mise"); err == nil {
+		t.Error("SetMise(relative) = nil, want an error")
+	}
+	if err := env.SetMise(""); err != nil || env.Activation != "" {
+		t.Errorf("SetMise(\"\") = %v, Activation %q", err, env.Activation)
+	}
+}
+
+func TestApplyEnvVarsLeftOutWithActivation(t *testing.T) {
+	t.Parallel()
+	const bashLine = `eval "$('/usr/bin/mise' activate bash)"`
+	ctx := context()
+	rc := block(bashLine)
+	m := newFS(map[string]node{"/home/jane/.bashrc": file(rc)})
+	env, issues := userconf.PlanEnv(map[string]string{"PATH": "/opt/bin"}, "/usr/bin/mise", ctx, m)
+	if issues.HasErrors() || env == nil {
+		t.Fatalf("PlanEnv() = %+v, %+v", env, issues)
+	}
+	got, err := userconf.ApplyEnv(env, userconf.EnvInput{Include: func(string) bool { return false }}, ctx, m, m)
+	if err != nil || got != userconf.EnvVarsLeftOut {
+		t.Fatalf("ApplyEnv() = %v, %v; want EnvVarsLeftOut", got, err)
+	}
+	if len(m.written) != 0 || m.nodes["/home/jane/.bashrc"].data != rc {
+		t.Errorf("written = %v, ~/.bashrc = %q; want it unchanged", m.written, m.nodes["/home/jane/.bashrc"].data)
+	}
+}
+
+func TestPlanEnvMiseNoShell(t *testing.T) {
+	t.Parallel()
+	ctx := context()
+	ctx.Rc.Shell = "/bin/tcsh"
+	env, issues := userconf.PlanEnv(nil, "/usr/bin/mise", ctx, newFS(map[string]node{"/home/jane": dir()}))
+	if env != nil || len(issues) != 1 || issues[0].Severity != manifest.Warning || issues[0].Path != "mise" {
+		t.Errorf("PlanEnv() = %+v, %+v; want no block and a warning on mise", env, issues)
+	}
+	if env, issues := userconf.PlanEnv(nil, "", ctx, nil); env != nil || issues != nil {
+		t.Errorf("PlanEnv() without vars and mise = %+v, %+v", env, issues)
 	}
 }

@@ -1,0 +1,8 @@
+[valise]
+schema = 1
+
+[mise]
+tools = { node = 22 }
+
+[shell]
+default = "zsh"

@@ -150,6 +150,12 @@ func TestResolveEmbedded(t *testing.T) {
 		{"gh system is the distribution package", "gh", system(), trixie, wantStep{pkg: "gh"}},
 		{"vscode latest from its repo", "vscode", latest(), trixie, wantStep{pkg: "code", repo: "microsoft",
 			uris: []string{"https://packages.microsoft.com/repos/code"}, suite: "stable"}},
+		{"mise latest from its repo", "mise", latest(), trixie, wantStep{pkg: "mise", repo: "mise",
+			uris: []string{"https://mise.jdx.dev/deb"}, suite: "stable"}},
+		{"mise fixed suite on ubuntu", "mise", catalog.Request{}, noble, wantStep{pkg: "mise", repo: "mise",
+			uris: []string{"https://mise.jdx.dev/deb"}, suite: "stable"}},
+		{"mise fixed suite on any release", "mise", latest(), bullseye, wantStep{pkg: "mise", repo: "mise",
+			uris: []string{"https://mise.jdx.dev/deb"}, suite: "stable"}},
 		{"python default is system", "python", catalog.Request{}, trixie, wantStep{pkg: "python3"}},
 		{"git default", "git", catalog.Request{}, trixie, wantStep{pkg: "git"}},
 		{"redis service", "redis", withService(catalog.Request{}), trixie, wantStep{pkg: "redis-server", service: "redis-server"}},
@@ -164,6 +170,8 @@ func TestResolveEmbedded(t *testing.T) {
 		{"brew docker is a cask", "docker", catalog.Request{}, macOS, wantStep{pkg: "docker-desktop", cask: true}},
 		{"brew docker system", "docker", system(), macOS, wantStep{pkg: "docker-desktop", cask: true}},
 		{"brew python", "python", system(), macOS, wantStep{pkg: "python@3.13"}},
+		{"brew mise", "mise", latest(), macOS, wantStep{pkg: "mise"}},
+		{"brew mise on linux", "mise", catalog.Request{}, brewLnx, wantStep{pkg: "mise"}},
 
 		{"dnf node default", "node", catalog.Request{}, fedora, wantStep{pkg: "nodejs", warnings: []string{fedoraNodeNote}}},
 		{"dnf node system", "node", system(), fedora, wantStep{pkg: "nodejs", warnings: []string{fedoraNodeNote}}},
@@ -187,6 +195,7 @@ func TestResolveEmbedded(t *testing.T) {
 		{"pacman nginx service", "nginx", withService(catalog.Request{}), arch, wantStep{pkg: "nginx", service: "nginx"}},
 		{"pacman build-essential", "build-essential", catalog.Request{}, arch, wantStep{pkg: "base-devel"}},
 		{"pacman python", "python", catalog.Request{}, arch, wantStep{pkg: "python"}},
+		{"pacman mise from extra", "mise", catalog.Request{}, arch, wantStep{pkg: "mise"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -231,6 +240,12 @@ func TestResolveEmbeddedErrors(t *testing.T) {
 			"vscode is not available with dnf on this platform"},
 		{"repository-only tool on pacman", "vscode", system(), arch, catalog.ErrUnavailable,
 			"vscode is not available with pacman on this platform"},
+		{"mise is not available with dnf", "mise", latest(), fedora, catalog.ErrUnavailable,
+			"mise is not available with dnf on this platform"},
+		{"mise system without a distribution package", "mise", system(), trixie, catalog.ErrNoDistroPackage,
+			`mise has no package in the distribution repositories; use "latest" to install mise from repository mise`},
+		{"mise has no versions", "mise", prefix("2026"), trixie, catalog.ErrNoVersionPrefix,
+			`mise does not support version prefixes; use "latest" or "system"`},
 		{"pacman is a Linux manager", "git", latest(), pacmanMac, catalog.ErrUnavailable,
 			"git is not available with pacman on this platform"},
 		{"dnf without a ready service", "postgresql", withService(latest()), fedora, catalog.ErrNoService,

@@ -241,6 +241,7 @@ func TestRiskyReason(t *testing.T) {
 			"GIT_EXTERNAL_DIFF", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
 		},
 		"less opens": {"LESSOPEN", "LESSCLOSE"},
+		"mise":       {"MISE_DATA_DIR", "MISE_CONFIG_FILE", "MISE_GLOBAL_CONFIG_FILE", "MISE_SHIMS_DIR", "mise_env"},
 		"TLS certificates": {
 			"HTTPS_PROXY", "http_proxy", "all_proxy", "SSL_CERT_FILE", "NODE_TLS_REJECT_UNAUTHORIZED",
 			"GIT_SSL_NO_VERIFY", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
@@ -258,7 +259,7 @@ func TestRiskyReason(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"EDITOR", "VISUAL", "PAGER", "MANPAGER", "LANG", "GOPATH", "GOPRIVATE", "JAVA_HOME", "API_KEYX", "NO_PROXY", "PATHS", "PROMPTS"} {
+	for _, name := range []string{"EDITOR", "VISUAL", "PAGER", "MANPAGER", "LANG", "GOPATH", "GOPRIVATE", "JAVA_HOME", "API_KEYX", "NO_PROXY", "PATHS", "PROMPTS", "MISE", "XMISE_DATA_DIR"} {
 		if r := userconf.RiskyReason(name); r != "" {
 			t.Errorf("RiskyReason(%s) = %q, want none", name, r)
 		}

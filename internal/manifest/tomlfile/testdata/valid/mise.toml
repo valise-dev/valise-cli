@@ -1,0 +1,8 @@
+[valise]
+schema = 1
+
+[tools]
+mise = "latest"
+
+[mise]
+tools = { node = "lts", pnpm = "latest", opentofu = "1.9", "k3s.io" = "1" }
