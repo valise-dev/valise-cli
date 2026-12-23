@@ -1,0 +1,32 @@
+# Verified 2026-12-23: apt package with apt-cache policy on Debian 13
+# (trixie), Debian 12 (bookworm) and Ubuntu 24.04 (noble): tree 2.2.1-1,
+# 2.1.0-1, 2.1.1-2ubuntu3.24.04.2; brew formula with the formulae.brew.sh
+# API (HTTP 200, tree 2.3.2).
+#
+# dnf: verified 2026-12-23 with dnf repoquery on Fedora 45 (fedora
+# repository): tree 2.3.1-2.fc45, /usr/bin/tree (dnf repoquery -l).
+# pacman: verified 2026-12-23 with pacman -Si on Arch Linux (extra
+# repository): tree 2.3.2-1, usr/bin/tree (pacman -Fl).
+
+[tool]
+id = "tree"
+name = "tree"
+description = "Lists the contents of directories as a tree"
+homepage = "https://gitlab.com/OldManProgrammer/unix-tree"
+category = "utility"
+command = "tree"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "tree"
+
+[dnf]
+package = "tree"
+
+[pacman]
+package = "tree"
+
+[brew]
+formula = "tree"

@@ -3,6 +3,7 @@ package packing_test
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -237,6 +238,36 @@ func TestBuildUncapturedReason(t *testing.T) {
 	if got := r.Uncaptured[0].Reason; !strings.Contains(got, "no version of postgresql installs postgresql-16") ||
 		!strings.Contains(got, "pgdg has no packages for plucky") {
 		t.Errorf("Reason = %q", got)
+	}
+}
+
+// TestBuildBase checks that Package.Base does not change what is
+// captured, and that SplitBase keeps the order of each part.
+func TestBuildBase(t *testing.T) {
+	t.Parallel()
+	installed := []packing.Package{
+		{Name: "bash", Version: "5.2.37-2", Base: true},
+		{Name: "curl", Version: "8.14.1-2", Base: true},
+		{Name: "libc6", Version: "2.41-12", Base: true},
+		{Name: "sudo", Version: "1.9.16p2-3"},
+		{Name: "zzz-local", Version: "1.0"},
+	}
+	r := packing.Build(embeddedCatalog(t), trixie, packing.Input{Installed: installed})
+	if len(r.Tools) != 1 || r.Tools[0].ID != "curl" {
+		t.Errorf("Tools = %+v, want curl", r.Tools)
+	}
+	chosen, base := packing.SplitBase(r.NotInCatalog())
+	names := func(pkgs []packing.Package) (out []string) {
+		for _, p := range pkgs {
+			out = append(out, p.Name)
+		}
+		return out
+	}
+	if got, want := names(chosen), []string{"sudo", "zzz-local"}; !slices.Equal(got, want) {
+		t.Errorf("chosen = %q, want %q", got, want)
+	}
+	if got, want := names(base), []string{"bash", "libc6"}; !slices.Equal(got, want) {
+		t.Errorf("base = %q, want %q", got, want)
 	}
 }
 

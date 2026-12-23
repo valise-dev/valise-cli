@@ -111,23 +111,68 @@ func onlyUnknownPackages(err error) bool {
 // installed when one of its lines says so. A line without three fields, or
 // with a status that is not three words, makes the output unexpected.
 func parseDpkg(out string) (map[string]string, error) {
-	result := map[string]string{}
+	records, err := parseDpkgRecords(out, 3)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]string, len(records))
+	for name, fields := range records {
+		result[name] = fields[2]
+	}
+	return result, nil
+}
+
+// dpkgRecordFormat is dpkgFormat with, after the version, the priority
+// (such as "required" or "optional") and the section (such as "libs" or
+// "contrib/libs") of each package.
+const dpkgRecordFormat = "${Package}\t${Status}\t${Version}\t${Priority}\t${Section}\n"
+
+// parseDpkgRecords returns the fields of each installed package of the
+// output of dpkg-query with a format of n tab-separated fields whose first
+// three are those of dpkgFormat. A package listed once per architecture is
+// installed when one of its lines says so; the first such line is kept. A
+// line without n fields, or with a status that is not three words, makes
+// the output unexpected.
+func parseDpkgRecords(out string, n int) (map[string][]string, error) {
+	result := map[string][]string{}
 	for line := range strings.Lines(out) {
 		line = strings.TrimRight(line, "\n")
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		fields := strings.Split(line, "\t")
-		if len(fields) != 3 {
+		if len(fields) != n {
 			return nil, fmt.Errorf("unexpected output from %s: %q", dpkgQuery, line)
 		}
 		name, status, version := fields[0], strings.Fields(fields[1]), fields[2]
 		if name == "" || len(status) != 3 || strings.ContainsFunc(name, isSpaceOrControl) {
 			return nil, fmt.Errorf("unexpected output from %s: %q", dpkgQuery, line)
 		}
+		if _, seen := result[name]; seen {
+			continue
+		}
 		if status[1] == "ok" && status[2] == "installed" && version != "" {
-			result[name] = version
+			result[name] = fields
 		}
 	}
 	return result, nil
+}
+
+// aptBase reports whether a package of the given dpkg priority and
+// section belongs to the base system or is a shared library, rather than
+// a choice of the user: priority required or important (Debian policy
+// 2.5: what a working system needs), or section libs or oldlibs, with or
+// without an archive area prefix such as "contrib/" (policy 2.4: libraries
+// other packages depend on). Name patterns (lib*, *-common, *-data) are
+// not used: they also match programs users choose, such as nfs-common.
+func aptBase(priority, section string) bool {
+	switch priority {
+	case "required", "important":
+		return true
+	}
+	switch section[strings.LastIndexByte(section, '/')+1:] {
+	case "libs", "oldlibs":
+		return true
+	}
+	return false
 }

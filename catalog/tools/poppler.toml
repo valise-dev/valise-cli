@@ -1,0 +1,35 @@
+# Verified 2026-12-23: apt package with apt-cache policy on Debian 13
+# (trixie), Debian 12 (bookworm) and Ubuntu 24.04 (noble): poppler-utils
+# 25.03.0-5+deb13u4, 22.12.0-2+deb12u3, 24.02.0-1ubuntu9.11; brew formula
+# with the formulae.brew.sh API (HTTP 200, poppler 26.12.0, which includes
+# the utilities).
+#
+# dnf: verified 2026-12-23 with dnf repoquery on Fedora 45 (fedora and
+# updates repositories): poppler-utils 26.08.0-2.fc45, /usr/bin/pdftotext
+# (dnf repoquery -l).
+# pacman: verified 2026-12-23 with pacman -Si on Arch Linux (extra
+# repository): poppler 26.12.0-1, which includes the utilities,
+# usr/bin/pdftotext (pacman -Fl).
+
+[tool]
+id = "poppler"
+name = "Poppler utilities"
+description = "Command-line PDF tools: pdftotext, pdfinfo, pdfimages, pdftoppm"
+homepage = "https://poppler.freedesktop.org/"
+category = "utility"
+command = "pdftotext"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "poppler-utils"
+
+[dnf]
+package = "poppler-utils"
+
+[pacman]
+package = "poppler"
+
+[brew]
+formula = "poppler"

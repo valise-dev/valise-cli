@@ -1,6 +1,7 @@
 # mise registry short names that valise pack looks for as loose programs in
-# ~/.local/bin, ~/.cargo/bin and ~/go/bin. A program found there is offered
-# as a [mise] tool with version "latest", unchecked in the review.
+# ~/.local/bin, ~/.cargo/bin, ~/go/bin and /usr/local/bin. A program found
+# there is offered as a [mise] tool with version "latest", unchecked in the
+# review.
 #
 # Source: https://mise.jdx.dev/registry.html (the registry/ files of
 # https://github.com/jdx/mise). Every name below was checked against it on

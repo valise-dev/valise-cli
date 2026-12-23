@@ -1,0 +1,34 @@
+# Verified 2026-12-23: apt package with apt-cache policy on Debian 13
+# (trixie), Debian 12 (bookworm) and Ubuntu 24.04 (noble): unzip
+# 6.0-29+deb13u1, 6.0-28+deb12u1, 6.0-28ubuntu4.1; brew formula with the
+# formulae.brew.sh API (HTTP 200, unzip 6.0). The formula is keg-only
+# (provided by macOS): brew installs it without linking it into PATH, so
+# the unzip in PATH stays /usr/bin/unzip.
+#
+# dnf: verified 2026-12-23 with dnf repoquery on Fedora 45 (fedora
+# repository): unzip 6.0-71.fc45, /usr/bin/unzip (dnf repoquery -l).
+# pacman: verified 2026-12-23 with pacman -Si on Arch Linux (extra
+# repository): unzip 6.0-23, usr/bin/unzip (pacman -Fl).
+
+[tool]
+id = "unzip"
+name = "UnZip"
+description = "Lists, tests and extracts files from ZIP archives"
+homepage = "https://infozip.sourceforge.net/UnZip.html"
+category = "utility"
+command = "unzip"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "unzip"
+
+[dnf]
+package = "unzip"
+
+[pacman]
+package = "unzip"
+
+[brew]
+formula = "unzip"

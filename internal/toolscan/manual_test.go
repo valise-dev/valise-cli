@@ -53,7 +53,7 @@ func TestParseNodeVersionH(t *testing.T) {
 
 var commands = map[string]string{
 	"rg": "ripgrep", "terraform": "terraform", "gh": "github-cli", "mise": "mise", "kubectl": "kubectl",
-	"ruff": "ruff", "fd": "fd", "fzf": "fzf", "BAD": "Not Valid",
+	"ruff": "ruff", "fd": "fd", "fzf": "fzf", "BAD": "Not Valid", "aws": "aws-cli", "helm": "helm",
 }
 
 func TestLoose(t *testing.T) {
@@ -111,6 +111,37 @@ func TestLoose(t *testing.T) {
 		{"relative UV_TOOL_DIR is ignored", map[string]string{"UV_TOOL_DIR": "uvt"}, map[string]node{
 			local + "/rg": link("/home/u/.local/share/uv/tools/ripgrep/bin/rg"),
 		}, []string{"uv ripgrep  /home/u/.local/share/uv/tools problem=" + UvToolProblem}},
+		{"/usr/local/bin", nil, map[string]node{
+			localBinDir + "/aws":       link("/usr/local/aws-cli/v2/current/bin/aws"),
+			localBinDir + "/kubectl":   file("ELF"),
+			localBinDir + "/terraform": link("../Cellar/terraform/1.9.0/bin/terraform"),
+			localBinDir + "/helm":      link("/Applications/Docker.app/Contents/Resources/bin/helm"),
+			localBinDir + "/fzf":       link("/usr/bin/fzf"),
+			localBinDir + "/gh":        link("/usr/local/lib/node_modules/gh/bin/gh"),
+			localBinDir + "/rg":        file("ELF"),
+			local + "/rg":              file("ELF"),
+		}, []string{
+			"binary ripgrep latest " + local + "/rg notes=found as the program rg unchecked",
+			"binary aws-cli latest " + localBinDir + "/aws notes=found as the program aws unchecked",
+			"binary kubectl latest " + localBinDir + "/kubectl unchecked",
+		}},
+		{"links out of WSL are reported", nil, map[string]node{
+			localBinDir + "/kubectl":   link("/mnt/wsl/docker-desktop/cli-tools/usr/local/bin/kubectl"),
+			localBinDir + "/helm":      link("/mnt/c/Program Files/Docker/Docker/resources/bin/helm"),
+			localBinDir + "/terraform": link("/mnt/D/tools/terraform"),
+			localBinDir + "/aws":       link("/usr/local/aws-cli/v2/current/bin/aws"),
+			localBinDir + "/gh":        link("/mnt/data/gh/bin/gh"),
+			localBinDir + "/fzf":       link("/mntc/fzf"),
+		}, []string{
+			"binary aws-cli latest " + localBinDir + "/aws notes=found as the program aws unchecked",
+			"binary fzf latest " + localBinDir + "/fzf unchecked",
+			"binary github-cli latest " + localBinDir + "/gh notes=found as the program gh unchecked",
+			"binary helm  " + localBinDir + "/helm problem=" + WSLProblem,
+			"binary kubectl  " + localBinDir + "/kubectl problem=" + WSLProblem,
+			"binary terraform  " + localBinDir + "/terraform problem=" + WSLProblem,
+		}},
+		{"unreadable /usr/local/bin", nil, map[string]node{localBinDir: failingDir(errDenied)},
+			[]string{"binary   " + localBinDir + " problem=permission denied"}},
 	}
 	runDetector(t, func(s scanner) []Detection { return s.loose(commands) }, cases)
 	runDetector(t, func(s scanner) []Detection { return s.loose(nil) }, []detectorCase{

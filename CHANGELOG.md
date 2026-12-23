@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Catalog 2026.12.5: tools `tree`, `unzip`, `poppler` (the PDF
+  utilities: `poppler-utils` with apt and dnf, `poppler` with pacman and
+  brew), `tesseract` (`tesseract-ocr` with apt) and `tesseract-spa`, the
+  Spanish data of Tesseract (`tesseract-ocr-spa`, `tesseract-langpack-spa`,
+  `tesseract-data-spa`; brew `tesseract-lang`, which holds every
+  language), checked on Debian 13 and 12, Ubuntu 24.04, Fedora 45, Arch
+  Linux and the Homebrew API on 2026-12-23.
+
+### Changed
+
+- The `valise pack` review lists the packages not in the catalog that you
+  chose first and by name, and only counts those of the base system and
+  the shared libraries (`90 base system packages and libraries not
+  listed`), which used to fill the list: with apt, `Priority` `required`
+  or `important` and `Section` `libs` or `oldlibs` (read with the same
+  `dpkg-query` run); with pacman, the `base` meta package. What is
+  captured to `[tools]` does not change.
+- `valise pack` also looks for loose programs of `catalog/mise-names.txt`
+  in `/usr/local/bin`, after the directories of the user: the AWS CLI v2
+  installer's link `/usr/local/bin/aws` and a `kubectl` copied there are
+  proposed, unchecked, as `aws-cli` and `kubectl`. Links into Homebrew's
+  directories under `/usr/local`, `/Applications` or the npm globals of
+  `/usr/local/lib/node_modules` are not loose programs. On WSL, links
+  into `/mnt/wsl` (Docker Desktop's `kubectl`) or a Windows drive
+  (`/mnt/c`) are listed as not captured (`provided by Docker Desktop or
+  Windows through WSL`). See
+  [ADR 0009](docs/adr/0009-pack-detects-tools.md).
+- With apt, a multi-arch package installed for several architectures
+  (such as `libc6` for amd64 and i386) now takes the first installed
+  record of `dpkg-query`; there is no practical effect, as `Multi-Arch:
+  same` packages share the version.
+
 ## [0.5.0] - 2026-12-23
 
 ### Added
