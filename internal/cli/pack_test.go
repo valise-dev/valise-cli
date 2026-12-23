@@ -378,6 +378,40 @@ func TestPackNotCapturedList(t *testing.T) {
 	}
 }
 
+// TestPackNotCapturedBase checks that the packages of the base system and
+// the shared libraries are counted, not listed, after the packages the
+// user chose, so that none is hidden among them.
+func TestPackNotCapturedBase(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		installed []packing.Package
+		want      string
+	}{
+		{"chosen and base", []packing.Package{
+			{Name: "bash", Version: "5.2.37-2", Base: true},
+			{Name: "libc6", Version: "2.41-12", Base: true},
+			{Name: "locales", Version: "2.41-12"},
+			{Name: "zlib1g", Version: "1:1.3.dfsg-3", Base: true},
+			{Name: "sudo", Version: "1.9.16p2-3"},
+		}, "Not captured, not in the catalog (5 packages installed explicitly):\n" +
+			"  locales, sudo\n  3 base system packages and libraries not listed\n"},
+		{"one base package only", []packing.Package{{Name: "bash", Version: "5.2.37-2", Base: true}},
+			"Not captured, not in the catalog (1 package installed explicitly):\n" +
+				"  1 base system package or library not listed\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := runWith(t, packDeps(trixieSystemd, fakePacker{installed: tt.installed}), "pack", "--stdout")
+			if r.code != ExitOK {
+				t.Fatalf("exit code = %d, want 0; stderr:\n%s", r.code, r.stderr)
+			}
+			assertContains(t, "stderr", r.stderr, tt.want)
+		})
+	}
+}
+
 func TestPackErrors(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

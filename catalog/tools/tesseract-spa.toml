@@ -1,0 +1,33 @@
+# Verified 2026-12-23: apt package with apt-cache policy on Debian 13
+# (trixie), Debian 12 (bookworm) and Ubuntu 24.04 (noble):
+# tesseract-ocr-spa 1:4.1.0-2 on all three; brew formula with the
+# formulae.brew.sh API (HTTP 200, tesseract-lang 4.1.0): Homebrew has no
+# formula per language: tesseract-lang installs the data of every
+# language, Spanish included.
+#
+# dnf: verified 2026-12-23 with dnf repoquery on Fedora 45 (fedora
+# repository): tesseract-langpack-spa 4.1.0-13.fc45.
+# pacman: verified 2026-12-23 with pacman -Si on Arch Linux (extra
+# repository): tesseract-data-spa 2:4.1.0-5 (provides tessdata).
+
+[tool]
+id = "tesseract-spa"
+name = "Tesseract Spanish data"
+description = "Spanish language data for the Tesseract OCR engine"
+homepage = "https://github.com/tesseract-ocr/tessdata_fast"
+category = "utility"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "tesseract-ocr-spa"
+
+[dnf]
+package = "tesseract-langpack-spa"
+
+[pacman]
+package = "tesseract-data-spa"
+
+[brew]
+formula = "tesseract-lang"

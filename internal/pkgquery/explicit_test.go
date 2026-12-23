@@ -12,7 +12,7 @@ import (
 
 const (
 	aptMarkCmd  = "/usr/bin/apt-mark showmanual"
-	dpkgAllCmd  = "/usr/bin/dpkg-query -W --showformat=" + dpkgFormat
+	dpkgAllCmd  = "/usr/bin/dpkg-query -W --showformat=" + dpkgRecordFormat
 	dnfUserCmd  = "/usr/bin/dnf -C repoquery --userinstalled --qf=" + dnfUserFormat
 	pacmanQeCmd = "/usr/bin/pacman -Qe"
 	leavesCmd   = brewPath + " leaves --installed-on-request"
@@ -27,18 +27,32 @@ var explicitSystem = map[string]string{
 
 func pkg(name, version string) packing.Package { return packing.Package{Name: name, Version: version} }
 
+// base is a package of the base system or a shared library.
+func base(name, version string) packing.Package {
+	return packing.Package{Name: name, Version: version, Base: true}
+}
+
 func TestAPTMarkExplicit(t *testing.T) {
 	t.Parallel()
 	var calls []call
 	r := fakeRunner{
 		inSystem: explicitSystem,
 		replies: map[string]reply{
-			aptMarkCmd: {out: "jq\nlibc6:i386\nlibc6\nremoved-since\n\nhtop\n"},
-			dpkgAllCmd: {out: "htop\tinstall ok installed\t3.4.1-5\n" +
-				"jq\tinstall ok installed\t1.7.1-6\n" +
-				"libc6\tinstall ok installed\t2.41-12\n" +
-				"removed-since\tdeinstall ok config-files\t1.0-1\n" +
-				"libjq1\tinstall ok installed\t1.7.1-6\n"},
+			aptMarkCmd: {out: "jq\nlibc6:i386\nlibc6\nremoved-since\n\nhtop\nbash\napt\n" +
+				"libfoo2\nzlib1g\nreadline-common\nnfs-common\nlocales\n"},
+			dpkgAllCmd: {out: "htop\tinstall ok installed\t3.4.1-5\toptional\tutils\n" +
+				"jq\tinstall ok installed\t1.7.1-6\toptional\tutils\n" +
+				"libc6\tinstall ok installed\t2.41-12\toptional\tlibs\n" +
+				"libc6\tinstall ok installed\t2.41-12\toptional\tlibs\n" +
+				"removed-since\tdeinstall ok config-files\t1.0-1\toptional\tutils\n" +
+				"libjq1\tinstall ok installed\t1.7.1-6\toptional\tlibs\n" +
+				"bash\tinstall ok installed\t5.2.37-2\trequired\tshells\n" +
+				"apt\tinstall ok installed\t3.0.3\timportant\tadmin\n" +
+				"libfoo2\tinstall ok installed\t2.0-1\toptional\tcontrib/oldlibs\n" +
+				"zlib1g\tinstall ok installed\t1:1.3.dfsg-3\toptional\tlibs\n" +
+				"readline-common\tinstall ok installed\t8.2-6\toptional\tutils\n" +
+				"nfs-common\tinstall ok installed\t1:2.8.3-1\toptional\tnet\n" +
+				"locales\tinstall ok installed\t2.41-12\tstandard\tlocalization\n"},
 		},
 		calls: &calls,
 	}
@@ -46,13 +60,38 @@ func TestAPTMarkExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Explicit error: %v", err)
 	}
-	want := []packing.Package{pkg("htop", "3.4.1-5"), pkg("jq", "1.7.1-6"), pkg("libc6", "2.41-12")}
+	want := []packing.Package{
+		base("apt", "3.0.3"), base("bash", "5.2.37-2"), pkg("htop", "3.4.1-5"), pkg("jq", "1.7.1-6"),
+		base("libc6", "2.41-12"), base("libfoo2", "2.0-1"), pkg("locales", "2.41-12"), pkg("nfs-common", "1:2.8.3-1"),
+		pkg("readline-common", "8.2-6"), base("zlib1g", "1:1.3.dfsg-3"),
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Explicit = %+v, want %+v", got, want)
 	}
 	for _, c := range calls {
 		if c.opts.Timeout == 0 || len(c.opts.Env) == 0 || c.opts.Env[0] != "LC_ALL=C" {
 			t.Errorf("run %q: options %+v, want LC_ALL=C and a timeout", c.argv, c.opts)
+		}
+	}
+}
+
+func TestAPTBase(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		priority, section string
+		want              bool
+	}{
+		{"", "", false},
+		{"", "libs", true},
+		{"required", "", true},
+		{"optional", "", false},
+		{"", "contrib/", false},
+		{"", "/", false},
+		{"", "non-free/oldlibs", true},
+		{"extra", "libdevel", false},
+	} {
+		if got := aptBase(c.priority, c.section); got != c.want {
+			t.Errorf("aptBase(%q, %q) = %v, want %v", c.priority, c.section, got, c.want)
 		}
 	}
 }
@@ -73,10 +112,10 @@ func TestExplicitFailsClosed(t *testing.T) {
 		{"apt-mark prints spaces", aptReader, map[string]reply{aptMarkCmd: {out: "two words\n"}}, nil, "unexpected output from apt-mark"},
 		{"apt-mark prints a glob", aptReader, map[string]reply{aptMarkCmd: {out: "lib*\n"}}, nil, "unexpected output from apt-mark"},
 		{"dpkg-query prints garbage", aptReader, map[string]reply{
-			aptMarkCmd: {out: "jq\n"}, dpkgAllCmd: {out: "jq installed\n"},
+			aptMarkCmd: {out: "jq\n"}, dpkgAllCmd: {out: "jq\tinstall ok installed\t1.7.1-6\n"},
 		}, nil, "unexpected output from dpkg-query"},
 		{"dpkg-query prints a bad version", aptReader, map[string]reply{
-			aptMarkCmd: {out: "jq\n"}, dpkgAllCmd: {out: "jq\tinstall ok installed\t1.7 $(x)\n"},
+			aptMarkCmd: {out: "jq\n"}, dpkgAllCmd: {out: "jq\tinstall ok installed\t1.7 $(x)\toptional\tutils\n"},
 		}, nil, `unexpected output from dpkg-query: version "1.7 $(x)" of jq`},
 		{"dnf fails", dnfReader, map[string]reply{dnfUserCmd: exitErr}, nil, "something broke"},
 		{"dnf prints two fields", dnfReader, map[string]reply{dnfUserCmd: {out: "jq\tx86_64\n"}}, nil, "unexpected output from dnf"},
@@ -159,13 +198,13 @@ func TestDNFUserInstalledExplicit(t *testing.T) {
 func TestPacmanExplicit(t *testing.T) {
 	t.Parallel()
 	r := fakeRunner{inSystem: explicitSystem, replies: map[string]reply{
-		pacmanQeCmd: {out: "base-devel 1-2\nvalkey 8.1.1-1\n\ngithub-cli 2.63.0-1\n"},
+		pacmanQeCmd: {out: "base-devel 1-2\nvalkey 8.1.1-1\n\ngithub-cli 2.63.0-1\nbase 3-3\n"},
 	}}
 	got, err := Pacman{Runner: r}.Explicit()
 	if err != nil {
 		t.Fatalf("Explicit error: %v", err)
 	}
-	want := []packing.Package{pkg("base-devel", "1-2"), pkg("github-cli", "2.63.0-1"), pkg("valkey", "8.1.1-1")}
+	want := []packing.Package{base("base", "3-3"), pkg("base-devel", "1-2"), pkg("github-cli", "2.63.0-1"), pkg("valkey", "8.1.1-1")}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Explicit = %+v, want %+v", got, want)
 	}

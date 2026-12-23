@@ -58,8 +58,9 @@ const aptMark = "apt-mark"
 
 // APTMark reads the packages installed explicitly with apt: apt-mark
 // showmanual lists the packages not marked as automatically installed,
-// and dpkg-query -W their versions. Both only read local files. They come
-// from the system directories, never from PATH.
+// and dpkg-query -W their versions, priorities and sections. Both only
+// read local files. They come from the system directories, never from
+// PATH.
 type APTMark struct {
 	Runner SystemRunner
 }
@@ -69,7 +70,8 @@ type APTMark struct {
 // ("name:i386") is listed under its name. A manual mark of a package that
 // is no longer installed is left out. Any line of apt-mark that is not a
 // plain name, and a version of a listed package that is not a valid
-// Debian version, fail the read.
+// Debian version, fail the read. A package of the base system or a shared
+// library (aptBase) is marked Base.
 func (a APTMark) Explicit() ([]packing.Package, error) {
 	markPath, err := a.Runner.LookRootProgram(aptMark)
 	if err != nil {
@@ -101,24 +103,25 @@ func (a APTMark) Explicit() ([]packing.Package, error) {
 		return nil, nil
 	}
 	// Without names, dpkg-query -W lists every package it knows.
-	listed, err := a.Runner.OutputWith(platform.CommandOptions{Env: aptEnv, Timeout: dpkgTimeout}, dpkgPath, "-W", "--showformat="+dpkgFormat)
+	listed, err := a.Runner.OutputWith(platform.CommandOptions{Env: aptEnv, Timeout: dpkgTimeout}, dpkgPath, "-W", "--showformat="+dpkgRecordFormat)
 	if err != nil {
 		return nil, fmt.Errorf("%s -W: %w", dpkgQuery, describe(err))
 	}
-	installed, err := parseDpkg(string(listed))
+	installed, err := parseDpkgRecords(string(listed), 5)
 	if err != nil {
 		return nil, err
 	}
 	var pkgs []packing.Package
 	for _, name := range manual {
-		v, ok := installed[name]
+		fields, ok := installed[name]
 		if !ok {
 			continue
 		}
+		v := fields[2]
 		if !debversion.Valid(v) {
 			return nil, fmt.Errorf("unexpected output from %s: version %q of %s", dpkgQuery, v, name)
 		}
-		pkgs = append(pkgs, packing.Package{Name: name, Version: v})
+		pkgs = append(pkgs, packing.Package{Name: name, Version: v, Base: aptBase(fields[3], fields[4])})
 	}
 	return pkgs, nil
 }
@@ -178,9 +181,16 @@ func (d DNFUserInstalled) Explicit() ([]packing.Package, error) {
 	return sortedPackages(versions, false), nil
 }
 
+// pacmanBase is the meta package of the Arch Linux base system, the only
+// package pacman -Qe lists on a fresh install. Its dependencies are not
+// marked: they are installed as dependencies, and reading them would take
+// one more run of pacman.
+const pacmanBase = "base"
+
 // Explicit returns the packages installed explicitly with pacman (pacman
-// -Qe, which reads the local database), sorted by name. Any line that is
-// not a plain name and a valid version fails the read.
+// -Qe, which reads the local database), sorted by name, with the meta
+// package base marked Base. Any line that is not a plain name and a valid
+// version fails the read.
 func (p Pacman) Explicit() ([]packing.Package, error) {
 	program, err := p.Runner.LookRootProgram(pacmanCommand)
 	if err != nil {
@@ -201,7 +211,11 @@ func (p Pacman) Explicit() ([]packing.Package, error) {
 		}
 		versions[fields[0]] = fields[1]
 	}
-	return sortedPackages(versions, false), nil
+	pkgs := sortedPackages(versions, false)
+	for i := range pkgs {
+		pkgs[i].Base = pkgs[i].Name == pacmanBase
+	}
+	return pkgs, nil
 }
 
 // brewLeavesTimeout bounds brew leaves, which reads the dependencies of

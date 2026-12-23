@@ -99,7 +99,10 @@ version for tools with majors (node = "22"), else "latest", or "system"
 when only that installs the same package (docker.io on Debian). It is
 always one that installs that very package again on this machine, so
 'valise check' finds it; a package no version installs again is listed as
-not captured. "lts" is never written.
+not captured. "lts" is never written. The packages not in the catalog are
+listed by name, but those of the base system and the shared libraries
+(apt: Priority required or important, Section libs or oldlibs; pacman:
+base), which are only counted.
 
 For a captured tool with a service, service = true is written when the
 service is enabled (systemctl is-enabled; brew services info on macOS).
@@ -156,35 +159,36 @@ row unchecked leaves that tool out; --no-mise leaves [mise] out.
 --redact does not change [mise].
 
 pack also looks for tools installed without mise and proposes them for
-[mise], reading files and directories only, never running a manager or
-a program: node from nvm, fnm or volta (with pnpm and yarn), python from
+[mise], reading files and directories only, never running a manager or a
+program: node from nvm, fnm or volta (with pnpm and yarn), python from
 pyenv, ruby from rbenv, go from goenv, the ~/.tool-versions of asdf,
-java, gradle, maven and kotlin from SDKMAN, rust from rustup, go and node
-installed by hand in /usr/local, and programs of a curated list of mise
-names (terraform, kubectl, rg, ...) in ~/.local/bin, ~/.cargo/bin and
-~/go/bin. Versions are reduced to the major ("22"; "3.12" for python,
-ruby, go and rust); loose programs get "latest". Each tool is written
-once: the mise config wins, then version managers, installs by hand and
-loose programs. Rows say where a tool comes from ("node  \"22\"  from
-nvm → mise") and start checked, but the unchecked entries: loose
-programs, which may be false positives, and asdf entries that are
-neither a runtime (node, python, go, ...) nor in the curated list, which
-may name another tool in mise. They start unchecked, and without the
-checklist they are not written; --include-loose starts them checked, and
-writes them without the checklist. A tool [tools] already installs from
-the packages stays there, with a note. --exclude leaves a tool out of
-[mise] too, whether it comes from the mise config or was detected, and
-also takes a mise name that is not a catalog tool id (it then applies to
-[mise] only). Programs linked into the tools of uv (uv tool install) and
-npm and pipx globals are listed as not captured. To find these
-directories pack reads only NVM_DIR, FNM_DIR, XDG_DATA_HOME, VOLTA_HOME,
-PYENV_ROOT, RBENV_ROOT, GOENV_ROOT, ASDF_DATA_DIR, SDKMAN_DIR,
-RUSTUP_HOME, CARGO_HOME, GOBIN, GOPATH, NPM_CONFIG_PREFIX,
-npm_config_prefix, PIPX_HOME, UV_TOOL_DIR and MISE_DATA_DIR; the
-detection never writes them, while [env_vars] still captures those of
-its own list (PYENV_ROOT, RUSTUP_HOME, CARGO_HOME, GOBIN, GOPATH,
-NPM_CONFIG_PREFIX, PIPX_HOME). --no-detect skips this search (the mise
-config is still read); --no-mise skips both.
+java, gradle, maven and kotlin from SDKMAN, rust from rustup, go and
+node installed by hand in /usr/local, and programs of a curated list of
+mise names (terraform, kubectl, rg, ...) in ~/.local/bin, ~/.cargo/bin,
+~/go/bin and /usr/local/bin. Versions are reduced to the major ("22";
+"3.12" for python, ruby, go and rust); loose programs get "latest". Each
+tool is written once: the mise config wins, then version managers,
+installs by hand and loose programs. Rows say where a tool comes from
+("node  \"22\"  from nvm → mise") and start checked, but the unchecked
+entries: loose programs, which may be false positives, and asdf entries
+that are neither a runtime (node, python, go, ...) nor in the curated
+list, which may name another tool in mise. They start unchecked, and
+without the checklist they are not written; --include-loose starts them
+checked, and writes them without the checklist. A tool [tools] already
+installs from the packages stays there, with a note. --exclude leaves a
+tool out of [mise] too, whether it comes from the mise config or was
+detected, and also takes a mise name that is not a catalog tool id (it
+then applies to [mise] only). Programs linked into the tools of uv (uv
+tool install) or out of WSL (Docker Desktop, Windows drives), and npm
+and pipx globals, are listed as not captured. To find these directories
+pack reads only NVM_DIR, FNM_DIR, XDG_DATA_HOME, VOLTA_HOME, PYENV_ROOT,
+RBENV_ROOT, GOENV_ROOT, ASDF_DATA_DIR, SDKMAN_DIR, RUSTUP_HOME,
+CARGO_HOME, GOBIN, GOPATH, NPM_CONFIG_PREFIX, npm_config_prefix,
+PIPX_HOME, UV_TOOL_DIR and MISE_DATA_DIR; the detection never writes
+them, while [env_vars] still captures those of its own list (PYENV_ROOT,
+RUSTUP_HOME, CARGO_HOME, GOBIN, GOPATH, NPM_CONFIG_PREFIX, PIPX_HOME).
+--no-detect skips this search (the mise config is still read); --no-mise
+skips both.
 
 Secrets are never written: every value is checked for private keys,
 tokens (AWS, GitHub, GitLab, Slack, Google, Stripe, JWT), passwords in
@@ -703,7 +707,15 @@ func printPackSummary(review, errOut *lineWriter, p platform.Platform, r packing
 	}
 	if notInCatalog := r.NotInCatalog(); len(notInCatalog) > 0 {
 		review.printf("\nNot captured, not in the catalog (%s installed explicitly):\n", plural(len(notInCatalog), "package"))
-		printNameList(review, notInCatalog)
+		chosen, base := packing.SplitBase(notInCatalog)
+		printNameList(review, chosen)
+		if len(base) > 0 {
+			noun := "base system packages and libraries"
+			if len(base) == 1 {
+				noun = "base system package or library"
+			}
+			review.printf("  %d %s not listed\n", len(base), noun)
+		}
 	}
 	printDetectedSummary(review, slices.Concat(r.Mise, miseNotWritten))
 	printMiseUncaptured(review, r)

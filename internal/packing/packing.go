@@ -41,6 +41,13 @@ type Package struct {
 	Version string
 	// Cask is true for a Homebrew cask.
 	Cask bool
+	// Base is true for a package of the base system or a shared library,
+	// as the package manager marks it (see pkgquery): with apt, Priority
+	// required or important, or Section libs or oldlibs; with pacman, the
+	// base meta package. It changes only how the review lists a package
+	// no catalog tool installs: by count, not by name. Matching to the
+	// catalog ignores it.
+	Base bool
 }
 
 // Machine is what Capture reads from the machine. pkgquery.PackerFor
@@ -203,7 +210,8 @@ func (r Result) Omit(fields ...Field) Result {
 	return r
 }
 
-// NotInCatalog returns the packages that no catalog tool installs.
+// NotInCatalog returns the packages that no catalog tool installs, sorted
+// by name.
 func (r Result) NotInCatalog() []Package {
 	var out []Package
 	for _, u := range r.Uncaptured {
@@ -212,6 +220,19 @@ func (r Result) NotInCatalog() []Package {
 		}
 	}
 	return out
+}
+
+// SplitBase splits pkgs into those the user chose and those of the base
+// system or shared libraries (Package.Base), keeping their order.
+func SplitBase(pkgs []Package) (chosen, base []Package) {
+	for _, p := range pkgs {
+		if p.Base {
+			base = append(base, p)
+		} else {
+			chosen = append(chosen, p)
+		}
+	}
+	return chosen, base
 }
 
 // Without returns r with the tools of ids left out, as Build leaves out

@@ -617,9 +617,9 @@ dotfiles_suite() {
 # installed without mise from fake layouts the script writes (no network,
 # nothing runs): node 22 from nvm, python 3.12 from pyenv, terraform and an
 # asdf plugin not in the curated list from ~/.tool-versions, a loose
-# ~/.cargo/bin/rg, ~/.local/bin/ruff linked into the uv tools and go
-# installed by hand in /usr/local/go (removed at the end). Then check
-# reports a [mise] tool found via nvm.
+# ~/.cargo/bin/rg, ~/.local/bin/ruff linked into the uv tools, a loose
+# /usr/local/bin/kubectl and go installed by hand in /usr/local/go (both
+# removed at the end). Then check reports a [mise] tool found via nvm.
 detect_suite() {
 	local user=detect
 	local home=/home/$user
@@ -643,6 +643,8 @@ detect_suite() {
 	' || problems+=("cannot write the layouts of the version managers")
 	docker exec "$container" sh -eu -c 'mkdir -p /usr/local/go && printf "go1.27.5\ntime 2026-12-01\n" >/usr/local/go/VERSION' ||
 		problems+=("cannot write /usr/local/go/VERSION")
+	docker exec "$container" sh -eu -c ': >/usr/local/bin/kubectl && chmod 0755 /usr/local/bin/kubectl' ||
+		problems+=("cannot write /usr/local/bin/kubectl")
 	run_env=(--env HOME="$home" --env SHELL=/bin/bash)
 
 	# as_detect runs valise as the user, from the home directory.
@@ -655,7 +657,7 @@ detect_suite() {
 	start "pack --yes --stdout: tools installed without mise in [mise], not the unchecked ones"
 	as_detect pack --yes --stdout
 	expect_code 0
-	expect_line "Found 6 tools installed without mise: 2 from asdf, 1 from nvm, 1 from pyenv, 1 installed by hand, 1 loose program; proposed for [mise]."
+	expect_line "Found 7 tools installed without mise: 2 from asdf, 1 from nvm, 1 from pyenv, 1 installed by hand, 2 loose programs; proposed for [mise]."
 	expect_line "[mise.tools]"
 	expect_line 'node = "22"'
 	expect_line 'python = "3.12"'
@@ -663,10 +665,12 @@ detect_suite() {
 	expect_line 'go = "1.27"'
 	expect_line 'mise = "latest"'
 	expect_line "[ ] ripgrep"
+	expect_line "[ ] kubectl"
 	expect_line "[ ] my-plugin"
 	expect_line "not in valise's list of mise registry names; check it is the same tool before including it"
 	expect_line "ruff (uv, ~/.local/share/uv/tools): installed with uv tool; uv tools are not translated to [mise]"
 	expect_absent 'ripgrep = "latest"' "ripgrep in [mise]"
+	expect_absent 'kubectl = "latest"' "kubectl in [mise]"
 	expect_absent 'my-plugin = ' "my-plugin in [mise]"
 	expect_absent 'ruff = ' "ruff in [mise]"
 	finish
@@ -675,6 +679,7 @@ detect_suite() {
 	as_detect pack --yes --stdout --include-loose
 	expect_code 0
 	expect_line 'ripgrep = "latest"'
+	expect_line 'kubectl = "latest"'
 	expect_line 'my-plugin = "1"'
 	expect_line 'node = "22"'
 	expect_absent 'ruff = ' "ruff in [mise]"
@@ -698,6 +703,7 @@ detect_suite() {
 	expect_absent 'terraform = ' "terraform"
 	expect_absent 'go = "1.27"' "go"
 	expect_absent 'ripgrep = ' "ripgrep"
+	expect_absent 'kubectl = ' "kubectl"
 	finish
 
 	start "check: a [mise] tool missing in mise is found via nvm"
@@ -707,8 +713,8 @@ detect_suite() {
 	expect_line "This machine differs from the file: 1 mise tool."
 	finish
 
-	docker exec "$container" rm -rf /usr/local/go ||
-		printf 'e2e: cannot remove /usr/local/go\n' >&2
+	docker exec "$container" rm -rf /usr/local/go /usr/local/bin/kubectl ||
+		printf 'e2e: cannot remove /usr/local/go and /usr/local/bin/kubectl\n' >&2
 	run_env=()
 }
 

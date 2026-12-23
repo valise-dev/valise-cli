@@ -3,8 +3,8 @@
 // node from nvm, fnm or volta, python from pyenv, the entries of asdf's
 // ~/.tool-versions, java from SDKMAN, rust from rustup, go and node
 // installed by hand in /usr/local, programs of a curated list found in
-// ~/.local/bin, ~/.cargo/bin and ~/go/bin, and the uv tools and the npm
-// and pipx globals, which [mise] cannot take.
+// ~/.local/bin, ~/.cargo/bin, ~/go/bin and /usr/local/bin, and the uv
+// tools and the npm and pipx globals, which [mise] cannot take.
 //
 // It is pure: it reads files and directories only through the FS port,
 // never runs a program (not even the managers it reads) and never touches

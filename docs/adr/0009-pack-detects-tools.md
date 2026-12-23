@@ -49,3 +49,8 @@ Decided by the maintainer on 2026-12-22.
   - **Curated list upkeep.** `catalog/mise-names.txt` must be checked against the mise registry when names are added; a renamed registry entry would propose a name mise no longer knows.
   - **Globals not migrated.** npm and pipx globals are listed only, until `[mise]` accepts their backends.
   - **More reads.** `pack` and `check` read more files in the home directory and `/usr/local`, bounded as above.
+
+## Notes
+
+- 2026-12-23: loose programs are also looked for in `/usr/local/bin`, after the directories of the user, where installers for every user put their programs (the AWS CLI v2 installer links `/usr/local/bin/aws` into `/usr/local/aws-cli/v2/current/bin`; `kubectl` is often copied there). A link that stays under `/usr/local` is loose; a link into Homebrew's directories under `/usr/local` (`Cellar`, `Caskroom`, `Homebrew`: its prefix on Intel Macs), into `/Applications` (Docker Desktop links `kubectl` from its bundle) or into the npm globals of `/usr/local/lib/node_modules` is not. The files are not checked against the package databases: Debian, Fedora and Arch Linux packages never install into `/usr/local` (FHS 4.9, Debian policy 9.1.2). `check` is unchanged: it never takes loose programs as "found via". Rows start unchecked as before.
+- 2026-12-23: on WSL, a link of a directory of loose programs into `/mnt/wsl` (Docker Desktop's integration: `/usr/local/bin/kubectl` into `/mnt/wsl/docker-desktop/cli-tools`) or into a Windows drive (`/mnt/<letter>`) is not loose, like `/Applications` on macOS: it is listed as not captured (`provided by Docker Desktop or Windows through WSL; not translated to [mise]`), since the program belongs to Windows, not to the distribution.
