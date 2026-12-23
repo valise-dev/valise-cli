@@ -6,5 +6,6 @@
 | [0002](0002-third-party-repositories.md) | Third-party apt repositories and signals in `valise unpack` | Accepted | 2026-11-25 |
 | [0003](0003-fedora-and-arch.md) | Fedora (dnf) and Arch Linux (pacman) | Accepted | 2026-12-05 |
 | [0004](0004-pack-review-checklist.md) | Interactive review of `valise pack` without a third-party TUI library | Accepted | 2026-12-07 |
-| [0005](0005-unpack-user-configuration.md) | `[folders]` and `[env_vars]` in `valise plan` and `valise unpack` | Proposed | 2026-12-08 |
-| [0006](0006-unpack-git-and-shell.md) | `[git]` and `[shell]` in `valise plan` and `valise unpack` | Proposed | 2026-12-08 |
+| [0005](0005-unpack-user-configuration.md) | `[folders]` and `[env_vars]` in `valise plan` and `valise unpack` | Accepted | 2026-12-08 |
+| [0006](0006-unpack-git-and-shell.md) | `[git]` and `[shell]` in `valise plan` and `valise unpack` | Accepted | 2026-12-08 |
+| [0007](0007-unpack-dotfiles.md) | `[dotfiles]` in `valise plan` and `valise unpack` | Proposed | 2026-12-22 |
