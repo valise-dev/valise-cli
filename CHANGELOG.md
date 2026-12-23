@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-23
+
 ### Added
 
 - Catalog 2026.12.5: tools `tree`, `unzip`, `poppler` (the PDF
@@ -384,7 +386,8 @@ machine against the file.
 - macOS support is covered by unit tests only, not yet on a real Mac.
 - No prebuilt binaries yet: build from source (see the README).
 
-[Unreleased]: https://github.com/valise-dev/valise-cli/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/valise-dev/valise-cli/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/valise-dev/valise-cli/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/valise-dev/valise-cli/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/valise-dev/valise-cli/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/valise-dev/valise-cli/compare/v0.2.0...v0.3.0
