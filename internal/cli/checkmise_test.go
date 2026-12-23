@@ -27,6 +27,19 @@ func miseHome(config string) fstest.MapFS {
 	return fsys
 }
 
+// managersHome is the file system of a user without mise, with node 22
+// from nvm, python 3.12 from pyenv and go 1.27 installed by hand.
+func managersHome() fstest.MapFS {
+	dir := &fstest.MapFile{Mode: fs.ModeDir | 0o755}
+	return fstest.MapFS{
+		"home/me/.nvm/alias/default":                   &fstest.MapFile{Data: []byte("22\n")},
+		"home/me/.nvm/versions/node/v22.11.0/bin/node": &fstest.MapFile{Mode: 0o755},
+		"home/me/.pyenv/version":                       &fstest.MapFile{Data: []byte("3.12.4\n")},
+		"home/me/.pyenv/versions/3.12.4":               dir,
+		"usr/local/go/VERSION":                         &fstest.MapFile{Data: []byte("go1.27.5\n")},
+	}
+}
+
 const miseUserConfig = "[tools]\nnode = \"lts\"\npnpm = \"9\"\nopentofu = \"latest\"\n"
 
 func TestCheckMise(t *testing.T) {
@@ -86,6 +99,85 @@ func TestCheckMise(t *testing.T) {
 				`warning: {file}:14:1: mise.tools."npm:prettier": explicit mise backends are not supported; ` +
 					`use a mise registry short name such as "node"; the entry is skipped`,
 				"warning: tools.ripgrep: package ripgrep is not installed, but rg was found at /home/me/.local/share/mise/shims/rg",
+			},
+		},
+		{
+			name: "found via a version manager",
+			content: "[tools]\nnode = \"lts\"\nripgrep = \"latest\"\n\n" +
+				"[mise.tools]\nnode = \"22\"\npython = \"3.12\"\ngo = \"1.27\"\n",
+			fsys: managersHome(),
+			machine: fakeMachine{paths: map[string]string{
+				"node": "/home/me/.nvm/versions/node/v22.11.0/bin/node", "rg": "/usr/local/bin/rg",
+			}},
+			wantCode: ExitMachineDiffers,
+			wantStdout: []string{
+				"{file} is valid (1 warning)",
+				"",
+				"Tools:",
+				"  node     found via nvm (/home/me/.nvm/versions/node/v22.11.0/bin/node); [mise] would manage it after unpack",
+				"  ripgrep  not managed (package ripgrep is not installed; rg found at /usr/local/bin/rg)",
+				"",
+				"mise tools:",
+				"  go      missing (requested 1.27; found installed by hand at /usr/local/go/VERSION)",
+				"  node    missing (requested 22; found via nvm at /home/me/.nvm/alias/default)",
+				"  python  missing (requested 3.12; found via pyenv at /home/me/.pyenv/version)",
+				"",
+				"This machine differs from the file: 3 mise tools.",
+			},
+			wantStderr: []string{
+				`warning: {file}:9:1: mise.tools.node: also in [tools]; it would be installed twice`,
+				"warning: tools.node: package nodejs-26 is not installed, but node was found via nvm at /home/me/.nvm/versions/node/v22.11.0/bin/node",
+				"warning: tools.ripgrep: package ripgrep is not installed, but rg was found at /usr/local/bin/rg",
+			},
+		},
+		{
+			name:     "found via a version manager, not in PATH and not in [mise]",
+			content:  "[tools]\nnode = \"lts\"\n",
+			fsys:     managersHome(),
+			wantCode: ExitMachineDiffers,
+			wantStdout: []string{
+				"{file} is valid",
+				"",
+				"Tools:",
+				"  node  missing (package nodejs-26; found via nvm at /home/me/.nvm/alias/default)",
+				"",
+				"This machine differs from the file: 1 tool.",
+			},
+		},
+		{
+			name:     "found via a version manager, in PATH, not in [mise]",
+			content:  "[tools]\nnode = \"lts\"\n",
+			fsys:     managersHome(),
+			machine:  fakeMachine{paths: map[string]string{"node": "/home/me/.nvm/versions/node/v22.11.0/bin/node"}},
+			wantCode: ExitOK,
+			wantStdout: []string{
+				"{file} is valid",
+				"",
+				"Tools:",
+				"  node  found via nvm (/home/me/.nvm/versions/node/v22.11.0/bin/node); package nodejs-26 is not installed",
+				"",
+				"This machine matches the file.",
+			},
+			wantStderr: []string{
+				"warning: tools.node: package nodejs-26 is not installed, but node was found via nvm at /home/me/.nvm/versions/node/v22.11.0/bin/node",
+			},
+		},
+		{
+			name:     "found via a version manager, another node in PATH",
+			content:  "[tools]\nnode = \"lts\"\n",
+			fsys:     managersHome(),
+			machine:  fakeMachine{paths: map[string]string{"node": "/usr/local/bin/node"}},
+			wantCode: ExitOK,
+			wantStdout: []string{
+				"{file} is valid",
+				"",
+				"Tools:",
+				"  node  not managed (package nodejs-26 is not installed; node found at /usr/local/bin/node)",
+				"",
+				"This machine matches the file.",
+			},
+			wantStderr: []string{
+				"warning: tools.node: package nodejs-26 is not installed, but node was found at /usr/local/bin/node",
 			},
 		},
 		{

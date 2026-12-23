@@ -16,6 +16,7 @@ import (
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
 	"github.com/valise-dev/valise-cli/internal/catalogcheck"
+	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/manifest/tomlfile"
 	"github.com/valise-dev/valise-cli/internal/packing"
 	"github.com/valise-dev/valise-cli/internal/platform"
@@ -54,6 +55,13 @@ type packOptions struct {
 	folderArgs []string
 	// noMise leaves out [mise] (--no-mise).
 	noMise bool
+	// noDetect does not look for tools installed without mise
+	// (--no-detect).
+	noDetect bool
+	// includeLoose writes the unchecked entries detected (loose programs
+	// and asdf entries not in the curated list) without the checklist, and
+	// starts them checked in it (--include-loose).
+	includeLoose bool
 }
 
 // stdoutFile is the --file value that prints the file instead of writing
@@ -147,6 +155,37 @@ not installed from the packages, it adds mise = "latest" to [tools]. A
 row unchecked leaves that tool out; --no-mise leaves [mise] out.
 --redact does not change [mise].
 
+pack also looks for tools installed without mise and proposes them for
+[mise], reading files and directories only, never running a manager or
+a program: node from nvm, fnm or volta (with pnpm and yarn), python from
+pyenv, ruby from rbenv, go from goenv, the ~/.tool-versions of asdf,
+java, gradle, maven and kotlin from SDKMAN, rust from rustup, go and node
+installed by hand in /usr/local, and programs of a curated list of mise
+names (terraform, kubectl, rg, ...) in ~/.local/bin, ~/.cargo/bin and
+~/go/bin. Versions are reduced to the major ("22"; "3.12" for python,
+ruby, go and rust); loose programs get "latest". Each tool is written
+once: the mise config wins, then version managers, installs by hand and
+loose programs. Rows say where a tool comes from ("node  \"22\"  from
+nvm → mise") and start checked, but the unchecked entries: loose
+programs, which may be false positives, and asdf entries that are
+neither a runtime (node, python, go, ...) nor in the curated list, which
+may name another tool in mise. They start unchecked, and without the
+checklist they are not written; --include-loose starts them checked, and
+writes them without the checklist. A tool [tools] already installs from
+the packages stays there, with a note. --exclude leaves a tool out of
+[mise] too, whether it comes from the mise config or was detected, and
+also takes a mise name that is not a catalog tool id (it then applies to
+[mise] only). Programs linked into the tools of uv (uv tool install) and
+npm and pipx globals are listed as not captured. To find these
+directories pack reads only NVM_DIR, FNM_DIR, XDG_DATA_HOME, VOLTA_HOME,
+PYENV_ROOT, RBENV_ROOT, GOENV_ROOT, ASDF_DATA_DIR, SDKMAN_DIR,
+RUSTUP_HOME, CARGO_HOME, GOBIN, GOPATH, NPM_CONFIG_PREFIX,
+npm_config_prefix, PIPX_HOME, UV_TOOL_DIR and MISE_DATA_DIR; the
+detection never writes them, while [env_vars] still captures those of
+its own list (PYENV_ROOT, RUSTUP_HOME, CARGO_HOME, GOBIN, GOPATH,
+NPM_CONFIG_PREFIX, PIPX_HOME). --no-detect skips this search (the mise
+config is still read); --no-mise skips both.
+
 Secrets are never written: every value is checked for private keys,
 tokens (AWS, GitHub, GitLab, Slack, Google, Stripe, JWT), passwords in
 URLs and long random strings; one that looks like a secret is left out
@@ -187,7 +226,8 @@ an existing file without --force or packages that cannot be read.`,
 	cmd.Flags().BoolVar(&opts.yes, "yes", false, "write the file without asking for confirmation")
 	cmd.Flags().BoolVar(&opts.force, "force", false, "overwrite the file if it exists")
 	cmd.Flags().BoolVar(&opts.stdout, "stdout", false, "print the file to stdout instead of writing it (same as -f -)")
-	cmd.Flags().StringSliceVar(&opts.exclude, "exclude", nil, "tool ids to leave out (e.g. docker,vscode)")
+	cmd.Flags().StringSliceVar(&opts.exclude, "exclude", nil,
+		"tool ids to leave out (e.g. docker,vscode); a mise name leaves that tool out of [mise]")
 	cmd.Flags().BoolVar(&opts.noTUI, "no-tui", false, "review with plain text instead of the interactive checklist")
 	cmd.Flags().BoolVar(&opts.redact, "redact", false,
 		"leave out the git name and email and the dotfiles source, to share the file")
@@ -201,6 +241,10 @@ an existing file without --force or packages that cannot be read.`,
 	cmd.Flags().BoolVar(&opts.noFolders, "no-folders", false, "do not detect work folders (--folder still adds one)")
 	cmd.Flags().StringArrayVar(&opts.folderArgs, "folder", nil, "add a folder as NAME=PATH (repeatable), such as code=~/code")
 	cmd.Flags().BoolVar(&opts.noMise, "no-mise", false, "do not write [mise] (the tools of the global mise config)")
+	cmd.Flags().BoolVar(&opts.noDetect, "no-detect", false,
+		"do not look for tools installed without mise (nvm, pyenv, ~/.local/bin, ...); the mise config is still read")
+	cmd.Flags().BoolVar(&opts.includeLoose, "include-loose", false,
+		"write the unchecked entries detected: loose programs (~/.local/bin, ...) and asdf entries not in the curated list")
 	return cmd
 }
 
@@ -246,7 +290,7 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 		Services: services, Exclude: opts.exclude,
 		Identity: identity, Notes: append(notes, envFolders.notes...), Header: packHeader(p, deps.now, redactHeader(opts.redact, user)),
 		EnvVars: envFolders.vars, Home: envFolders.home, Redact: opts.redact, RedactUser: user, Folders: envFolders.folders,
-		Mise: miseConfig,
+		Mise: miseConfig, Detected: readDetected(opts, deps, c),
 	}
 	result, serviceErrs, err := packing.Capture(c, target, deps.packer(p), in)
 	if err != nil {
@@ -256,6 +300,9 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 		return dotfilesSourceFailure(result)
 	}
 	result = result.Omit(omittedFields(opts)...)
+	if opts.includeLoose {
+		result = result.WithUncheckedMise()
+	}
 	out, errOut := &lineWriter{w: stdout}, &lineWriter{w: stderr}
 	// With nothing captured there is nothing to check: the plain-text
 	// question is asked, as without a terminal.
@@ -270,6 +317,11 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 		notWritten.Dotfiles = result.Identity.Dotfiles
 		result = result.Omit(packing.FieldDotfiles)
 	}
+	// And the unchecked entries (loose programs, asdf entries not in the
+	// curated list), which the checklist offers unchecked, only with
+	// --include-loose (WithUncheckedMise above).
+	miseNotWritten := result.UncheckedMiseTools()
+	result = result.WithoutMise(result.UncheckedMise()...)
 	// And the work folders detected only with --folders.
 	var foldersNotWritten []packing.Folder
 	if !opts.folders {
@@ -289,7 +341,8 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 	if toStdout {
 		review = errOut
 	}
-	printPackReview(review, errOut, p, result, serviceErrs, services, opts.redact, notWritten, foldersNotWritten)
+	printPackReview(review, errOut, p, result, serviceErrs, services, opts.redact,
+		notWrittenValues{identity: notWritten, folders: foldersNotWritten, mise: miseNotWritten})
 	if toStdout {
 		if _, err := stdout.Write(data); err != nil {
 			return fmt.Errorf("write output: %w", err)
@@ -329,13 +382,14 @@ type packReviewer interface {
 }
 
 // toolOption is a row of the checklist: its id, its section, shown before
-// the label when any row has one, the line shown, and Off when it starts
-// unchecked.
+// the label when any row has one, the line shown, Off when it starts
+// unchecked, and Note, shown under it while the cursor is on it.
 type toolOption struct {
 	ID      string
 	Section string
 	Label   string
 	Off     bool
+	Note    string
 }
 
 // errReviewCancelled is returned by a packReviewer when the person
@@ -495,7 +549,7 @@ func printSelection(out *lineWriter, r packing.Result, unchecked []string, unche
 	if len(r.Tools) > 0 {
 		printPackedTools(out, r.Tools)
 	}
-	printMise(out, r)
+	printMise(out, r, nil)
 	printIdentity(out, r.Identity, packing.Identity{}, "")
 	printEnvAndFolders(out, r, nil, "")
 	if len(unchecked) > 0 {
@@ -552,16 +606,23 @@ func writePacked(path string, data []byte, result packing.Result, opts packOptio
 	return errors.Join(errOut.err, out.err)
 }
 
-// checkExcludes rejects --exclude ids that are not catalog tools, with
-// the closest id as suggestion.
+// checkExcludes rejects --exclude ids that are neither catalog tools nor
+// mise tool names (manifest.CheckMiseTool), with the closest id as
+// suggestion. A mise name that is not a catalog tool leaves out only the
+// [mise] tool of that name.
 func checkExcludes(c *catalog.Catalog, exclude []string) error {
 	for _, id := range exclude {
-		if err := c.CheckRequest(id, catalog.Request{}); err != nil {
-			return &failure{
-				code: ExitError,
-				err:  fmt.Errorf("--exclude: %w", err),
-				hint: "run 'valise search' to list the tool ids",
-			}
+		err := c.CheckRequest(id, catalog.Request{})
+		if err == nil {
+			continue
+		}
+		if _, isTool := c.Tool(id); !isTool && manifest.CheckMiseTool(id) == nil {
+			continue
+		}
+		return &failure{
+			code: ExitError,
+			err:  fmt.Errorf("--exclude: %w", err),
+			hint: "run 'valise search' to list the tool ids; a [mise] tool is left out by its mise registry short name",
 		}
 	}
 	return nil
@@ -582,19 +643,25 @@ func encodePacked(c *catalog.Catalog, target catalog.Target, result packing.Resu
 	return data, nil
 }
 
+// notWrittenValues are what pack found but does not write without the
+// checklist: the dotfiles source without --dotfiles (identity), the work
+// folders detected without --folders and the loose programs for [mise].
+type notWrittenValues struct {
+	identity packing.Identity
+	folders  []packing.Folder
+	mise     []packing.MiseTool
+}
+
 // printPackReview writes what pack captured to review, and the warnings
 // about services to errOut. Every string is escaped: names and versions
 // come from the package manager.
-// notWritten are identity values found but not written: the dotfiles
-// source without --dotfiles; foldersNotWritten the work folders detected
-// without --folders.
 func printPackReview(review, errOut *lineWriter, p platform.Platform, r packing.Result, serviceErrs map[string]error,
-	services, redact bool, notWritten packing.Identity, foldersNotWritten []packing.Folder,
+	services, redact bool, notWritten notWrittenValues,
 ) {
-	printPackSummary(review, errOut, p, r, serviceErrs, services, true)
-	printMise(review, r)
-	printIdentity(review, r.Identity, notWritten, "not written; pass --dotfiles to write it")
-	printEnvAndFolders(review, r, foldersNotWritten, "unchecked; pass --folders to write it")
+	printPackSummary(review, errOut, p, r, serviceErrs, services, true, notWritten.mise)
+	printMise(review, r, notWritten.mise)
+	printIdentity(review, r.Identity, notWritten.identity, "not written; pass --dotfiles to write it")
+	printEnvAndFolders(review, r, notWritten.folders, "unchecked; pass --folders to write it")
 	printIdentityNotes(review, r, redact)
 }
 
@@ -602,13 +669,16 @@ func printPackReview(review, errOut *lineWriter, p platform.Platform, r packing.
 // the checklist shows: the machine, the tools left out, the packages not
 // captured and the notes and warnings stay visible above it.
 func printPackContext(review, errOut *lineWriter, p platform.Platform, r packing.Result, serviceErrs map[string]error, services, redact bool) {
-	printPackSummary(review, errOut, p, r, serviceErrs, services, false)
+	printPackSummary(review, errOut, p, r, serviceErrs, services, false, nil)
 	printIdentityNotes(review, r, redact)
 }
 
 // printPackSummary writes what pack captured, with the list of tools when
-// listTools is true.
-func printPackSummary(review, errOut *lineWriter, p platform.Platform, r packing.Result, serviceErrs map[string]error, services, listTools bool) {
+// listTools is true. miseNotWritten are the [mise] tools detected but not
+// written without the checklist, counted with those of r.
+func printPackSummary(review, errOut *lineWriter, p platform.Platform, r packing.Result, serviceErrs map[string]error,
+	services, listTools bool, miseNotWritten []packing.MiseTool,
+) {
 	review.printf("Pack for %s\n", termsafe.Escape(machineSummary(p)))
 	switch {
 	case len(r.Tools) == 0:
@@ -635,7 +705,9 @@ func printPackSummary(review, errOut *lineWriter, p platform.Platform, r packing
 		review.printf("\nNot captured, not in the catalog (%s installed explicitly):\n", plural(len(notInCatalog), "package"))
 		printNameList(review, notInCatalog)
 	}
+	printDetectedSummary(review, slices.Concat(r.Mise, miseNotWritten))
 	printMiseUncaptured(review, r)
+	printDetectedUncaptured(review, r)
 	if !services {
 		review.printf("\nsystemd is not running, so no service is captured.\n")
 	}

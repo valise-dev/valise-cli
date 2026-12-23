@@ -43,6 +43,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`https://mise.jdx.dev/deb`, suite `stable`, key fingerprint
   `24853EC9F655CE80B48E6C3A8B81C9D17413A06D`). See
   [ADR 0008](docs/adr/0008-mise-tools.md).
+- `valise pack` finds tools installed without mise and proposes them for
+  `[mise]`, reading files only and running none of them: node from nvm,
+  fnm or volta (with pnpm and yarn), python from pyenv, ruby from rbenv,
+  go from goenv, the global `~/.tool-versions` of asdf, java, gradle,
+  maven and kotlin from SDKMAN, rust from rustup, go and node installed
+  by hand in `/usr/local`, and programs of a curated list of mise names in
+  `~/.local/bin`, `~/.cargo/bin` and `~/go/bin`. Versions are reduced to
+  the major (`3.12` for python, ruby, go and rust); each tool is written
+  once (the mise config, then version managers, installs by hand and
+  loose programs), and rows say where it comes from
+  (`node  "22"  from nvm → mise`). Loose programs, and asdf entries that
+  are neither a runtime nor in the curated list, start unchecked and are
+  written without the checklist only with the new flag `--include-loose`;
+  uv tools and npm and pipx globals are listed as not captured. New flag
+  `--no-detect`; `--exclude` now also leaves a tool out of `[mise]`, and
+  takes a mise name that is not a catalog tool id. See
+  [ADR 0009](docs/adr/0009-pack-detects-tools.md).
+- `valise check` says where a tool installed without mise comes from:
+  `found via nvm (...)` instead of `not managed` for a `[tools]` program
+  in `PATH` under the directories of a version manager or of an install
+  by hand (a warning, as before), and `missing (requested 22; found via nvm at ...)` for a
+  `[mise]` tool not installed with mise (still a difference, exit `4`).
+- Catalog 2026.12.4: `catalog/mise-names.txt`, the curated list of mise
+  registry short names (and the programs they put in `PATH`) that `pack`
+  looks for as loose programs, checked against the mise registry on
+  2026-12-22.
 
 ### Security
 
@@ -56,6 +82,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the programs it runs, and in your home directory with
   `MISE_CEILING_PATHS` set to it, so it does not read the `mise.toml`,
   `.tool-versions` or `[env]` of the project you run `valise` from.
+- The detection of tools installed without mise only reads: bounded files
+  (64 KiB) and directories, symbolic links read without following them
+  (but to a directory or a regular file read), never a project file or a
+  git repository, never `~/.npmrc`. It reads only a fixed list of
+  environment variables, which hold the paths to look in, and never
+  writes them; names and versions that look like a secret are not shown
+  nor written.
 
 ## [0.4.0] - 2026-12-22
 

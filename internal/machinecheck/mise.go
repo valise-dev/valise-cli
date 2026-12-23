@@ -145,10 +145,14 @@ type MiseResult struct {
 	// Err is why the installs of the tool could not be read, when Status
 	// is MiseUnknown and the configuration could be read.
 	Err error
+	// Via is where the tool was found installed without mise, when Status
+	// is MiseMissing; the zero value when it was not.
+	Via FoundVia
 }
 
-// compareMise compares the [mise] tools of e with s.
-func compareMise(e Expected, s MiseState) []MiseResult {
+// compareMise compares the [mise] tools of e with s, and with where the
+// tools missing in mise were found installed without it, via.
+func compareMise(e Expected, s MiseState, via map[string][]Install) []MiseResult {
 	results := make([]MiseResult, 0, len(e.Mise))
 	for _, t := range e.Mise {
 		res := MiseResult{Tool: t}
@@ -162,7 +166,7 @@ func compareMise(e Expected, s MiseState) []MiseResult {
 		case s.InstallErrs[t.Name] != nil:
 			res.Status, res.Err = MiseUnknown, s.InstallErrs[t.Name]
 		case !found:
-			res.Status = MiseMissing
+			res.Status, res.Via = MiseMissing, firstVia(via[t.Name])
 		case !res.InConfig || res.Configured != t.Version:
 			res.Status, res.Installed = MiseNotInConfig, installed
 		default:

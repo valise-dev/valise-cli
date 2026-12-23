@@ -613,6 +613,105 @@ dotfiles_suite() {
 	finish
 }
 
+# detect_suite packs, as a fresh user without mise, detect, the tools
+# installed without mise from fake layouts the script writes (no network,
+# nothing runs): node 22 from nvm, python 3.12 from pyenv, terraform and an
+# asdf plugin not in the curated list from ~/.tool-versions, a loose
+# ~/.cargo/bin/rg, ~/.local/bin/ruff linked into the uv tools and go
+# installed by hand in /usr/local/go (removed at the end). Then check
+# reports a [mise] tool found via nvm.
+detect_suite() {
+	local user=detect
+	local home=/home/$user
+	docker exec "$container" useradd --create-home --shell /bin/bash "$user" ||
+		problems+=("cannot create $user")
+	docker exec --user "$user" --env HOME="$home" "$container" sh -eu -c '
+		mkdir -p "$HOME/.nvm/alias" "$HOME/.nvm/versions/node/v22.11.0/bin" \
+			"$HOME/.pyenv/versions/3.12.4" "$HOME/.cargo/bin" \
+			"$HOME/.local/bin" "$HOME/.local/share/uv/tools/ruff/bin"
+		printf "22\n" >"$HOME/.nvm/alias/default"
+		: >"$HOME/.nvm/versions/node/v22.11.0/bin/node"
+		chmod 0755 "$HOME/.nvm/versions/node/v22.11.0/bin/node"
+		printf "3.12.4\n" >"$HOME/.pyenv/version"
+		printf "terraform 1.9.0\nmy-plugin 1.0.0\n" >"$HOME/.tool-versions"
+		: >"$HOME/.cargo/bin/rg"
+		chmod 0755 "$HOME/.cargo/bin/rg"
+		: >"$HOME/.local/share/uv/tools/ruff/bin/ruff"
+		chmod 0755 "$HOME/.local/share/uv/tools/ruff/bin/ruff"
+		ln -s "$HOME/.local/share/uv/tools/ruff/bin/ruff" "$HOME/.local/bin/ruff"
+		printf "[valise]\nschema = 1\n\n[mise.tools]\nnode = \"22\"\n" >"$HOME/mise-node.toml"
+	' || problems+=("cannot write the layouts of the version managers")
+	docker exec "$container" sh -eu -c 'mkdir -p /usr/local/go && printf "go1.27.5\ntime 2026-12-01\n" >/usr/local/go/VERSION' ||
+		problems+=("cannot write /usr/local/go/VERSION")
+	run_env=(--env HOME="$home" --env SHELL=/bin/bash)
+
+	# as_detect runs valise as the user, from the home directory.
+	as_detect() {
+		code=0
+		docker exec --interactive "${run_env[@]}" --user "$user" --workdir "$home" \
+			"$container" valise "$@" </dev/null >"$output" 2>&1 || code=$?
+	}
+
+	start "pack --yes --stdout: tools installed without mise in [mise], not the unchecked ones"
+	as_detect pack --yes --stdout
+	expect_code 0
+	expect_line "Found 6 tools installed without mise: 2 from asdf, 1 from nvm, 1 from pyenv, 1 installed by hand, 1 loose program; proposed for [mise]."
+	expect_line "[mise.tools]"
+	expect_line 'node = "22"'
+	expect_line 'python = "3.12"'
+	expect_line 'terraform = "1"'
+	expect_line 'go = "1.27"'
+	expect_line 'mise = "latest"'
+	expect_line "[ ] ripgrep"
+	expect_line "[ ] my-plugin"
+	expect_line "not in valise's list of mise registry names; check it is the same tool before including it"
+	expect_line "ruff (uv, ~/.local/share/uv/tools): installed with uv tool; uv tools are not translated to [mise]"
+	expect_absent 'ripgrep = "latest"' "ripgrep in [mise]"
+	expect_absent 'my-plugin = ' "my-plugin in [mise]"
+	expect_absent 'ruff = ' "ruff in [mise]"
+	finish
+
+	start "pack --include-loose: the unchecked entries too"
+	as_detect pack --yes --stdout --include-loose
+	expect_code 0
+	expect_line 'ripgrep = "latest"'
+	expect_line 'my-plugin = "1"'
+	expect_line 'node = "22"'
+	expect_absent 'ruff = ' "ruff in [mise]"
+	finish
+
+	start "pack --exclude node,terraform: a catalog id and a mise name left out of [mise]"
+	as_detect pack --yes --stdout --exclude node,terraform
+	expect_code 0
+	expect_line "Excluded (--exclude): node, terraform"
+	expect_line 'python = "3.12"'
+	expect_absent 'node = "22"' "node in [mise]"
+	expect_absent 'terraform = ' "terraform in [mise]"
+	finish
+
+	start "pack --no-detect: none of them"
+	as_detect pack --yes --stdout --no-detect
+	expect_code 0
+	expect_absent "[mise.tools]" "[mise]"
+	expect_absent 'node = "22"' "node"
+	expect_absent 'python = "3.12"' "python"
+	expect_absent 'terraform = ' "terraform"
+	expect_absent 'go = "1.27"' "go"
+	expect_absent 'ripgrep = ' "ripgrep"
+	finish
+
+	start "check: a [mise] tool missing in mise is found via nvm"
+	as_detect check -f "$home/mise-node.toml"
+	expect_code 4
+	expect_line "  node  missing (requested 22; found via nvm at $home/.nvm/alias/default)"
+	expect_line "This machine differs from the file: 1 mise tool."
+	finish
+
+	docker exec "$container" rm -rf /usr/local/go ||
+		printf 'e2e: cannot remove /usr/local/go\n' >&2
+	run_env=()
+}
+
 distro_suite() {
 	local happy=$MANIFESTS/happy.toml
 
@@ -702,6 +801,7 @@ distro_suite() {
 	userconf_suite
 	gitshell_suite
 	dotfiles_suite
+	detect_suite
 
 	start "unpack: hooks-only file runs its hook as the user"
 	run_as "$E2E_USER" unpack --allow-hooks -f "$MANIFESTS/hooks-only.toml"

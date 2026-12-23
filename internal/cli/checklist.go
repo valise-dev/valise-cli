@@ -123,8 +123,23 @@ func (c *checklist) selected() []string {
 	return ids
 }
 
+// noteIndent starts the line of the note of the item under the cursor.
+const noteIndent = "      "
+
+// hasNotes reports whether any of items has a Note: the checklist then
+// needs one more line, under the item under the cursor.
+func hasNotes(items []toolOption) bool {
+	for _, item := range items {
+		if item.Note != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // view returns the lines of c: title, help, the window rows of items from
-// the first one shown, and their position when they do not all fit. Each
+// the first one shown, with the Note of the item under the cursor on a
+// line under it, and their position when they do not all fit. Each
 // line is cut to width characters. When an item has a Section, every row
 // starts with its section, aligned. With styled, the row under the cursor
 // is shown in reverse video; it is always marked with ">".
@@ -157,6 +172,9 @@ func (c *checklist) view(title string, width, window int, styled bool) []string 
 			line = ansiReverse + line + ansiReset
 		}
 		lines = append(lines, line)
+		if i == c.cursor && c.items[i].Note != "" {
+			lines = append(lines, truncate(noteIndent+c.items[i].Note, width))
+		}
 	}
 	if len(c.items) > window {
 		lines = append(lines, truncate(fmt.Sprintf("  %d-%d of %d", start+1, end, len(c.items)), width))

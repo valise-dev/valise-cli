@@ -10,3 +10,4 @@
 | [0006](0006-unpack-git-and-shell.md) | `[git]` and `[shell]` in `valise plan` and `valise unpack` | Accepted | 2026-12-08 |
 | [0007](0007-unpack-dotfiles.md) | `[dotfiles]` in `valise plan` and `valise unpack` | Proposed | 2026-12-22 |
 | [0008](0008-mise-tools.md) | `[mise]`: tools managed by mise in `pack`, `plan`, `unpack` and `check` | Proposed | 2026-12-22 |
+| [0009](0009-pack-detects-tools.md) | `valise pack` detects tools installed without mise and translates them to `[mise]` | Proposed | 2026-12-22 |

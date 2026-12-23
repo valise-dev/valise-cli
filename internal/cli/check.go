@@ -63,6 +63,12 @@ pacman; brew list --versions, which reads the Cellar, with Homebrew
   managed by mise    the package is not installed, but the program of
                      the tool is in mise's installs or shims directory
                      and [mise] declares the tool
+  found via nvm      the package is not installed, but the program of
+                     the tool is in PATH and the tool was found under a
+                     version manager (nvm, pyenv, ...) or installed by
+                     hand in /usr/local, as pack finds them; only a
+                     warning, which says when [mise] would manage it
+                     after unpack
   skipped            its platforms leave out this system
   not available      cannot be installed on this machine (see the warning)
 
@@ -82,9 +88,17 @@ else ${XDG_DATA_HOME:-~/.local/share}/mise. One line per tool, sorted:
                          installed ("latest" and "lts": any; "22": 22 or
                          22.x, never 220), and the mise config asks for
                          the same version
-  missing                no such version is installed
+  missing                no such version is installed; when the tool
+                         was found under a version manager or installed
+                         by hand, it says so ("found via nvm at ...")
   not in the mise config installed, but the mise config does not have the
                          tool or asks for another version (both shown)
+
+To tell where a tool comes from, check looks for the tools installed
+without mise as 'valise pack' does, reading files and directories only
+(the files of nvm, fnm, volta, pyenv, rbenv, goenv, asdf, SDKMAN and
+rustup, and /usr/local/go and /usr/local/include/node); it runs none of
+them. A tool missing in [tools] also says where it was found.
 
 Other sections of the file, such as shell or git, are listed as not
 compared yet.
@@ -163,14 +177,21 @@ func runCheck(path string, deps dependencies, stdout, stderr io.Writer) error {
 	if platformErr != nil {
 		return errors.Join(errOut.err, out.err)
 	}
-	return compareMachine(m, c, p, machineReaders{machine: deps.machine(p), mise: miseReaderOf(deps)}, out, errOut)
+	readers := machineReaders{machine: deps.machine(p), mise: miseReaderOf(deps), foundVia: func() map[string][]machinecheck.Install {
+		return readFoundVia(deps)
+	}}
+	return compareMachine(m, c, p, readers, out, errOut)
 }
 
 // machineReaders are what check reads the machine with: the packages,
-// services and PATH, and the files of mise.
+// services and PATH, the files of mise, and where the tools installed
+// without mise are.
 type machineReaders struct {
 	machine machinecheck.Machine
 	mise    miseReader
+	// foundVia returns, by tool, where it was found installed without
+	// mise; nil reads nothing.
+	foundVia func() map[string][]machinecheck.Install
 }
 
 // miseReader is where the files of mise are and what reads them.
@@ -221,6 +242,9 @@ func compareMachine(m *manifest.Manifest, c *catalog.Catalog, p platform.Platfor
 	}
 	state := machinecheck.Inspect(expected, readers.machine)
 	state.Mise = machinecheck.InspectMise(expected, readers.mise.paths, readers.mise.files)
+	if readers.foundVia != nil && len(expected.Tools)+len(expected.Mise) > 0 {
+		state.FoundVia = readers.foundVia()
+	}
 	report := machinecheck.Compare(expected, state)
 
 	printToolResults(out, errOut, p, report)
@@ -283,22 +307,38 @@ func printToolResults(out, errOut *lineWriter, p platform.Platform, r machineche
 	out.printf("\nTools:\n")
 	for _, t := range r.Tools {
 		id := termsafe.Escape(t.Tool.ID)
-		out.printf("  %-*s  %s\n", width, id, toolStatus(t, p))
-		if t.Status == machinecheck.NotManaged {
+		out.printf("  %-*s  %s\n", width, id, toolStatus(t, p, declaredInMise(r, t.Tool)))
+		switch t.Status {
+		case machinecheck.NotManaged:
 			errOut.printf("warning: tools.%s: %s is not installed, but %s was found at %s\n",
 				termsafe.Escape(manifest.QuoteKey(t.Tool.ID)), packageLabel(t.Tool.Package, p.PackageManager.Name),
 				termsafe.Escape(t.Tool.Command), termsafe.Escape(t.CommandPath))
+		case machinecheck.FoundElsewhere:
+			errOut.printf("warning: tools.%s: %s is not installed, but %s was found %s at %s\n",
+				termsafe.Escape(manifest.QuoteKey(t.Tool.ID)), packageLabel(t.Tool.Package, p.PackageManager.Name),
+				termsafe.Escape(t.Tool.Command), foundViaText(t.Via), termsafe.Escape(t.CommandPath))
 		}
 	}
 }
 
-// toolStatus is what is shown next to a tool, escaped.
-func toolStatus(t machinecheck.ToolResult, p platform.Platform) string {
+// toolStatus is what is shown next to a tool, escaped. inMise is true
+// when [mise] declares the tool.
+func toolStatus(t machinecheck.ToolResult, p platform.Platform, inMise bool) string {
 	switch t.Status {
 	case machinecheck.OK:
 		return "ok (" + termsafe.Escape(t.Installed) + ")"
 	case machinecheck.Missing:
+		if t.Via.Found() {
+			return "missing (" + packageLabel(t.Tool.Package, p.PackageManager.Name) + "; found " + foundViaText(t.Via) +
+				" at " + termsafe.Escape(t.Via.Path) + ")"
+		}
 		return "missing (" + packageLabel(t.Tool.Package, p.PackageManager.Name) + ")"
+	case machinecheck.FoundElsewhere:
+		then := packageLabel(t.Tool.Package, p.PackageManager.Name) + " is not installed"
+		if inMise {
+			then = "[mise] would manage it after unpack"
+		}
+		return "found " + foundViaText(t.Via) + " (" + termsafe.Escape(t.CommandPath) + "); " + then
 	case machinecheck.DifferentVersion:
 		return "different version: requested " + termsafe.Escape(t.Tool.Requested) + ", installed " + termsafe.Escape(t.Installed)
 	case machinecheck.NotManaged:

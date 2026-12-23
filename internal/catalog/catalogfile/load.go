@@ -1,10 +1,11 @@
 // Package catalogfile reads the tool catalog files (catalog.toml,
-// repos/*.toml, tools/*.toml, envs/*.toml) from an fs.FS with go-toml v2 and
-// hands them to catalog.Build for validation.
+// repos/*.toml, tools/*.toml, envs/*.toml) from an fs.FS with go-toml v2,
+// and the plain-text list mise-names.txt, and hands them to catalog.Build
+// for validation.
 //
 // Decoding is strict: unknown keys are errors. Problems are reported as
 // catalog.Problems in the form "file: key: message", grouped by file in the
-// order catalog.toml, repos, tools, envs.
+// order catalog.toml, repos, tools, envs, mise-names.txt.
 package catalogfile
 
 import (
@@ -27,11 +28,14 @@ const (
 	toolsDir    = "tools"
 	envsDir     = "envs"
 	tomlExt     = ".toml"
+	// miseNamesFile is the curated list of mise registry short names; it
+	// is optional.
+	miseNamesFile = "mise-names.txt"
 )
 
-// Load reads and validates the catalog in fsys: catalog.toml and the .toml
-// files of repos/, tools/ and envs/. Other files and directories are
-// ignored.
+// Load reads and validates the catalog in fsys: catalog.toml, the .toml
+// files of repos/, tools/ and envs/ and, when present, mise-names.txt.
+// Other files and directories are ignored.
 //
 // When anything is wrong the catalog is nil and the error is
 // catalog.Problems with every problem found.
@@ -59,6 +63,10 @@ func Load(fsys fs.FS) (*catalog.Catalog, error) {
 		}
 	}
 
+	if entries, ok := l.miseNames(miseNamesFile); ok {
+		files.MiseNamesFile, files.MiseNames = miseNamesFile, entries
+	}
+
 	c, problems := catalog.Build(files)
 	problems = append(l.problems, problems...)
 	if len(problems) > 0 {
@@ -74,7 +82,7 @@ func Load(fsys fs.FS) (*catalog.Catalog, error) {
 }
 
 // fileRank orders problems: catalog.toml, then repos, then tools, then
-// envs.
+// envs, then mise-names.txt.
 func fileRank(file string) int {
 	switch {
 	case file == versionFile:
@@ -83,6 +91,8 @@ func fileRank(file string) int {
 		return 1
 	case strings.HasPrefix(file, toolsDir):
 		return 2
+	case file == miseNamesFile:
+		return 4
 	default:
 		return 3
 	}
@@ -184,6 +194,35 @@ func (l *loader) env(file string) (catalog.Env, bool) {
 		return catalog.Env{}, false
 	}
 	return dto.toDomain(), true
+}
+
+// miseNames reads the curated list of mise registry short names in file:
+// one entry per line, the name and then the programs it puts in PATH
+// (the name alone when there are none); "#" starts a comment. It returns
+// false when the file does not exist or cannot be read.
+func (l *loader) miseNames(file string) ([]catalog.MiseNameLine, bool) {
+	data, err := fs.ReadFile(l.fsys, file)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, false
+	case err != nil:
+		l.add(file, "", "cannot read: "+err.Error())
+		return nil, false
+	}
+	var entries []catalog.MiseNameLine
+	for i, line := range strings.Split(string(data), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		e := catalog.MiseNameLine{Line: i + 1, MiseName: catalog.MiseName{Name: fields[0], Commands: fields[1:]}}
+		if len(e.Commands) == 0 {
+			e.Commands = []string{e.Name}
+		}
+		entries = append(entries, e)
+	}
+	return entries, true
 }
 
 // The DTOs mirror the TOML layout of catalog files. Pointers to sections

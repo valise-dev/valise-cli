@@ -1,8 +1,8 @@
 // Package packing captures the tools and services of a machine, and the
 // shell, git identity, dotfiles repository, environment variables and
-// work folders of its user and the tools of its global mise configuration,
-// as a valise.toml manifest: the application
-// logic of valise pack.
+// work folders of its user, the tools of its global mise configuration and
+// those installed without mise (package toolscan), as a valise.toml
+// manifest: the application logic of valise pack.
 //
 // It reads the machine through the Machine port (the packages installed
 // explicitly and the state of services), which pkgquery implements, and
@@ -29,6 +29,7 @@ import (
 	"github.com/valise-dev/valise-cli/internal/machinecheck"
 	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/platform"
+	"github.com/valise-dev/valise-cli/internal/toolscan"
 )
 
 // Package is a package installed explicitly: by request of the user, not
@@ -125,6 +126,9 @@ type Input struct {
 	// Mise is what was read from the global mise configuration for
 	// [mise] (ReadMiseConfig); Build checks it.
 	Mise MiseConfig
+	// Detected are the tools found installed without mise (DetectTools),
+	// for [mise]; Build checks them.
+	Detected []toolscan.Detection
 }
 
 // Result is what Build captured.
@@ -132,7 +136,8 @@ type Result struct {
 	// Tools are the tools to write, sorted by id.
 	Tools []Tool
 	// Excluded are the tools captured but left out, by Input.Exclude or
-	// later by Result.Without, sorted.
+	// later by Result.Without, sorted, each once: those of [tools] and
+	// those of [mise] that Input.Exclude leaves out.
 	Excluded []string
 	// Uncaptured are the packages not written, sorted by name: those
 	// without a catalog tool first (ToolID empty), then those of a tool
@@ -157,6 +162,10 @@ type Result struct {
 	// MiseUncaptured are the entries of the mise configuration not
 	// written, sorted by name.
 	MiseUncaptured []MiseUncaptured
+	// DetectedUncaptured are the tools found installed without mise that
+	// are not written, such as the npm and pipx globals, in the order
+	// found.
+	DetectedUncaptured []DetectedUncaptured
 	// MiseFile is the global mise configuration file read, as the review
 	// shows it, or empty.
 	MiseFile string
@@ -330,7 +339,17 @@ func ServicesToRead(c *catalog.Catalog, target catalog.Target, installed []Packa
 //     name and version: an explicit backend (npm:prettier), an entry
 //     without a version string or a value that looks like a secret is
 //     listed in Result.MiseUncaptured. A tool also captured in [tools]
-//     gets a note.
+//     gets a note;
+//   - the tools of in.Detected, found installed without mise, are merged
+//     with those of in.Mise, one per tool: the mise configuration wins,
+//     then version managers, installs by hand and loose programs, and the
+//     others become notes of the one kept. A tool detected that [tools]
+//     already captures from the package manager is not added to [mise],
+//     with a note. The npm and pipx globals and what could not be read are
+//     listed in Result.DetectedUncaptured;
+//   - a tool of in.Exclude is left out of [mise] too, whether it comes
+//     from the mise configuration or was detected, and listed in
+//     Result.Excluded.
 func Build(c *catalog.Catalog, target catalog.Target, in Input) Result {
 	ix := c.PackageIndex(target.Manager, target.OS)
 	byTool := map[string][]candidate{}
@@ -385,9 +404,15 @@ func Build(c *catalog.Catalog, target catalog.Target, in Input) Result {
 	r.Notes = append(r.Notes, envNotes...)
 	r.LeftOut = slices.Concat(r.LeftOut, headerLeftOut, identityLeftOut, envLeftOut, folderLeftOut)
 	r.Mise, r.MiseUncaptured = checkMise(in.Mise)
+	var detectedNotes []Note
+	names := miseNamesOf(c, r.Tools)
+	r.Mise, r.DetectedUncaptured, detectedNotes = mergeDetected(r.Mise, in.Detected, r.Tools, names, in.Home)
+	r.Mise, r.Excluded = excludeMise(r.Mise, r.Excluded, in.Exclude)
 	r.MiseFile = in.Mise.File
 	r.ExcludeMiseTool = slices.Contains(in.Exclude, MiseToolID)
-	r.Notes = append(r.Notes, miseDuplicateNotes(r.Mise, r.Tools)...)
+	r.Notes = append(r.Notes, miseDuplicateNotes(r.Mise, r.Tools, names)...)
+	r.Notes = append(r.Notes, detectedNotes...)
+	r.Notes = append(r.Notes, unmatchedExcludeNotes(c, in.Exclude, r.Excluded)...)
 	return r
 }
 
