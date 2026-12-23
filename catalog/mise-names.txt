@@ -1,0 +1,125 @@
+# mise registry short names that valise pack looks for as loose programs in
+# ~/.local/bin, ~/.cargo/bin and ~/go/bin. A program found there is offered
+# as a [mise] tool with version "latest", unchecked in the review.
+#
+# Source: https://mise.jdx.dev/registry.html (the registry/ files of
+# https://github.com/jdx/mise). Every name below was checked against it on
+# 2026-12-22; check again when you add one.
+#
+# Format: one tool per line, the mise registry short name and then the
+# programs it puts in PATH, when they differ from the name. Lines are sorted
+# by name; # starts a comment. A program may belong to one tool only.
+# Language runtimes (node, python, go...) are left out: pack reads their
+# version managers instead.
+
+act
+actionlint
+age
+argocd
+atuin
+aws-cli aws
+bat
+bazelisk
+biome
+btop
+buf
+bun
+caddy
+chezmoi
+cloudflared
+consul
+cosign
+crane
+dagger
+dasel
+delta
+deno
+difftastic difft
+direnv
+dive
+doctl
+dprint
+duf
+dust
+eksctl
+eza
+fd
+flux2 flux
+fx
+fzf
+git-cliff
+github-cli gh
+gitleaks
+glab
+glow
+golangci-lint
+goreleaser
+gron
+grpcurl
+grype
+gum
+hadolint
+helix hx
+helm
+hugo
+hyperfine
+infracost
+istioctl
+jless
+jq
+just
+k3d
+k9s
+kind
+ko
+krew kubectl-krew
+kubeconform
+kubectl
+kubectx
+kubens
+kubeseal
+kustomize
+lazydocker
+lazygit
+lefthook
+minikube
+mkcert
+neovim nvim
+nomad
+opentofu tofu
+oras
+packer
+pnpm
+protoc
+pulumi
+rclone
+restic
+ripgrep rg
+ruff
+sd
+shellcheck
+shfmt
+skaffold
+sops
+sqlc
+starship
+stern
+syft
+task
+terraform
+terraform-docs
+terragrunt
+tflint
+tilt
+tokei
+trivy
+typos
+uv
+vault
+watchexec
+xh
+yarn
+yq
+zellij
+zig
+zoxide

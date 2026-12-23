@@ -9,8 +9,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/valise-dev/valise-cli/internal/catalog"
 	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/misecfg"
+	"github.com/valise-dev/valise-cli/internal/toolscan"
 )
 
 // This file holds what pack does with the [mise] section: reading the
@@ -46,13 +48,28 @@ type MiseConfig struct {
 	Tools []misecfg.Tool
 }
 
-// MiseTool is a tool pack writes to [mise].
+// MiseTool is a tool pack writes to [mise]: from the global mise
+// configuration, or found installed without mise (Detected).
 type MiseTool struct {
 	Name    string
 	Version string
 	// Note says what of the entry of the mise configuration was left
 	// out, such as the versions after the first one, or is empty.
 	Note string
+	// Source is where the tool was found: toolscan.SourceMise for the
+	// global mise configuration (also when empty), else a version
+	// manager, an install by hand or a loose program.
+	Source toolscan.Source
+	// From is the file or directory a detected tool was read from, as the
+	// review shows it (~/ for the home directory), or empty.
+	From string
+	// Notes are what the review says under the tool, such as "also found
+	// via pyenv (3.11)" or the other versions installed.
+	Notes []string
+	// Unchecked is true for a loose program or an asdf entry not known to
+	// be the same tool in mise (toolscan.Detection.Unchecked), which the
+	// review offers unchecked and pack does not write without it.
+	Unchecked bool
 }
 
 // MiseUncaptured is an entry of the mise configuration that pack does not
@@ -134,12 +151,46 @@ func checkMise(cfg MiseConfig) (tools []MiseTool, uncaptured []MiseUncaptured) {
 	return tools, uncaptured
 }
 
-// miseDuplicateNotes returns a note for each tool of mise that is also a
-// tool of tools: both [tools] and [mise] would install it.
-func miseDuplicateNotes(mise []MiseTool, tools []Tool) []Note {
+// miseNamesOf returns, by id of the tools of tools, the mise registry
+// short names that name the same tool: its id and, through the curated
+// list of c (catalog.MiseCommands), the tool that puts its command, or a
+// program named as its id, in PATH, such as "github-cli" for gh.
+func miseNamesOf(c *catalog.Catalog, tools []Tool) map[string][]string {
+	commands := c.MiseCommands()
+	names := make(map[string][]string, len(tools))
+	for _, t := range tools {
+		list := []string{t.ID}
+		programs := []string{t.ID}
+		if ct, ok := c.Tool(t.ID); ok && ct.Command != "" {
+			programs = append([]string{ct.Command}, programs...)
+		}
+		for _, p := range programs {
+			if n, ok := commands[p]; ok && !slices.Contains(list, n) {
+				list = append(list, n)
+			}
+		}
+		names[t.ID] = list
+	}
+	return names
+}
+
+// toolNamed returns the index in tools of the tool that the mise registry
+// short name names (names, from miseNamesOf), or -1.
+func toolNamed(tools []Tool, names map[string][]string, name string) int {
+	return slices.IndexFunc(tools, func(t Tool) bool { return slices.Contains(names[t.ID], name) || t.ID == name })
+}
+
+// miseDuplicateNotes returns a note for each tool of mise from the global
+// mise configuration that is also a tool of tools (by its id, or by the
+// mise names of names): both [tools] and [mise] would install it. A
+// detected tool is never in both (mergeDetected).
+func miseDuplicateNotes(mise []MiseTool, tools []Tool, names map[string][]string) []Note {
 	var notes []Note
 	for _, m := range mise {
-		i := slices.IndexFunc(tools, func(t Tool) bool { return t.ID == m.Name })
+		if m.Detected() {
+			continue
+		}
+		i := toolNamed(tools, names, m.Name)
 		if i < 0 {
 			continue
 		}
@@ -155,6 +206,38 @@ func miseDuplicateNotes(mise []MiseTool, tools []Tool) []Note {
 func (r Result) WithoutMise(names ...string) Result {
 	r.Mise = slices.DeleteFunc(slices.Clone(r.Mise), func(t MiseTool) bool { return slices.Contains(names, t.Name) })
 	return r
+}
+
+// excludeMise returns the tools of mise without those of exclude, and
+// excluded with their names added, sorted, each once.
+func excludeMise(mise []MiseTool, excluded, exclude []string) ([]MiseTool, []string) {
+	var kept []MiseTool
+	for _, t := range mise {
+		if !slices.Contains(exclude, t.Name) {
+			kept = append(kept, t)
+			continue
+		}
+		if !slices.Contains(excluded, t.Name) {
+			excluded = append(excluded, t.Name)
+		}
+	}
+	slices.Sort(excluded)
+	return kept, excluded
+}
+
+// unmatchedExcludeNotes returns a note for each id of exclude that is not
+// a tool of c and left out nothing (not in excluded): a mise name that no
+// [mise] tool has, such as a misspelt one.
+func unmatchedExcludeNotes(c *catalog.Catalog, exclude, excluded []string) []Note {
+	var notes []Note
+	for _, id := range exclude {
+		if _, ok := c.Tool(id); ok || slices.Contains(excluded, id) {
+			continue
+		}
+		notes = append(notes, Note{noteMise, fmt.Sprintf(
+			"--exclude %s: no catalog tool and no [mise] tool has this name; nothing was left out", id)})
+	}
+	return notes
 }
 
 // MiseAdded reports whether pack adds mise = "latest" to [tools]: it

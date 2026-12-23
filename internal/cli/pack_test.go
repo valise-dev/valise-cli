@@ -291,11 +291,19 @@ func TestPackExclude(t *testing.T) {
 	}
 	assertContains(t, "stderr", r.stderr, "Excluded (--exclude): node, redis\n")
 
-	r = runWith(t, packDeps(trixieSystemd, packMachine), "pack", "--stdout", "--exclude", "nodee")
+	r = runWith(t, packDeps(trixieSystemd, packMachine), "pack", "--stdout", "--exclude", "Nodee")
 	if r.code != ExitError {
 		t.Fatalf("exit code = %d, want %d", r.code, ExitError)
 	}
-	assertContains(t, "stderr", r.stderr, `valise: --exclude: unknown tool "nodee"; did you mean "node"?`)
+	assertContains(t, "stderr", r.stderr, `valise: --exclude: unknown tool "Nodee"; did you mean "node"?`)
+
+	// A valid mise name that is not a catalog tool applies to [mise] only;
+	// one that leaves nothing out is said so.
+	r = runWith(t, packDeps(trixieSystemd, packMachine), "pack", "--stdout", "--exclude", "nodee")
+	if r.code != ExitOK {
+		t.Fatalf("exit code = %d, want 0; stderr:\n%s", r.code, r.stderr)
+	}
+	assertContains(t, "stderr", r.stderr, "--exclude nodee: no catalog tool and no [mise] tool has this name; nothing was left out")
 }
 
 func TestPackServices(t *testing.T) {

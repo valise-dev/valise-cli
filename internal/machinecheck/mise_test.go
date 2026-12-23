@@ -209,3 +209,72 @@ func TestCompareManagedByMise(t *testing.T) {
 		})
 	}
 }
+
+func TestCompareFoundVia(t *testing.T) {
+	t.Parallel()
+	nvm := FoundVia{Source: "nvm", Path: "/home/u/.nvm/alias/default"}
+	node := Tool{ID: "node", Package: plan.Query{Name: "nodejs"}, Requested: "22", Prefix: "22", Command: "node"}
+	e := miseExpected("node", "22", "python", "3.12")
+	e.Tools = []Tool{node}
+	files := fakeMiseFiles{files: map[string]string{misePaths.Config: "[tools]\n"}}
+	manualNode := FoundVia{Source: Manual, Path: "/usr/local/include/node/node_version.h"}
+	via := map[string][]Install{
+		"node":   {{Via: nvm, Dirs: []string{"/home/u/.nvm"}}, {Via: manualNode, Dirs: []string{"/usr/local/bin/node"}}},
+		"python": {{Via: FoundVia{Source: Manual, Path: "/usr/local/bin/python3"}, Dirs: []string{"/usr/local/bin/python3"}}},
+	}
+
+	t.Run("in PATH", func(t *testing.T) {
+		t.Parallel()
+		s := State{Installed: map[plan.Query]string{}, Commands: map[string]string{"node": "/home/u/.nvm/versions/node/v22.11.0/bin/node"},
+			FoundVia: via, Mise: InspectMise(e, misePaths, files)}
+		r := Compare(e, s)
+		got := r.Tools[0]
+		if got.Status != FoundElsewhere || got.Via != nvm || got.CommandPath != s.Commands["node"] {
+			t.Errorf("tool = %+v, want FoundElsewhere via nvm", got)
+		}
+		if tools, _ := r.Differences(); tools != 0 {
+			t.Errorf("Differences() = %d, want 0: found elsewhere is a warning", tools)
+		}
+		wantMise := []MiseResult{
+			{Tool: manifest.MiseTool{Name: "node", Version: "22"}, Status: MiseMissing, Via: nvm},
+			{Tool: manifest.MiseTool{Name: "python", Version: "3.12"}, Status: MiseMissing, Via: via["python"][0].Via},
+		}
+		if !reflect.DeepEqual(r.Mise, wantMise) || r.MiseDifferences() != 2 {
+			t.Errorf("Mise = %+v (%d differences), want %+v: still missing", r.Mise, r.MiseDifferences(), wantMise)
+		}
+	})
+	t.Run("not in PATH", func(t *testing.T) {
+		t.Parallel()
+		got := Compare(Expected{Tools: []Tool{node}}, State{Installed: map[plan.Query]string{}, FoundVia: via}).Tools[0]
+		if got.Status != Missing || got.Via != nvm {
+			t.Errorf("tool = %+v, want Missing via nvm", got)
+		}
+	})
+	t.Run("in PATH from another install", func(t *testing.T) {
+		t.Parallel()
+		s := State{Installed: map[plan.Query]string{}, Commands: map[string]string{"node": "/usr/local/bin/node"}, FoundVia: via}
+		got := Compare(Expected{Tools: []Tool{node}}, s).Tools[0]
+		if got.Status != FoundElsewhere || got.Via != manualNode {
+			t.Errorf("tool = %+v, want FoundElsewhere installed by hand, not via nvm", got)
+		}
+	})
+	t.Run("in PATH outside every install", func(t *testing.T) {
+		t.Parallel()
+		nvmOnly := map[string][]Install{"node": via["node"][:1]}
+		for _, cmd := range []string{"/usr/local/bin/node", "/home/u/.nvm-other/bin/node", "bin/node"} {
+			s := State{Installed: map[plan.Query]string{}, Commands: map[string]string{"node": cmd}, FoundVia: nvmOnly}
+			got := Compare(Expected{Tools: []Tool{node}}, s).Tools[0]
+			if got.Status != NotManaged || got.Via.Found() {
+				t.Errorf("%s: tool = %+v, want NotManaged: the node in PATH is not the one of nvm", cmd, got)
+			}
+		}
+	})
+	t.Run("not found", func(t *testing.T) {
+		t.Parallel()
+		s := State{Installed: map[plan.Query]string{}, Commands: map[string]string{"node": "/opt/node/bin/node"}, FoundVia: map[string][]Install{"go": via["node"]}}
+		got := Compare(Expected{Tools: []Tool{node}}, s).Tools[0]
+		if got.Status != NotManaged || got.Via.Found() {
+			t.Errorf("tool = %+v, want NotManaged", got)
+		}
+	})
+}

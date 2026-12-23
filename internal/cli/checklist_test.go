@@ -203,18 +203,20 @@ func TestLayout(t *testing.T) {
 		name                  string
 		size                  func() (int, int, error)
 		n                     int
+		notes                 bool
 		width, window, height int
 	}{
-		{"unknown", nil, 40, defaultWidth, defaultWindow, 0},
-		{"error", func() (int, int, error) { return 0, 0, errors.New("no tty") }, 40, defaultWidth, defaultWindow, 0},
-		{"tall", func() (int, int, error) { return 100, 30, nil }, 40, 99, 26, 30},
-		{"few items", func() (int, int, error) { return 100, 30, nil }, 3, 99, 3, 30},
-		{"four rows", func() (int, int, error) { return 100, 4, nil }, 40, 99, 1, 4},
-		{"two rows", func() (int, int, error) { return 100, 2, nil }, 40, 99, 1, 2},
+		{"unknown", nil, 40, false, defaultWidth, defaultWindow, 0},
+		{"error", func() (int, int, error) { return 0, 0, errors.New("no tty") }, 40, false, defaultWidth, defaultWindow, 0},
+		{"tall", func() (int, int, error) { return 100, 30, nil }, 40, false, 99, 26, 30},
+		{"tall with notes", func() (int, int, error) { return 100, 30, nil }, 40, true, 99, 25, 30},
+		{"few items", func() (int, int, error) { return 100, 30, nil }, 3, false, 99, 3, 30},
+		{"four rows", func() (int, int, error) { return 100, 4, nil }, 40, false, 99, 1, 4},
+		{"two rows", func() (int, int, error) { return 100, 2, nil }, 40, false, 99, 1, 2},
 	}
 	for _, tt := range tests {
 		r := &terminalReviewer{size: tt.size}
-		if w, win, h := r.layout(tt.n); w != tt.width || win != tt.window || h != tt.height {
+		if w, win, h := r.layout(tt.n, tt.notes); w != tt.width || win != tt.window || h != tt.height {
 			t.Errorf("%s: layout = %d, %d, %d; want %d, %d, %d", tt.name, w, win, h, tt.width, tt.window, tt.height)
 		}
 	}
@@ -248,5 +250,35 @@ func TestChecklistDefaultsAndSections(t *testing.T) {
 	c.update(keyToggle, 5)
 	if got := c.selected(); !slices.Equal(got, []string{"jq", "@dotfiles.source"}) {
 		t.Errorf("selected after toggle = %q", got)
+	}
+}
+
+func TestChecklistNoteUnderCursor(t *testing.T) {
+	t.Parallel()
+	items := []toolOption{
+		{ID: "@mise.tools.node", Section: "mise", Label: `node  "22"  from nvm → mise`, Note: "also found via manual (20)"},
+		{ID: "@mise.tools.ripgrep", Section: "mise", Label: `ripgrep  "latest"  ~/.cargo/bin/rg → mise`, Off: true},
+	}
+	if !hasNotes(items) || hasNotes(items[1:]) {
+		t.Error("hasNotes is wrong")
+	}
+	c := newChecklist(items)
+	want := []string{
+		"t", checklistHelp,
+		`> [x] mise  node  "22"  from nvm → mise`,
+		"      also found via manual (20)",
+		`  [ ] mise  ripgrep  "latest"  ~/.cargo/bin/rg → mise`,
+	}
+	if got := c.view("t", 80, 5, false); !slices.Equal(got, want) {
+		t.Errorf("view =\n%q\nwant\n%q", got, want)
+	}
+	c.update(keyDown, 5)
+	want = []string{
+		"t", checklistHelp,
+		`  [x] mise  node  "22"  from nvm → mise`,
+		`> [ ] mise  ripgrep  "latest"  ~/.cargo/bin/rg → mise`,
+	}
+	if got := c.view("t", 80, 5, false); !slices.Equal(got, want) {
+		t.Errorf("view after down =\n%q\nwant\n%q", got, want)
 	}
 }

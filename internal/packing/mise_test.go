@@ -11,6 +11,7 @@ import (
 
 	"github.com/valise-dev/valise-cli/internal/misecfg"
 	"github.com/valise-dev/valise-cli/internal/packing"
+	"github.com/valise-dev/valise-cli/internal/toolscan"
 )
 
 // miseEnv returns a getenv over kv, pairs of names and values.
@@ -99,9 +100,9 @@ func TestBuildMise(t *testing.T) {
 	}}}
 	r := packing.Build(embeddedCatalog(t), trixie, in)
 	wantTools := []packing.MiseTool{
-		{Name: "node", Version: "lts"},
-		{Name: "pnpm", Version: "latest"},
-		{Name: "python", Version: "3.13", Note: "only the first version is captured; 2 more left out"},
+		{Name: "node", Version: "lts", Source: toolscan.SourceMise},
+		{Name: "pnpm", Version: "latest", Source: toolscan.SourceMise},
+		{Name: "python", Version: "3.13", Note: "only the first version is captured; 2 more left out", Source: toolscan.SourceMise},
 	}
 	if !reflect.DeepEqual(r.Mise, wantTools) {
 		t.Errorf("Mise = %+v, want %+v", r.Mise, wantTools)

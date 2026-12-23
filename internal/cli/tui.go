@@ -143,7 +143,7 @@ func (r *terminalReviewer) SelectTools(title string, options []toolOption) ([]st
 		var dec keyDecoder
 		changed := true
 		for {
-			width, window, height := r.layout(len(options))
+			width, window, height := r.layout(len(options), hasNotes(options))
 			if changed {
 				s.draw(fitHeight(c.view(title, width, window, r.styled), height))
 			}
@@ -226,15 +226,20 @@ func (r *terminalReviewer) Confirm(question string) (bool, error) {
 
 // layout returns the width of a line, the rows of items the checklist of
 // n items gets and the height of the terminal (0 when unknown). With a
-// known size, the items take what the title, help and position lines
-// leave, at least one row; defaultWindow otherwise.
-func (r *terminalReviewer) layout(n int) (width, window, height int) {
+// known size, the items take what the title, help and position lines,
+// and the line of a note when notes is true, leave, at least one row;
+// defaultWindow otherwise.
+func (r *terminalReviewer) layout(n int, notes bool) (width, window, height int) {
 	width, window = defaultWidth, defaultWindow
+	chrome := chromeRows
+	if notes {
+		chrome++
+	}
 	if r.size != nil {
 		if w, h, err := r.size(); err == nil && w > 0 && h > 0 {
 			// The last column is left empty, so that no line wraps.
 			width, height = w-1, h
-			window = max(h-chromeRows, 1)
+			window = max(h-chrome, 1)
 		}
 	}
 	return width, max(min(n, window), 1), height

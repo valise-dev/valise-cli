@@ -109,6 +109,11 @@ type Files struct {
 	Repos       []RepoFile
 	Tools       []ToolFile
 	Envs        []EnvFile
+	// MiseNamesFile is the file of the curated list of mise registry
+	// short names; empty when the catalog has none, which skips its
+	// check.
+	MiseNamesFile string
+	MiseNames     []MiseNameLine
 }
 
 // Build validates the decoded catalog files and returns the catalog, or
@@ -116,7 +121,8 @@ type Files struct {
 // environment package must declare the id of its file name; one that does
 // not is reported and left out, so that references to it fail too.
 // Repositories are validated first, then the tools that use them, then the
-// environment packages that suggest the tools.
+// environment packages that suggest the tools, then the curated list of
+// mise registry short names.
 func Build(f Files) (*Catalog, Problems) {
 	var problems Problems
 	c := &Catalog{Version: f.Version, Tools: map[string]Tool{}, Repos: map[string]Repo{}, Envs: map[string]Env{}}
@@ -142,6 +148,12 @@ func Build(f Files) (*Catalog, Problems) {
 		problems = append(problems, validateEnv(ef.File, stem, ef.Env, c.Tools)...)
 		if ef.Env.ID == stem {
 			c.Envs[stem] = ef.Env
+		}
+	}
+	if f.MiseNamesFile != "" {
+		problems = append(problems, validateMiseNames(f.MiseNamesFile, f.MiseNames)...)
+		for _, e := range f.MiseNames {
+			c.MiseRegistry = append(c.MiseRegistry, e.MiseName)
 		}
 	}
 	if len(problems) > 0 {

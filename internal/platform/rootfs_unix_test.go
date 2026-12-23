@@ -65,3 +65,26 @@ func TestRootFSRegularFile(t *testing.T) {
 		t.Errorf("Open of an invalid path = %v, want ErrInvalid", err)
 	}
 }
+
+func TestRootFSReadsLinks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	link := filepath.Join(dir, "default")
+	if err := os.Symlink("../node-versions/v22.1.0", link); err != nil {
+		t.Fatal(err)
+	}
+	var lfs fs.ReadLinkFS = RootFS{}
+	name := strings.TrimPrefix(link, "/")
+	if info, err := lfs.Lstat(name); err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		t.Errorf("Lstat = %v, %v; want a symbolic link", info, err)
+	}
+	if target, err := lfs.ReadLink(name); err != nil || target != "../node-versions/v22.1.0" {
+		t.Errorf("ReadLink = %q, %v", target, err)
+	}
+	if _, err := lfs.ReadLink(strings.TrimPrefix(dir, "/")); err == nil {
+		t.Error("ReadLink of a directory: no error")
+	}
+	if _, err := lfs.Lstat("/abs"); !errors.Is(err, fs.ErrInvalid) {
+		t.Errorf("Lstat of an invalid path = %v, want fs.ErrInvalid", err)
+	}
+}

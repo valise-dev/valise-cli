@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"cmp"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
 	"github.com/valise-dev/valise-cli/internal/machinecheck"
 	"github.com/valise-dev/valise-cli/internal/packing"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
+	"github.com/valise-dev/valise-cli/internal/toolscan"
 )
 
 // printMiseResults writes one line per [mise] tool of r, with the names
@@ -40,6 +43,10 @@ func miseStatus(m machinecheck.MiseResult) string {
 	case machinecheck.MiseOK:
 		return "ok (" + termsafe.Escape(m.Installed) + ")"
 	case machinecheck.MiseMissing:
+		if m.Via.Found() {
+			return "missing (requested " + termsafe.Escape(m.Tool.Version) + "; found " + foundViaText(m.Via) +
+				" at " + termsafe.Escape(m.Via.Path) + ")"
+		}
 		return "missing (requested " + termsafe.Escape(m.Tool.Version) + ")"
 	case machinecheck.MiseNotInConfig:
 		configured := "the mise config does not have it"
@@ -53,4 +60,61 @@ func miseStatus(m machinecheck.MiseResult) string {
 			termsafe.Escape(m.Installed) + "; " + configured + ")"
 	}
 	return "not checked (see the error)"
+}
+
+// readFoundVia looks for the tools installed without mise of the user of
+// deps, as pack does (packing.DetectTools, read-only, running nothing),
+// and returns where each was found (foundVia).
+func readFoundVia(deps dependencies) map[string][]machinecheck.Install {
+	getenv := deps.getenv
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	// No program names: a loose program in ~/.local/bin says nothing of
+	// the manager it comes from.
+	return foundVia(packing.DetectTools(deps.userFiles, getenv("HOME"), getenv, toolscan.Options{}))
+}
+
+// foundVia returns, by tool, where detections found it, with the
+// directories of its programs: under a version manager or installed by
+// hand, first the one pack would write when several found it (the order
+// of toolscan.Merge). What could not be read, loose programs, uv tools and
+// the npm and pipx globals are left out.
+func foundVia(detections []toolscan.Detection) map[string][]machinecheck.Install {
+	order := slices.Clone(detections)
+	slices.SortStableFunc(order, func(a, b toolscan.Detection) int { return cmp.Compare(a.Source.Class(), b.Source.Class()) })
+	via := map[string][]machinecheck.Install{}
+	for _, d := range order {
+		if d.Problem != "" {
+			continue
+		}
+		install := machinecheck.Install{Dirs: slices.Clone(d.Dirs)}
+		switch d.Source.Class() {
+		case toolscan.ClassManager:
+			install.Via = machinecheck.FoundVia{Source: string(d.Source), Path: d.Path}
+		case toolscan.ClassManual:
+			install.Via = machinecheck.FoundVia{Source: machinecheck.Manual, Path: d.Path}
+		default:
+			continue
+		}
+		via[d.Tool] = append(via[d.Tool], install)
+	}
+	return via
+}
+
+// foundViaText says, escaped, how a tool was found installed without
+// mise: "via nvm", or "installed by hand".
+func foundViaText(v machinecheck.FoundVia) string {
+	if v.Source == machinecheck.Manual {
+		return "installed by hand"
+	}
+	return "via " + termsafe.Escape(v.Source)
+}
+
+// declaredInMise reports whether the [mise] tools of r declare t, by its
+// id or by its command.
+func declaredInMise(r machinecheck.Report, t machinecheck.Tool) bool {
+	return slices.ContainsFunc(r.Mise, func(m machinecheck.MiseResult) bool {
+		return m.Tool.Name == t.ID || (t.Command != "" && m.Tool.Name == t.Command)
+	})
 }

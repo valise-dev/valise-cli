@@ -2,8 +2,10 @@ package machinecheck
 
 import (
 	"cmp"
+	"path"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/plan"
@@ -26,7 +28,74 @@ type State struct {
 	// Mise is what InspectMise read from the files of mise; Inspect does
 	// not fill it.
 	Mise MiseState
+	// FoundVia holds, by tool name (a tool id or a mise registry short
+	// name, such as "node"), where the tool was found installed without
+	// mise: under a version manager or by hand, the one valise pack would
+	// write first. Inspect does not fill it.
+	FoundVia map[string][]Install
 }
+
+// Install is a tool found installed without mise, and where its programs
+// are.
+type Install struct {
+	Via FoundVia
+	// Dirs are the absolute paths, directories or programs, under which
+	// the programs of this install are, such as ~/.nvm or
+	// /usr/local/bin/node.
+	Dirs []string
+}
+
+// holds reports whether the absolute path file is one of the Dirs of i or
+// under one of them.
+func (i Install) holds(file string) bool {
+	if !path.IsAbs(file) {
+		return false
+	}
+	file = path.Clean(file)
+	return slices.ContainsFunc(i.Dirs, func(dir string) bool {
+		if !path.IsAbs(dir) {
+			return false
+		}
+		dir = path.Clean(dir)
+		return file == dir || strings.HasPrefix(file, strings.TrimSuffix(dir, "/")+"/")
+	})
+}
+
+// firstVia returns where the first of installs was found, or the zero
+// value when there is none.
+func firstVia(installs []Install) FoundVia {
+	if len(installs) == 0 {
+		return FoundVia{}
+	}
+	return installs[0].Via
+}
+
+// viaHolding returns where the first of installs whose Dirs hold the
+// command found at commandPath was found; false when none does.
+func viaHolding(installs []Install, commandPath string) (FoundVia, bool) {
+	i := slices.IndexFunc(installs, func(in Install) bool { return in.holds(commandPath) })
+	if i < 0 {
+		return FoundVia{}, false
+	}
+	return installs[i].Via, true
+}
+
+// FoundVia is where a tool was found installed without mise.
+type FoundVia struct {
+	// Source is the version manager, such as "nvm", or Manual for an
+	// install by hand.
+	Source string
+	// Path is the absolute path of the file the tool was read from, such
+	// as ~/.nvm/alias/default.
+	Path string
+}
+
+// Manual is the Source of FoundVia for an install by hand, such as
+// /usr/local/go.
+const Manual = "manual"
+
+// Found reports whether the tool was found installed without mise.
+func (f FoundVia) Found() bool { return f.Source != "" }
 
 // Inspect reads from machine what Compare needs for e: the installed
 // versions of the packages of e, in one query; the commands of the tools
@@ -84,8 +153,8 @@ func compareQueries(a, b plan.Query) int {
 type ToolStatus int
 
 // Results of comparing a tool. Missing and DifferentVersion make the
-// machine differ from the file; NotManaged is a warning; Skipped,
-// NotAvailable and ManagedByMise are informative.
+// machine differ from the file; NotManaged and FoundElsewhere are
+// warnings; Skipped, NotAvailable and ManagedByMise are informative.
 const (
 	// OK means the package is installed with a version that matches.
 	OK ToolStatus = iota
@@ -109,6 +178,11 @@ const (
 	// the tool was found under the installs or shims directory of mise,
 	// and [mise] declares the tool: mise manages it, as the file asks.
 	ManagedByMise
+	// FoundElsewhere means the package is not installed, but the command
+	// of the tool is in PATH, under the directories of a version manager
+	// that has the tool, such as nvm, or of an install by hand
+	// (ToolResult.Via).
+	FoundElsewhere
 )
 
 // ToolResult is the result of comparing one tool.
@@ -118,8 +192,11 @@ type ToolResult struct {
 	// Installed is the installed version, when the package is installed.
 	Installed string
 	// CommandPath is where the command was found, when Status is
-	// NotManaged or ManagedByMise.
+	// NotManaged, ManagedByMise or FoundElsewhere.
 	CommandPath string
+	// Via is where the tool was found installed without mise, when Status
+	// is FoundElsewhere or Missing; the zero value when it was not.
+	Via FoundVia
 }
 
 // ServiceResult is the result of comparing one service.
@@ -189,8 +266,10 @@ func (r Report) Failed() bool {
 //     DifferentVersion otherwise;
 //   - a tool whose package is not installed is ManagedByMise when its
 //     command was found in PATH under the installs or shims directory of
-//     mise and [mise] declares it (by its id or its command), NotManaged
-//     when it was found elsewhere, Missing otherwise;
+//     mise and [mise] declares it (by its id or its command),
+//     FoundElsewhere when it was found elsewhere, under the Dirs of an
+//     install of s.FoundVia, NotManaged when it was found elsewhere,
+//     Missing otherwise, with where s.FoundVia found it first;
 //   - every tool is Unknown when the installed packages could not be read;
 //   - a service is compared by its state, or reports why it could not be
 //     read;
@@ -198,15 +277,15 @@ func (r Report) Failed() bool {
 //     is installed (misecfg.Match) and the global mise configuration asks
 //     for the same version, MiseNotInConfig when it is installed but the
 //     configuration lacks it or asks for another version, MiseMissing
-//     when no such version is installed, MiseUnknown when the files of
-//     mise could not be read.
+//     when no such version is installed, with where s.FoundVia found it,
+//     MiseUnknown when the files of mise could not be read.
 func Compare(e Expected, s State) Report {
 	r := Report{NotCompared: slices.Clone(e.NotCompared), InstalledErr: s.InstalledErr}
 	for _, t := range e.Tools {
 		r.Tools = append(r.Tools, compareTool(t, s, e.Mise))
 	}
 	if len(e.Mise) > 0 {
-		r.Mise, r.MisePaths, r.MiseErr = compareMise(e, s.Mise), s.Mise.Paths, s.Mise.Err
+		r.Mise, r.MisePaths, r.MiseErr = compareMise(e, s.Mise, s.FoundVia), s.Mise.Paths, s.Mise.Err
 	}
 	for _, svc := range e.Services {
 		r.Services = append(r.Services, ServiceResult{Service: svc, State: s.Services[svc.Name], Err: s.ServiceErrs[svc.Name]})
@@ -235,8 +314,11 @@ func compareTool(t Tool, s State, mise []manifest.MiseTool) ToolResult {
 			res.Status, res.CommandPath = ManagedByMise, path
 		case t.Command != "" && found:
 			res.Status, res.CommandPath = NotManaged, path
+			if via, ok := viaHolding(s.FoundVia[t.ID], path); ok {
+				res.Status, res.Via = FoundElsewhere, via
+			}
 		default:
-			res.Status = Missing
+			res.Status, res.Via = Missing, firstVia(s.FoundVia[t.ID])
 		}
 	}
 	return res

@@ -28,6 +28,9 @@ type Catalog struct {
 	Repos map[string]Repo
 	// Envs holds the environment packages by id.
 	Envs map[string]Env
+	// MiseRegistry is the curated list of mise registry short names,
+	// sorted by name; empty when the catalog has none.
+	MiseRegistry []MiseName
 }
 
 // Tool returns the tool with the given id.

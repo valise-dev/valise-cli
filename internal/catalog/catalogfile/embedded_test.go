@@ -51,6 +51,20 @@ func TestEmbeddedCatalog(t *testing.T) {
 	if got, want := c.EnvIDs(), []string{"go", "node", "python"}; !slices.Equal(got, want) {
 		t.Errorf("EnvIDs() = %q, want %q", got, want)
 	}
+	if n := len(c.MiseNames()); n < 100 {
+		t.Errorf("mise-names.txt lists %d names, want about 100", n)
+	}
+	commands := c.MiseCommands()
+	for cmd, name := range map[string]string{"rg": "ripgrep", "gh": "github-cli", "tofu": "opentofu", "terraform": "terraform"} {
+		if commands[cmd] != name {
+			t.Errorf("MiseCommands()[%q] = %q, want %q", cmd, commands[cmd], name)
+		}
+	}
+	for _, runtime := range []string{"mise", "node", "python", "go", "ruby", "java", "rust"} {
+		if _, ok := commands[runtime]; ok {
+			t.Errorf("mise-names.txt lists %q; runtimes and mise itself are read from their managers", runtime)
+		}
+	}
 }
 
 // TestEmbeddedCatalogHTTPS fails if any embedded file mentions an http://

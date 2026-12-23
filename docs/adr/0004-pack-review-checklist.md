@@ -67,3 +67,4 @@ valise runs root steps through `sudo`. Every program it runs is resolved from sy
 ## Notes
 
 - 2026-12-07: huh v2 was implemented and passed review (APTO) and the security audit (NO BLOQUEA, one Low finding about `tmux info`). Fixing that finding showed that Lip Gloss still runs `tmux info` at init in every command. The maintainer chose the own checklist: "hay que evitar ejecuciones de este tipo, una inyección en el código puede escalar privilegios".
+- 2026-12-22: rows may carry a note, shown on one line under the row with the cursor (`toolOption.Note`; the layout keeps one line free for it, cut with `…` like the rows). `pack` uses it for the notes of the tools found installed without mise (`also found via pyenv (3.11)`, `found as the program rg`). Rows may also start unchecked (`toolOption.Off`): the loose programs, unless `--include-loose`. See [ADR 0009](0009-pack-detects-tools.md).

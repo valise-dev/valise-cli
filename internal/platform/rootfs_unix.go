@@ -35,3 +35,22 @@ func (RootFS) Stat(name string) (fs.FileInfo, error) {
 	}
 	return os.Stat("/" + name)
 }
+
+// Lstat returns the file information of name without following a
+// symbolic link: a link is described, not its target. With ReadLink it
+// implements fs.ReadLinkFS.
+func (RootFS) Lstat(name string) (fs.FileInfo, error) {
+	if !fs.ValidPath(name) {
+		return nil, &fs.PathError{Op: "lstat", Path: name, Err: fs.ErrInvalid}
+	}
+	return os.Lstat("/" + name)
+}
+
+// ReadLink returns the target of the symbolic link name as written,
+// without following it. Anything but a link is an error.
+func (RootFS) ReadLink(name string) (string, error) {
+	if !fs.ValidPath(name) {
+		return "", &fs.PathError{Op: "readlink", Path: name, Err: fs.ErrInvalid}
+	}
+	return os.Readlink("/" + name)
+}
