@@ -35,6 +35,13 @@ type fakeUserFiles struct {
 	mkdirErr map[string]error
 	// onWrite, when set, is called after each WriteFileAtomic.
 	onWrite func(path string)
+	// writeErr fails Symlink and CopyFileAtomic of these paths.
+	writeErr map[string]error
+	// renamed are the renames done, as "old -> new".
+	renamed []string
+	// temps are the directories MkdirTemp made, removed those RemoveAll
+	// removed.
+	temps, removed []string
 }
 
 func newUserFiles(nodes map[string]userNode) *fakeUserFiles {
@@ -110,6 +117,90 @@ func (f *fakeUserFiles) WriteFileAtomic(p string, data []byte, mode fs.FileMode)
 	if f.onWrite != nil {
 		f.onWrite(p)
 	}
+	return nil
+}
+
+func (f *fakeUserFiles) ReadDir(p string, n int) ([]string, error) {
+	node, ok := f.nodes[p]
+	switch {
+	case !ok:
+		return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
+	case !node.mode.IsDir():
+		return nil, &fs.PathError{Op: "open", Path: p, Err: syscall.ENOTDIR}
+	}
+	var names []string
+	for q := range f.nodes {
+		if q != p && path.Dir(q) == p && len(names) < n {
+			names = append(names, path.Base(q))
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+func (f *fakeUserFiles) Symlink(target, p string) error {
+	if err := f.writeErr[p]; err != nil {
+		return err
+	}
+	if n, ok := f.nodes[p]; ok && n.mode.IsDir() {
+		return &fs.PathError{Op: "symlink", Path: p, Err: syscall.EISDIR}
+	}
+	f.written = append(f.written, p)
+	f.nodes[p] = userNode{mode: fs.ModeSymlink | 0o777, link: target}
+	return nil
+}
+
+func (f *fakeUserFiles) Rename(oldpath, newpath string) error {
+	if _, ok := f.nodes[oldpath]; !ok {
+		return &fs.PathError{Op: "rename", Path: oldpath, Err: fs.ErrNotExist}
+	}
+	f.renamed = append(f.renamed, oldpath+" -> "+newpath)
+	for q, n := range f.nodes {
+		if q == oldpath || strings.HasPrefix(q, oldpath+"/") {
+			delete(f.nodes, q)
+			f.nodes[newpath+strings.TrimPrefix(q, oldpath)] = n
+		}
+	}
+	return nil
+}
+
+func (f *fakeUserFiles) CopyFileAtomic(src, p string, mode fs.FileMode, _ int64) error {
+	if err := f.writeErr[p]; err != nil {
+		return err
+	}
+	n, ok := f.nodes[src]
+	if !ok || !n.mode.IsRegular() {
+		return &fs.PathError{Op: "open", Path: src, Err: fs.ErrNotExist}
+	}
+	f.written = append(f.written, p)
+	f.nodes[p] = userNode{mode: mode, data: n.data}
+	return nil
+}
+
+func (f *fakeUserFiles) MkdirTemp(dir, pattern string) (string, error) {
+	p := path.Join(dir, strings.Replace(pattern, "*", "1", 1))
+	f.nodes[p] = userNode{mode: fs.ModeDir | 0o700}
+	f.temps = append(f.temps, p)
+	return p, nil
+}
+
+func (f *fakeUserFiles) RemoveAll(p string) error {
+	f.removed = append(f.removed, p)
+	for q := range f.nodes {
+		if q == p || strings.HasPrefix(q, p+"/") {
+			delete(f.nodes, q)
+		}
+	}
+	return nil
+}
+
+func (f *fakeUserFiles) Chmod(p string, mode fs.FileMode) error {
+	n, ok := f.nodes[p]
+	if !ok || n.mode.Type() != mode.Type() {
+		return &fs.PathError{Op: "open", Path: p, Err: fs.ErrInvalid}
+	}
+	n.mode = mode
+	f.nodes[p] = n
 	return nil
 }
 

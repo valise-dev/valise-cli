@@ -1,0 +1,7 @@
+# Dotfiles copied from a tree in the home directory.
+[valise]
+schema = 1
+
+[dotfiles]
+source = "~/dots"
+mode = "copy"

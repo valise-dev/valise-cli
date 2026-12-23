@@ -155,12 +155,28 @@ func (OSSystem) OutputWith(opts CommandOptions, name string, args ...string) ([]
 // started may keep running after it ends. When the program exits with an
 // error, the error is an *exec.ExitError; when it ends on its own with
 // status 0, even after SIGTERM, the error is nil.
-func (OSSystem) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
+func (s OSSystem) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
+	return s.RunEnv(ctx, nil, stdin, stdout, stderr, name, args...)
+}
+
+// RunEnv runs the program at the absolute path name with args as Run does,
+// with env, "KEY=value" entries, as its whole environment: nothing of the
+// environment of valise is added. A nil env inherits the environment of
+// valise, as Run.
+func (OSSystem) RunEnv(ctx context.Context, env []string, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
 	if !filepath.IsAbs(name) {
 		return fmt.Errorf("run %q: program path must be absolute", name)
 	}
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); !ok || k == "" {
+			return fmt.Errorf("run %q: invalid environment entry %q", name, kv)
+		}
+	}
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // unpack runs programs resolved to absolute paths with arguments from the plan shown to the user, and the manifest hooks with the user's shell and -c after a separate confirmation
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	if env != nil {
+		cmd.Env = env
+	}
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr

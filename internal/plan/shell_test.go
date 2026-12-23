@@ -50,6 +50,10 @@ func (e etcFiles) Lstat(p string) (fs.FileInfo, error) {
 	return e.homeOnly.Lstat(p)
 }
 
+func (etcFiles) ReadDir(p string, _ int) ([]string, error) {
+	return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
+}
+
 func (e etcFiles) ReadFile(p string) ([]byte, error) {
 	switch {
 	case p == plan.EtcPasswd && e.accounts != "":
@@ -173,7 +177,7 @@ func TestConfigureShell(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			pl, issues := plan.Configure(plan.Plan{Packages: tt.packages}, shellManifest(tt.shell), tt.ctx, tt.machine)
+			pl, issues := plan.Configure(plan.Plan{Packages: tt.packages}, shellManifest(tt.shell), tt.ctx, tt.machine, nil)
 			var errs, warns []string
 			for _, is := range issues {
 				if is.Path != "shell.default" {
@@ -276,7 +280,7 @@ func TestConfigureEnvOnNewShell(t *testing.T) {
 	m := shellManifest(manifest.ShellZsh)
 	m.EnvVars = map[string]string{"EDITOR": "vim"}
 	m.Git = &manifest.Git{}
-	pl, issues := plan.Configure(plan.Plan{}, m, janeContext(), etcFiles{accounts: janeAccounts, shells: shellsZsh})
+	pl, issues := plan.Configure(plan.Plan{}, m, janeContext(), etcFiles{accounts: janeAccounts, shells: shellsZsh}, nil)
 	if len(issues) != 0 {
 		t.Fatal(issues)
 	}
@@ -289,7 +293,7 @@ func TestConfigureEnvOnNewShell(t *testing.T) {
 	// Unchanged shell: the rc file of $SHELL.
 	m = shellManifest(manifest.ShellBash)
 	m.EnvVars = map[string]string{"EDITOR": "vim"}
-	pl, _ = plan.Configure(plan.Plan{}, m, janeContext(), etcFiles{accounts: janeAccounts, shells: shellsZsh})
+	pl, _ = plan.Configure(plan.Plan{}, m, janeContext(), etcFiles{accounts: janeAccounts, shells: shellsZsh}, nil)
 	if pl.Env == nil || pl.Env.Shown != "~/.bashrc" {
 		t.Errorf("env = %+v, want ~/.bashrc", pl.Env)
 	}
@@ -298,12 +302,12 @@ func TestConfigureEnvOnNewShell(t *testing.T) {
 	m = shellManifest(manifest.ShellZsh)
 	m.EnvVars = map[string]string{"EDITOR": "vim"}
 	zshAccount := strings.Replace(janeAccounts, "/home/jane:/bin/bash", "/home/jane:/usr/bin/zsh", 1)
-	pl, _ = plan.Configure(plan.Plan{}, m, janeContext(), etcFiles{accounts: zshAccount, shells: shellsZsh})
+	pl, _ = plan.Configure(plan.Plan{}, m, janeContext(), etcFiles{accounts: zshAccount, shells: shellsZsh}, nil)
 	if pl.Shell == nil || pl.Shell.State != plan.ShellUnchanged || pl.Env == nil || pl.Env.Shown != "~/.zshrc" {
 		t.Errorf("shell = %+v, env = %+v; want unchanged, ~/.zshrc", pl.Shell, pl.Env)
 	}
 	// No shell planned (not in /etc/passwd): $SHELL.
-	pl, _ = plan.Configure(plan.Plan{}, m, janeContext(), etcFiles{accounts: "root:x:0:0::/root:/bin/bash\n", shells: shellsZsh})
+	pl, _ = plan.Configure(plan.Plan{}, m, janeContext(), etcFiles{accounts: "root:x:0:0::/root:/bin/bash\n", shells: shellsZsh}, nil)
 	if pl.Shell != nil || pl.Env == nil || pl.Env.Shown != "~/.bashrc" {
 		t.Errorf("shell = %+v, env = %+v; want none, ~/.bashrc", pl.Shell, pl.Env)
 	}
@@ -313,14 +317,14 @@ func TestConfigureGit(t *testing.T) {
 	t.Parallel()
 	name := "Jane"
 	m := &manifest.Manifest{Git: &manifest.Git{Name: &name}}
-	pl, issues := plan.Configure(plan.Plan{}, m, janeContext(), homeOnly{})
+	pl, issues := plan.Configure(plan.Plan{}, m, janeContext(), homeOnly{}, nil)
 	if len(issues) != 0 {
 		t.Fatal(issues)
 	}
 	if pl.Git == nil || pl.Git.State != userconf.GitCreateFile || !pl.HasChanges() || pl.HasSteps() {
 		t.Errorf("git = %+v, HasChanges() = %v", pl.Git, pl.HasChanges())
 	}
-	if pl, _ := plan.Configure(plan.Plan{}, m, janeContext(), homeOnly{}); pl.NotPlanned != nil {
+	if pl, _ := plan.Configure(plan.Plan{}, m, janeContext(), homeOnly{}, nil); pl.NotPlanned != nil {
 		t.Errorf("NotPlanned = %q", pl.NotPlanned)
 	}
 	unchanged := plan.Plan{Git: &userconf.Git{State: userconf.GitUnchanged}}

@@ -141,11 +141,16 @@ type dependencies struct {
 	// and [env_vars], with getenv (HOME, SHELL, ZDOTDIR,
 	// XDG_CONFIG_HOME), userName and euid.
 
-	// userMachine reads the files of the user's account: the folders and
-	// the shell rc file.
-	userMachine userconf.Machine
-	// userWriter creates the folders and writes the rc file, as the user.
-	userWriter userconf.Writer
+	// userMachine reads the files of the user's account: the dotfiles
+	// tree, the folders, the shell rc file and the git configuration.
+	userMachine userconf.DotfilesMachine
+	// userWriter places the dotfiles, creates the folders and writes the
+	// rc file and the git configuration, as the user.
+	userWriter userconf.DotfilesWriter
+	// environ returns the environment of valise, as os.Environ, which the
+	// git that clones the dotfiles gets without its GIT_ variables. nil
+	// gives it an environment of its own variables only.
+	environ func() []string
 	// hostname returns the name of this machine, for {{ host.name }}.
 	hostname func() (string, error)
 	// saveTerminal saves the state of the terminal of stdin before a
@@ -183,6 +188,9 @@ type commandRunner interface {
 	// ctx is done, the program gets SIGTERM and Run still waits for it; a
 	// program that then exits with status 0 is no error.
 	Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
+	// RunEnv runs the program as Run does, with env as its whole
+	// environment.
+	RunEnv(ctx context.Context, env []string, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
 }
 
 // fileReader reads files of the machine. platform.OSSystem implements it.
@@ -222,6 +230,7 @@ func systemDependencies(stdin io.Reader, stdout io.Writer) dependencies {
 		signals:     notifySignals,
 		userMachine: platform.UserFiles{},
 		userWriter:  platform.UserFiles{},
+		environ:     os.Environ,
 		hostname:    os.Hostname,
 	}
 	deps.saveTerminal, deps.readSecret = secretTerminal(stdin)

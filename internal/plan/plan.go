@@ -58,6 +58,11 @@ type Plan struct {
 	// asks a separate confirmation, or needs --allow-hooks without a
 	// terminal, before running them.
 	Hooks []string
+	// Dotfiles is the plan of [dotfiles], nil without the section; see
+	// Configure. unpack applies it first of the configuration of the
+	// account: a clone, when the source is an https:// URL not cloned yet,
+	// asks its own confirmation.
+	Dotfiles *userconf.Dotfiles
 	// Folders are the folders of [folders], sorted by path; see Configure.
 	Folders []userconf.Folder
 	// Env is the plan of [env_vars], nil without variables; see
@@ -70,7 +75,7 @@ type Plan struct {
 	// Git is the plan of [git], nil without values; see Configure.
 	Git *userconf.Git
 	// NotPlanned names the manifest sections present in the file that the
-	// plan does not handle yet, such as "dotfiles" or "ports".
+	// plan does not handle yet, such as "ports" or "firewall".
 	NotPlanned []string
 	// Checked is true when Verify checked Packages against the package
 	// manager; each Package then has its Check.
@@ -84,11 +89,12 @@ func (p Plan) HasSteps() bool {
 }
 
 // HasChanges reports whether applying the plan changes the machine,
-// hooks aside: steps to run, a folder to create, an rc file whose
-// valise block is not known to hold these variables already, or a git
-// configuration file to write.
+// hooks aside: steps to run, a dotfiles repository to clone or a dotfile
+// to place, a folder to create, an rc file whose valise block is not
+// known to hold these variables already, or a git configuration file to
+// write.
 func (p Plan) HasChanges() bool {
-	return p.HasSteps() || p.FoldersToCreate() > 0 || (p.Env != nil && p.Env.State != userconf.EnvUnchanged) ||
+	return p.HasSteps() || p.Dotfiles.Changes() || p.FoldersToCreate() > 0 || (p.Env != nil && p.Env.State != userconf.EnvUnchanged) ||
 		(p.Git != nil && p.Git.State != userconf.GitUnchanged)
 }
 

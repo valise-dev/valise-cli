@@ -155,6 +155,27 @@ func TestOSSystemRunExitError(t *testing.T) {
 	}
 }
 
+func TestOSSystemRunEnv(t *testing.T) {
+	// Not parallel: t.Setenv changes the environment of the process.
+	const sh = "/bin/sh"
+	if _, err := os.Stat(sh); err != nil {
+		t.Skipf("%s not available: %v", sh, err)
+	}
+	t.Setenv("VALISE_TEST_INHERITED", "inherited")
+	var stdout, stderr bytes.Buffer
+	err := (OSSystem{}).RunEnv(t.Context(), []string{"ONLY=this"}, strings.NewReader(""), &stdout, &stderr, sh, "-c",
+		`echo "$ONLY:${VALISE_TEST_INHERITED:-unset}"`)
+	if err != nil {
+		t.Fatalf("RunEnv() error: %v", err)
+	}
+	if got := stdout.String(); got != "this:unset\n" {
+		t.Errorf("stdout = %q, want %q: env must be the whole environment", got, "this:unset\n")
+	}
+	if err := (OSSystem{}).RunEnv(t.Context(), []string{"=x"}, nil, &stdout, &stderr, sh, "-c", "true"); err == nil {
+		t.Error("RunEnv() with an invalid entry: error = nil")
+	}
+}
+
 // TestDetectRealMachine runs detection on the machine running the tests. It
 // only checks that nothing fails: the result depends on the machine.
 func TestDetectRealMachine(t *testing.T) {

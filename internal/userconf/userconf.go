@@ -1,6 +1,8 @@
 // Package userconf plans and applies the configuration of the user's own
-// account that valise unpack makes without sudo: the [folders] it creates
-// and the [env_vars] it writes to the valise block of the shell rc file.
+// account that valise unpack makes without sudo: the [dotfiles] it links
+// or copies into the home directory, the [folders] it creates, the
+// [env_vars] it writes to the valise block of the shell rc file and the
+// values of [git].
 //
 // It is application logic over two ports, defined here: Machine reads the
 // file system and Writer changes it, both as the user; package platform
@@ -36,6 +38,9 @@ type Context struct {
 	// of the global configuration files when set; valise does not write
 	// it.
 	GitConfigGlobal string
+	// ManifestDir is the absolute directory of the valise.toml, which a
+	// relative [dotfiles] source is relative to; empty when unknown.
+	ManifestDir string
 }
 
 // Machine reads the file system as the user.

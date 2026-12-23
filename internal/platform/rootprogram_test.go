@@ -245,3 +245,11 @@ func TestLookRootProgramNotFound(t *testing.T) {
 		t.Errorf("lookRootProgram(sudo) error = %v, want a *RootProgramNotFoundError for sudo", err)
 	}
 }
+
+func TestRootProgramNotFoundErrorIsNotExist(t *testing.T) {
+	t.Parallel()
+	var err error = &RootProgramNotFoundError{Name: "git"}
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("errors.Is(%v, fs.ErrNotExist) = false, want true", err)
+	}
+}

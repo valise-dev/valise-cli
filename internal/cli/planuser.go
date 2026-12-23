@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/valise-dev/valise-cli/internal/dotfiles"
+	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
 	"github.com/valise-dev/valise-cli/internal/userconf"
@@ -201,5 +203,104 @@ func printGit(out *lineWriter, g *userconf.Git) {
 		out.printf("  %s already holds these values: nothing to write.\n", shown)
 	default:
 		out.printf("  unpack changes only these lines of %s; the rest of the file is kept as it is.\n", shown)
+	}
+}
+
+// backupShown is where the files the dotfiles replace go, for display.
+const backupShown = "~/" + dotfiles.BackupRoot + "/<timestamp>/"
+
+// printDotfiles writes the plan of [dotfiles]: the source and the mode,
+// the clone to make first, the links or copies to write (the files they
+// replace apart, with where they go), how many are already in place, and
+// a note when env_vars or git then write into the dotfiles repository.
+// The source and the paths come from the manifest, the tree and the
+// machine: they are escaped.
+func printDotfiles(out *lineWriter, pl plan.Plan) {
+	d := pl.Dotfiles
+	if d == nil {
+		return
+	}
+	out.printf("\nDotfiles (dotfiles), from %s, %s mode, placed as your user, without sudo:\n",
+		termsafe.Escape(d.Source), termsafe.Escape(string(d.Mode)))
+	if d.Root == "" {
+		out.printf("  nothing placed; see the problems of the plan.\n")
+		return
+	}
+	if c := d.Clone; c != nil {
+		git := "git, found after installing it"
+		if !c.GitAfterInstall {
+			git = termsafe.Escape(c.Git)
+		}
+		out.printf("  clone  %s into %s with %s\n", termsafe.Escape(c.URL), termsafe.Escape(c.Shown), git)
+		out.printf("  Public https repositories only: no credential helper, no prompt, no hooks, no submodules. unpack asks a " +
+			"separate confirmation, or needs --allow-dotfiles-clone without a terminal, before cloning; " +
+			"the files to place are planned after the clone.\n")
+		return
+	}
+	var placed, replaced []userconf.DotfileItem
+	inPlace := 0
+	for _, it := range d.Items {
+		switch it.State {
+		case dotfiles.DotLink, dotfiles.DotCopy:
+			placed = append(placed, it)
+		case dotfiles.DotReplace:
+			replaced = append(replaced, it)
+		default:
+			inPlace++
+		}
+	}
+	for _, it := range placed {
+		out.printf("  %s\n", dotfileLine(d, it))
+	}
+	for _, it := range replaced {
+		out.printf("  %s (replaces the file there)\n", dotfileLine(d, it))
+	}
+	if len(replaced) > 0 {
+		out.printf("  The files replaced are moved first to %s (mode 0700), under their path in the home directory.\n",
+			termsafe.Escape(backupShown))
+	}
+	switch {
+	case len(d.Items) == 0:
+		out.printf("  no file to place.\n")
+	case inPlace > 0:
+		out.printf("  %s already in place.\n", plural(inPlace, "file"))
+	}
+	if pl.Env != nil && d.InSource(pl.Env.Target) {
+		out.printf("  Note: env_vars writes into the dotfiles repository: %s is %s.\n",
+			termsafe.Escape(pl.Env.Shown), termsafe.Escape(shownIn(d, pl.Env.Target)))
+	}
+	if pl.Git != nil && d.InSource(pl.Git.Target) {
+		out.printf("  Note: git writes into the dotfiles repository: %s is %s.\n",
+			termsafe.Escape(pl.Git.Shown), termsafe.Escape(shownIn(d, pl.Git.Target)))
+	}
+}
+
+// dotfileLine is an item of d to write, escaped: "link  ~/.bashrc ->
+// ~/.dotfiles/.bashrc" or "copy  ~/.bashrc from ~/.dotfiles/.bashrc
+// (mode 0644)".
+func dotfileLine(d *userconf.Dotfiles, it userconf.DotfileItem) string {
+	shown := termsafe.Escape(it.Shown)
+	if d.Mode == manifest.DotfilesCopy {
+		return fmt.Sprintf("copy  %s from %s (mode %04o)", shown, termsafe.Escape(shownIn(d, it.File)), it.Mode.Perm())
+	}
+	return fmt.Sprintf("link  %s -> %s", shown, termsafe.Escape(shownIn(d, it.Path)))
+}
+
+// shownIn returns the path p of the dotfiles tree of d for display: from
+// d.Shown, which has ~ for the home directory.
+func shownIn(d *userconf.Dotfiles, p string) string {
+	if rel, ok := strings.CutPrefix(p, d.Root+"/"); ok {
+		return d.Shown + "/" + rel
+	}
+	return p
+}
+
+// printAfterClone notes, after the section just printed when shown is
+// true, that it is planned again after the clone of the dotfiles, which
+// may place its file.
+func printAfterClone(out *lineWriter, pl plan.Plan, shown bool) {
+	if shown && pl.Dotfiles != nil && pl.Dotfiles.Clone != nil {
+		out.printf("  Planned again after the clone of the dotfiles, which may place this file; unpack shows it again " +
+			"if it changes.\n")
 	}
 }

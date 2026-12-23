@@ -14,11 +14,14 @@ import (
 )
 
 // laterSections names the sections of pl that unpack applies after the
-// steps, as the user: "folders" when one is to be created, "env_vars"
-// when the rc file may change, "git" when the git configuration file
-// changes.
+// steps, as the user: "dotfiles" when a clone or a dotfile is to be
+// made, "folders" when one is to be created, "env_vars" when the rc file
+// may change, "git" when the git configuration file changes.
 func laterSections(pl plan.Plan) []string {
 	var later []string
+	if pl.Dotfiles.Changes() {
+		later = append(later, "dotfiles")
+	}
 	if pl.FoldersToCreate() > 0 {
 		later = append(later, "folders")
 	}
@@ -31,15 +34,26 @@ func laterSections(pl plan.Plan) []string {
 	return later
 }
 
-// applyUserConfig creates the folders, writes the valise block of the rc
-// file, then sets the values of [git], as the user and never with sudo:
-// the steps that needed sudo are done and its credentials dropped. A
-// failure stops unpack before the sections after it and the hooks.
+// applyUserConfig places the dotfiles (after cloning them, when their
+// source is an https:// URL not cloned yet), creates the folders, writes
+// the valise block of the rc file, then sets the values of [git], as the
+// user and never with sudo: the steps that needed sudo are done and its
+// credentials dropped. A failure stops unpack before the sections after
+// it and the hooks.
 func (u *unpacker) applyUserConfig() error {
 	pl := u.planned.plan
-	if len(pl.Folders) == 0 && pl.Env == nil && pl.Git == nil {
+	if pl.Dotfiles == nil && len(pl.Folders) == 0 && pl.Env == nil && pl.Git == nil {
 		return nil
 	}
+	if u.interrupted() != nil {
+		u.printNotDone("Interrupted.")
+		return u.interruptedFailure(u.notApplied())
+	}
+	if err := u.applyDotfiles(); err != nil {
+		return err
+	}
+	// The clone of the dotfiles plans the sections after it again.
+	pl = u.planned.plan
 	if u.interrupted() != nil {
 		u.printNotDone("Interrupted.")
 		return u.interruptedFailure(u.notApplied())

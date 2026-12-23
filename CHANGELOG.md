@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `valise plan` and `valise unpack` handle `[dotfiles]`, first of the
+  sections of your account: every file under the top-level dot entries
+  of the dotfiles tree (but `.git`, `.github`, `.gitignore`,
+  `.gitmodules`, `.gitattributes`) is linked (`mode = "symlink"`) or
+  copied (`mode = "copy"`) to `~/<its path>`, file by file, with the
+  directories on the way created. A file already there that differs is
+  moved first to `~/.local/state/valise/backup/<timestamp>/` (`0700`),
+  and the plan lists it. Folders, `[env_vars]` and `[git]` are planned
+  against the files as the dotfiles leave them; the plan notes when they
+  write into the dotfiles repository. A relative source starts from the
+  directory of `valise.toml`. An `https://` source is cloned into
+  `~/.dotfiles` by the git of the system directories, after its own
+  confirmation (not skipped by `--yes`) or with the new flag
+  `--allow-dotfiles-clone` without a terminal; only public repositories
+  clone (no credential helper, no prompt, no hooks, no submodules, https
+  only), into a temporary directory renamed into place once its origin
+  is checked and the write permission of the group and others is
+  removed from what it cloned, so that a clone made with umask `002`
+  (Fedora, RHEL) is placed whole. After the clone the plan of the account is made again,
+  shown and, in a terminal, confirmed again. An existing `~/.dotfiles`
+  whose origin is the source URL is used as it is. A `git@` source is a
+  warning. See [ADR 0007](docs/adr/0007-unpack-dotfiles.md).
 - `valise plan` and `valise unpack` handle `[shell]`: the login shell is
   changed with `sudo usermod --shell <path> -- <user>`, the last step run
   as root, with the path `/etc/shells` lists (read again right before
@@ -62,6 +84,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A `[dotfiles]` source that is an `https://` URL with credentials (a
+  user name or token before the host) is invalid, and the message never
+  quotes the URL; the clone of `unpack` disables every git credential
+  helper and prompt, so a token is never asked for nor stored.
+- `[dotfiles]` only reads a tree that no other user can change, as the
+  `StrictModes` of ssh: the tree and every directory above it up to `/`
+  must be owned by you or root and not be writable by the group or by
+  others, or nothing is applied; a file, link or directory inside the
+  tree that breaks the rule is skipped with a warning (fix a local tree
+  with `chmod -R go-w`). Copies never keep the group or other write bits
+  of the file copied. The clone `unpack` makes loses those bits before
+  it is kept, never through a symbolic link and only on your own files
+  inside its `0700` directory; local trees and an existing
+  `~/.dotfiles` are never changed.
 - Built with Go 1.27.5, which fixes vulnerabilities in the standard
   library that the binary reaches: `net/http` and HTTP/2 (GO-2026-7049,
   GO-2026-7051, GO-2026-7052), used to download the signing keys of
