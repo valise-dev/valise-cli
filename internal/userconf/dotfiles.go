@@ -189,7 +189,7 @@ func PlanDotfiles(d manifest.Dotfiles, ctx Context, m DotfilesMachine) (*Dotfile
 		problem(manifest.Error, "dotfiles.source", "%s", err)
 		return plan, issues
 	}
-	plan.Root, plan.Shown = root, shownPath(root, home)
+	plan.Root, plan.Shown = root, ShownPath(root, home)
 	if plan.Clone != nil {
 		return plan, issues
 	}
@@ -253,7 +253,7 @@ func sourceRoot(plan *Dotfiles, ctx Context, m Machine) (string, error) {
 		p = path.Join(plan.Home, strings.TrimPrefix(plan.Source, "~"))
 	case dotfiles.HTTPS:
 		dest := path.Join(plan.Home, CloneDir)
-		shown := shownPath(dest, plan.Home)
+		shown := ShownPath(dest, plan.Home)
 		if _, err := m.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
 			plan.Clone = &Clone{URL: plan.Source, Dest: dest, Shown: shown}
 			return dest, nil
@@ -307,7 +307,7 @@ func trustSource(p, root string, ctx Context, m Machine) error {
 
 // planItem plans the item it of plan.
 func planItem(plan *Dotfiles, it dotfiles.Item, ctx Context, m Machine) (DotfileItem, error) {
-	item := DotfileItem{Item: it, Shown: shownPath(it.Target, plan.Home)}
+	item := DotfileItem{Item: it, Shown: ShownPath(it.Target, plan.Home)}
 	if plan.Mode == manifest.DotfilesCopy {
 		item.Mode = dotfiles.CopyMode(it.Mode)
 	}
@@ -360,7 +360,7 @@ func placed(it DotfileItem) dotfiles.Item {
 // tree: then it is returned as it is, and nothing is written there.
 func locate(plan *Dotfiles, it DotfileItem, ctx Context, m Machine) (string, error) {
 	parent := path.Dir(it.Target)
-	shownParent := shownPath(parent, plan.Home)
+	shownParent := ShownPath(parent, plan.Home)
 	resolved, info, err := Resolve(m, parent)
 	if err != nil {
 		return "", fmt.Errorf("cannot resolve %s: %w", shownParent, err)
@@ -399,7 +399,7 @@ func locate(plan *Dotfiles, it DotfileItem, ctx Context, m Machine) (string, err
 		}
 	}
 	if uid, ok := m.Owner(info); !ok || int64(uid) != int64(ctx.UID) {
-		return "", fmt.Errorf("%s is owned by another user; valise does not place %s there", shownPath(existing, plan.Home), it.Shown)
+		return "", fmt.Errorf("%s is owned by another user; valise does not place %s there", ShownPath(existing, plan.Home), it.Shown)
 	}
 	return write, nil
 }
@@ -509,7 +509,7 @@ func applyItem(d *Dotfiles, it DotfileItem, backupDir string, ctx Context, m Mac
 			return false, "", fmt.Errorf("write %s: %w", it.Shown, err)
 		}
 		if rerr := w.Rename(backup, write); rerr != nil {
-			return false, backup, fmt.Errorf("write %s: %w; the file that was there is in %s", it.Shown, err, shownPath(backup, d.Home))
+			return false, backup, fmt.Errorf("write %s: %w; the file that was there is in %s", it.Shown, err, ShownPath(backup, d.Home))
 		}
 		return false, "", fmt.Errorf("write %s: %w; the file that was there is back in place", it.Shown, err)
 	}
@@ -543,18 +543,18 @@ func moveAside(d *Dotfiles, write, backup string, ctx Context, m Machine, w Dotf
 	dir := path.Dir(backup)
 	resolved, _, err := Resolve(m, dir)
 	if err != nil {
-		return fmt.Errorf("cannot resolve %s: %w", shownPath(dir, d.Home), err)
+		return fmt.Errorf("cannot resolve %s: %w", ShownPath(dir, d.Home), err)
 	}
 	if resolved = unprivate(ctx.GOOS, resolved); !under(d.Home, resolved) {
-		return fmt.Errorf("the backup directory %s resolves to %s, outside your home directory", shownPath(dir, d.Home), resolved)
+		return fmt.Errorf("the backup directory %s resolves to %s, outside your home directory", ShownPath(dir, d.Home), resolved)
 	}
 	if _, err := m.Lstat(backup); err == nil {
-		return fmt.Errorf("%s already exists", shownPath(backup, d.Home))
+		return fmt.Errorf("%s already exists", ShownPath(backup, d.Home))
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("cannot read %s: %w", shownPath(backup, d.Home), err)
+		return fmt.Errorf("cannot read %s: %w", ShownPath(backup, d.Home), err)
 	}
 	if err := w.MkdirAll(dir, dotfiles.BackupDirMode); err != nil {
-		return fmt.Errorf("create %s: %w", shownPath(dir, d.Home), err)
+		return fmt.Errorf("create %s: %w", ShownPath(dir, d.Home), err)
 	}
 	return w.Rename(write, backup)
 }

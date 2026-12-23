@@ -1,0 +1,7 @@
+[valise]
+schema = 1
+
+[mise]
+
+[mise.tool]
+node = "lts"

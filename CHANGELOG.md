@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- New `[mise]` section: tools that [mise](https://mise.jdx.dev/)
+  installs as your user (`tools = { node = "lts", pnpm = "latest" }`).
+  Only mise registry short names are installed; entries with an explicit
+  backend (`npm:`, `cargo:`, `owner/repo`...) are a warning and skipped,
+  and `ref:`, `path:`, `prefix:` and `sub-` versions are refused.
+- `valise plan` shows the `mise use --global <tool>@<version>...` command
+  exactly as `unpack` runs it, the mise program and the global mise
+  configuration file it writes. mise must be in the system directories
+  (never `PATH`) or installed by `[tools]`; otherwise the plan has an
+  error with the hint `add mise = "latest" to [tools]` (on Fedora, a hint
+  to install it from the COPR repository `jdxcode/mise`).
+- `valise unpack` runs `mise use --global` as your user after git and
+  before the hooks, with the mise found again after the packages, after
+  its own confirmation (`Install these tools with mise?`, not skipped by
+  `--yes`) or with the new flag `--allow-mise-install` without a
+  terminal, and without your `MISE_` variables. The valise block of the
+  rc file gets the line that activates mise
+  (`eval "$('/usr/bin/mise' activate bash)"`, zsh and fish too), fixed
+  text with the absolute path of mise; the block may now hold only this
+  line. The plan warns when the rest of the rc file already activates
+  mise.
+- `valise check` compares the `[mise]` tools with the global mise
+  configuration and the installs directory of mise, without running it
+  (`ok`, `missing`, `not in the mise config`; exit `4` when they differ),
+  and shows `[tools]` programs found under mise as `managed by mise`.
+- `valise pack` writes `[mise]` from the `[tools]` of the global mise
+  configuration, read as a file, with `mise = "latest"` in `[tools]` when
+  mise is not installed from the packages; checklist rows and the new
+  flag `--no-mise`.
+- Catalog 2026.12.3: tool `mise` (apt from the mise repository, pacman
+  from `extra`, brew; not available with dnf) and repository `mise`
+  (`https://mise.jdx.dev/deb`, suite `stable`, key fingerprint
+  `24853EC9F655CE80B48E6C3A8B81C9D17413A06D`). See
+  [ADR 0008](docs/adr/0008-mise-tools.md).
+
+### Security
+
+- `MISE_*` variables in `[env_vars]` are risky: they need their own
+  confirmation, or `--allow-risky-env` without a terminal.
+- `unpack` runs only a mise from the system directories (owned and
+  writable by root alone; with Homebrew, next to `brew`), and the
+  activation line is written by valise with that path shell-quoted,
+  never taken from the file. `mise use` runs without the inherited
+  `MISE_` variables, so they cannot redirect its configuration, data or
+  the programs it runs, and in your home directory with
+  `MISE_CEILING_PATHS` set to it, so it does not read the `mise.toml`,
+  `.tool-versions` or `[env]` of the project you run `valise` from.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

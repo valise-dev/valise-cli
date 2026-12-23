@@ -52,6 +52,8 @@ type packOptions struct {
 	noFolders bool
 	// folderArgs are the folders given as NAME=PATH (--folder).
 	folderArgs []string
+	// noMise leaves out [mise] (--no-mise).
+	noMise bool
 }
 
 // stdoutFile is the --file value that prints the file instead of writing
@@ -132,6 +134,19 @@ unchecked; --folders writes them all, --folder NAME=PATH adds one of
 your own (an absolute path under the home is written as ~/...) and
 --no-folders detects none.
 
+pack writes [mise] from the [tools] of the global mise configuration
+($MISE_GLOBAL_CONFIG_FILE, else $MISE_CONFIG_DIR/config.toml, else
+${XDG_CONFIG_HOME:-~/.config}/mise/config.toml), which it reads itself,
+without running mise; config.local.toml, the system configuration and
+project files are not read. Only mise registry short names (node, pnpm,
+opentofu) with a version string ("lts", "latest", "22") are written: an
+array writes its first version and a table its version, with a note, and
+explicit backends (npm:prettier, cargo:ripgrep), ref:, path: and other
+versions are listed as not captured. When pack writes [mise] and mise is
+not installed from the packages, it adds mise = "latest" to [tools]. A
+row unchecked leaves that tool out; --no-mise leaves [mise] out.
+--redact does not change [mise].
+
 Secrets are never written: every value is checked for private keys,
 tokens (AWS, GitHub, GitLab, Slack, Google, Stripe, JWT), passwords in
 URLs and long random strings; one that looks like a secret is left out
@@ -185,6 +200,7 @@ an existing file without --force or packages that cannot be read.`,
 	cmd.Flags().BoolVar(&opts.folders, "folders", false, "write the work folders detected (~/code, ~/projects, ...)")
 	cmd.Flags().BoolVar(&opts.noFolders, "no-folders", false, "do not detect work folders (--folder still adds one)")
 	cmd.Flags().StringArrayVar(&opts.folderArgs, "folder", nil, "add a folder as NAME=PATH (repeatable), such as code=~/code")
+	cmd.Flags().BoolVar(&opts.noMise, "no-mise", false, "do not write [mise] (the tools of the global mise config)")
 	return cmd
 }
 
@@ -224,10 +240,13 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 	target := catalog.TargetOf(p)
 	services := p.PackageManager.Name == platform.ManagerBrew || p.Systemd
 	identity, notes := readIdentity(opts, deps)
+	miseConfig, miseNotes := readMise(opts, deps)
+	notes = append(notes, miseNotes...)
 	in := packing.Input{
 		Services: services, Exclude: opts.exclude,
 		Identity: identity, Notes: append(notes, envFolders.notes...), Header: packHeader(p, deps.now, redactHeader(opts.redact, user)),
 		EnvVars: envFolders.vars, Home: envFolders.home, Redact: opts.redact, RedactUser: user, Folders: envFolders.folders,
+		Mise: miseConfig,
 	}
 	result, serviceErrs, err := packing.Capture(c, target, deps.packer(p), in)
 	if err != nil {
@@ -352,6 +371,7 @@ func reviewAndWrite(path string, packed packedMachine, opts packOptions, deps de
 	result := packed.result
 	tools, identity := checklistOptions(result.Tools), identityOptions(result.Identity, opts.dotfiles.set)
 	identity = append(identity, envFolderOptions(result, opts.folders)...)
+	identity = append(miseOptions(result), identity...)
 	title := "Tools to write to %s"
 	if len(identity) > 0 {
 		title = "What to write to %s"
@@ -376,8 +396,9 @@ func reviewAndWrite(path string, packed packedMachine, opts packOptions, deps de
 		}
 		uncheckedIdentity := uncheckedFields(result.Identity, kept)
 		uncheckedVars, uncheckedFolders := uncheckedEnvFolders(result, kept)
+		uncheckedTools := uncheckedMise(result, kept)
 		result = result.Without(unchecked).Omit(uncheckedIdentity...).
-			WithoutEnvVars(uncheckedVars...).WithoutFolders(uncheckedFolders...)
+			WithoutEnvVars(uncheckedVars...).WithoutFolders(uncheckedFolders...).WithoutMise(uncheckedTools...)
 		if result.Empty() {
 			if len(identity) > 0 {
 				out.printf("\nNothing selected; nothing was written.\n")
@@ -386,7 +407,8 @@ func reviewAndWrite(path string, packed packedMachine, opts packOptions, deps de
 			}
 			return out.err
 		}
-		printSelection(out, result, unchecked, uncheckedIdentity, uncheckedPaths(uncheckedVars, uncheckedFolders))
+		printSelection(out, result, unchecked, uncheckedIdentity,
+			append(misePaths(uncheckedTools), uncheckedPaths(uncheckedVars, uncheckedFolders)...))
 	}
 	data, err := encodePacked(packed.catalog, packed.target, result)
 	if err != nil {
@@ -473,6 +495,7 @@ func printSelection(out *lineWriter, r packing.Result, unchecked []string, unche
 	if len(r.Tools) > 0 {
 		printPackedTools(out, r.Tools)
 	}
+	printMise(out, r)
 	printIdentity(out, r.Identity, packing.Identity{}, "")
 	printEnvAndFolders(out, r, nil, "")
 	if len(unchecked) > 0 {
@@ -569,6 +592,7 @@ func printPackReview(review, errOut *lineWriter, p platform.Platform, r packing.
 	services, redact bool, notWritten packing.Identity, foldersNotWritten []packing.Folder,
 ) {
 	printPackSummary(review, errOut, p, r, serviceErrs, services, true)
+	printMise(review, r)
 	printIdentity(review, r.Identity, notWritten, "not written; pass --dotfiles to write it")
 	printEnvAndFolders(review, r, foldersNotWritten, "unchecked; pass --folders to write it")
 	printIdentityNotes(review, r, redact)
@@ -611,6 +635,7 @@ func printPackSummary(review, errOut *lineWriter, p platform.Platform, r packing
 		review.printf("\nNot captured, not in the catalog (%s installed explicitly):\n", plural(len(notInCatalog), "package"))
 		printNameList(review, notInCatalog)
 	}
+	printMiseUncaptured(review, r)
 	if !services {
 		review.printf("\nsystemd is not running, so no service is captured.\n")
 	}

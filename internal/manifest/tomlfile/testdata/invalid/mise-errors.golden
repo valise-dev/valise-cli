@@ -1,0 +1,5 @@
+valise.toml:5:1: mise: unknown key tols; did you mean tools?
+valise.toml:6:11: mise.tools.Node: invalid mise tool name "Node"; use a mise registry short name: lowercase letters and digits, separated by single hyphens, underscores or dots
+valise.toml:6:24: mise.tools.go: unsupported version "ref:master"; ref:, path:, prefix: and sub- versions are not allowed: use "latest", "lts" or a version like "22"
+warning: valise.toml:6:43: mise.tools."npm:prettier": explicit mise backends are not supported; use a mise registry short name such as "node"; the entry is skipped
+valise.toml:6:70: mise.tools.python: invalid version "3 13"; use "latest", "lts" or a version like "22" or "1.9.0"

@@ -1,0 +1,42 @@
+# mise installs the tools of [mise] as the user (ADR 0008); valise installs
+# mise itself as a system package.
+#
+# apt: mise from the mise repository (repos/mise.toml), as in
+# https://mise.jdx.dev/installing-mise.html; repository verified 2026-12-22
+# against Debian extrepo-data repos/debian/mise.yaml and mise.jdx.dev
+# (dists/stable/Release lists amd64 and arm64, component main). No
+# apt.distro: Debian has no mise source package
+# (https://sources.debian.org/api/src/mise/ returned 404 on 2026-12-22), so
+# "system" is not available with apt.
+# pacman: verified 2026-12-22 with the archlinux.org package search API:
+# extra/mise 2026.12.14 (x86_64).
+# brew: formula verified 2026-12-22 with the formulae.brew.sh API (HTTP 200).
+#
+# No dnf section (checked 2026-12-22): Fedora has no mise package
+# (https://packages.fedoraproject.org/pkgs/mise/ returned 404); it is only
+# in the COPR repository jdxcode/mise, and valise adds no dnf third-party
+# repositories (ADR 0003). Install it from COPR by hand
+# (sudo dnf copr enable jdxcode/mise && sudo dnf install mise) and leave it
+# out of [tools].
+
+[tool]
+id = "mise"
+name = "mise"
+description = "Polyglot tool version manager"
+homepage = "https://mise.jdx.dev/"
+category = "utility"
+command = "mise"
+
+[versions]
+default = "latest"
+
+[apt]
+package = "mise"
+latest = "repo"
+repo = "mise"
+
+[pacman]
+package = "mise"
+
+[brew]
+formula = "mise"

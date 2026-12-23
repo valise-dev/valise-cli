@@ -122,7 +122,7 @@ func PlanGit(g manifest.Git, ctx Context, m Machine) (*Git, manifest.Issues) {
 		problem(manifest.Error, "%s", err)
 		return plan, issues
 	}
-	plan.File, plan.Shown = file, shownPath(file, ctx.Home)
+	plan.File, plan.Shown = file, ShownPath(file, ctx.Home)
 	f, err := readUserFile(ctx.Home, plan.File, plan.Shown, errGitDoesNotWrite, ctx, m)
 	if err != nil {
 		problem(manifest.Error, "%s", err)
@@ -173,7 +173,7 @@ func gitFile(ctx Context, m Machine) (string, error) {
 		case err == nil:
 			return f, nil
 		case !errors.Is(err, fs.ErrNotExist):
-			return "", fmt.Errorf("cannot read %s: %w", shownPath(f, home), err)
+			return "", fmt.Errorf("cannot read %s: %w", ShownPath(f, home), err)
 		}
 	}
 	return dotfile, nil

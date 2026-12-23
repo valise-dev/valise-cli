@@ -11,11 +11,13 @@ import (
 
 // Configure adds to pl the configuration of the user's account that m
 // asks for, planned for the user and the machine of ctx, which machine
-// reads, finder looking for the git program that clones the dotfiles:
-// the login shell of [shell] (a step run as root, after the
-// packages of pl, which must be built first), then, in the order unpack
-// applies them, the dotfiles of [dotfiles], the folders of [folders], the
-// valise block of the rc file for [env_vars] and the values of [git].
+// reads, finder looking for the git program that clones the dotfiles and
+// mise finding the mise program: the login shell of [shell] (a step run
+// as root, after the packages of pl, which must be built first), the
+// tools of [mise], then, in the order unpack applies them, the dotfiles
+// of [dotfiles], the folders of [folders], the valise block of the rc
+// file for [env_vars] (with the line that activates mise when [mise] has
+// tools) and the values of [git].
 // When [shell] is planned (the login shell of the account is known, from
 // /etc/passwd, or the one it changes to), the rc file is the one of that
 // shell; otherwise the one of $SHELL.
@@ -31,11 +33,13 @@ import (
 // section or entry, such as "folders.code", "env_vars" or
 // "shell.default". Nothing is read when m has none of these sections.
 func Configure(pl Plan, m *manifest.Manifest, ctx userconf.Context, machine userconf.DotfilesMachine,
-	finder userconf.ProgramFinder,
+	finder userconf.ProgramFinder, mise MiseFinder,
 ) (Plan, manifest.Issues) {
 	var issues manifest.Issues
 	shell, problems := planShell(m.Shell, pl.Packages, ctx, machine)
 	pl.Shell = shell
+	issues = append(issues, problems...)
+	pl.Mise, problems = planMise(m, pl, ctx, mise)
 	issues = append(issues, problems...)
 	pl, problems = configureFiles(pl, m, ctx, machine, finder)
 	return pl, append(issues, problems...)
@@ -43,8 +47,8 @@ func Configure(pl Plan, m *manifest.Manifest, ctx userconf.Context, machine user
 
 // ConfigureAfterClone plans again, after the clone of the dotfiles, the
 // sections of pl that depend on the files of the account: dotfiles,
-// folders, env_vars and git, as Configure does. The login shell is not
-// planned again: the rc file is still the one of pl.Shell.
+// folders, env_vars and git, as Configure does. The login shell and mise
+// are not planned again: the rc file is still the one of pl.Shell.
 func ConfigureAfterClone(pl Plan, m *manifest.Manifest, ctx userconf.Context, machine userconf.DotfilesMachine,
 	finder userconf.ProgramFinder,
 ) (Plan, manifest.Issues) {
@@ -70,14 +74,18 @@ func configureFiles(pl Plan, m *manifest.Manifest, ctx userconf.Context, machine
 		pl.Folders = folders
 		issues = append(issues, problems...)
 	}
-	if len(m.EnvVars) > 0 {
+	misePath := ""
+	if pl.Mise.HasChanges() {
+		misePath = pl.Mise.Path
+	}
+	if len(m.EnvVars) > 0 || misePath != "" {
 		envCtx := ctx
 		if pl.Shell != nil {
 			// The login shell of the account, as it will be: $SHELL may
 			// still name the shell of before the last unpack.
 			envCtx.Rc.Shell = pl.Shell.Path
 		}
-		env, problems := userconf.PlanEnv(m.EnvVars, envCtx, files)
+		env, problems := userconf.PlanEnv(m.EnvVars, misePath, envCtx, files)
 		pl.Env = env
 		issues = append(issues, problems...)
 		if env != nil && env.Target == "" && problems.HasErrors() {

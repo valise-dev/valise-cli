@@ -72,6 +72,9 @@ func TestFirstUnknown(t *testing.T) {
 		{[]string{"tools", "anything", "version"}, 0, false},
 		{[]string{"tools", "pg", "servce"}, 2, true},
 		{[]string{"folders", "any", "thing"}, 0, false},
+		{[]string{"mise", "tools", "node"}, 0, false},
+		{[]string{"mise", "tols"}, 1, true},
+		{[]string{"mise", "tools", "node", "version"}, 0, false}, // below a free-form value: a type error
 		{[]string{"firewall", "rules[3]", "acton"}, 2, true},
 		{[]string{"valise", "name", "deep"}, 0, false}, // below a value: type error
 	}

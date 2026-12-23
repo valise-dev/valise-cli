@@ -16,6 +16,8 @@ import (
 	"github.com/valise-dev/valise-cli/internal/machinecheck"
 	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/manifest/tomlfile"
+	"github.com/valise-dev/valise-cli/internal/misecfg"
+	"github.com/valise-dev/valise-cli/internal/packing"
 	"github.com/valise-dev/valise-cli/internal/plan"
 	"github.com/valise-dev/valise-cli/internal/platform"
 	"github.com/valise-dev/valise-cli/internal/termsafe"
@@ -58,14 +60,34 @@ pacman; brew list --versions, which reads the Cellar, with Homebrew
   different version  installed with another version
   not managed        the package is not installed, but the program of
                      the tool is in PATH; only a warning
+  managed by mise    the package is not installed, but the program of
+                     the tool is in mise's installs or shims directory
+                     and [mise] declares the tool
   skipped            its platforms leave out this system
   not available      cannot be installed on this machine (see the warning)
 
 Services (service = true) are checked with systemctl is-enabled and
 is-active, or brew services info on macOS: ok when enabled and running,
 otherwise not enabled or not running. When systemd is not running, one
-warning says so and services are not compared. Other sections of the file,
-such as shell or git, are listed as not compared yet.
+warning says so and services are not compared.
+
+The tools of [mise] are compared without running mise: check reads the
+[tools] of the global mise configuration ($MISE_GLOBAL_CONFIG_FILE, else
+$MISE_CONFIG_DIR/config.toml, else
+${XDG_CONFIG_HOME:-~/.config}/mise/config.toml) and the names in
+<data dir>/installs/<tool>, where the data directory is $MISE_DATA_DIR,
+else ${XDG_DATA_HOME:-~/.local/share}/mise. One line per tool, sorted:
+
+  ok                     a version that satisfies the one asked for is
+                         installed ("latest" and "lts": any; "22": 22 or
+                         22.x, never 220), and the mise config asks for
+                         the same version
+  missing                no such version is installed
+  not in the mise config installed, but the mise config does not have the
+                         tool or asks for another version (both shown)
+
+Other sections of the file, such as shell or git, are listed as not
+compared yet.
 
 dpkg-query, rpm, pacman and systemctl are taken only from /usr/sbin,
 /usr/bin, /sbin and /bin, never from PATH. With apt, dnf and pacman the
@@ -76,10 +98,11 @@ info may first install that tap, which downloads it.
 
 Exit status is 0 when the file is valid (warnings allowed) and this
 machine matches it, or cannot be compared because it is not detected or
-not supported; 4 when a tool is missing or has a different version, or a
-service is not enabled or not running; 2 when the file is invalid; and 1
+not supported; 4 when a tool is missing or has a different version, a
+service is not enabled or not running, or a [mise] tool is missing or not
+in the mise config; 2 when the file is invalid; and 1
 when it cannot be read, the catalog cannot be loaded or what is installed
-cannot be read.`,
+(packages, services, the files of mise) cannot be read.`,
 		GroupID: groupCore,
 		Args:    usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -140,16 +163,49 @@ func runCheck(path string, deps dependencies, stdout, stderr io.Writer) error {
 	if platformErr != nil {
 		return errors.Join(errOut.err, out.err)
 	}
-	return compareMachine(m, c, p, deps.machine(p), out, errOut)
+	return compareMachine(m, c, p, machineReaders{machine: deps.machine(p), mise: miseReaderOf(deps)}, out, errOut)
 }
 
-// compareMachine compares the machine p, read through machine, with the
+// machineReaders are what check reads the machine with: the packages,
+// services and PATH, and the files of mise.
+type machineReaders struct {
+	machine machinecheck.Machine
+	mise    miseReader
+}
+
+// miseReader is where the files of mise are and what reads them.
+type miseReader struct {
+	paths machinecheck.MisePaths
+	// files is nil when the files of the user cannot be read.
+	files machinecheck.MiseFiles
+}
+
+// miseReaderOf returns where the files of mise are for the user of deps,
+// from $HOME and the variables of mise and XDG, and what reads them: the
+// file system of the user, read-only.
+func miseReaderOf(deps dependencies) miseReader {
+	getenv := deps.getenv
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	home := getenv("HOME")
+	r := miseReader{paths: machinecheck.MisePaths{
+		Config: misecfg.GlobalConfigPath(getenv, home), DataDir: misecfg.DataDir(getenv, home),
+	}}
+	if deps.userFiles != nil {
+		r.files = packing.MiseFiles{FS: deps.userFiles}
+	}
+	return r
+}
+
+// compareMachine compares the machine p, read through readers, with the
 // valid manifest m, its tools resolved against the catalog c as plan does,
-// and prints the result: one line per tool and per service to out, then
-// the sections not compared and a summary; warnings and errors to errOut.
-// It returns a failure with ExitError when something could not be read,
-// with ExitMachineDiffers when the machine differs from m.
-func compareMachine(m *manifest.Manifest, c *catalog.Catalog, p platform.Platform, machine machinecheck.Machine, out, errOut *lineWriter) error {
+// and prints the result: one line per tool, per service and per [mise]
+// tool to out, then the sections not compared and a summary; warnings and
+// errors to errOut. It returns a failure with ExitError when something
+// could not be read, with ExitMachineDiffers when the machine differs from
+// m.
+func compareMachine(m *manifest.Manifest, c *catalog.Catalog, p platform.Platform, readers machineReaders, out, errOut *lineWriter) error {
 	// The problems of the plan are already reported by the catalog checks,
 	// as warnings. Services are always planned: without systemd, check
 	// skips them below with one warning instead of one per service.
@@ -163,16 +219,20 @@ func compareMachine(m *manifest.Manifest, c *catalog.Catalog, p platform.Platfor
 		errOut.printf("warning: systemd is not running, so services are not compared: %s\n", termsafe.Escape(strings.Join(ids, ", ")))
 		expected.Services = nil
 	}
-	report := machinecheck.Compare(expected, machinecheck.Inspect(expected, machine))
+	state := machinecheck.Inspect(expected, readers.machine)
+	state.Mise = machinecheck.InspectMise(expected, readers.mise.paths, readers.mise.files)
+	report := machinecheck.Compare(expected, state)
 
 	printToolResults(out, errOut, p, report)
 	printServiceResults(out, errOut, report.Services)
+	printMiseResults(out, errOut, report)
 	if len(report.NotCompared) > 0 {
-		out.printf("\nNot compared yet: %s. This version of check only compares tools and services.\n",
+		out.printf("\nNot compared yet: %s. This version of check only compares tools, services and mise tools.\n",
 			termsafe.Escape(strings.Join(report.NotCompared, ", ")))
 	}
 	tools, services := report.Differences()
-	differs := tools > 0 || services > 0
+	miseTools := report.MiseDifferences()
+	differs := tools > 0 || services > 0 || miseTools > 0
 	if differs {
 		var parts []string
 		if tools > 0 {
@@ -180,6 +240,9 @@ func compareMachine(m *manifest.Manifest, c *catalog.Catalog, p platform.Platfor
 		}
 		if services > 0 {
 			parts = append(parts, plural(services, "service"))
+		}
+		if miseTools > 0 {
+			parts = append(parts, plural(miseTools, "mise tool"))
 		}
 		out.printf("\nThis machine differs from the file: %s.\n", strings.Join(parts, ", "))
 	}
@@ -195,7 +258,7 @@ func compareMachine(m *manifest.Manifest, c *catalog.Catalog, p platform.Platfor
 		return &failure{code: ExitError}
 	case differs:
 		return &failure{code: ExitMachineDiffers}
-	case len(report.Tools) == 0:
+	case len(report.Tools) == 0 && len(report.Mise) == 0:
 		out.printf("\nNo tools to compare.\n")
 	default:
 		out.printf("\nThis machine matches the file.\n")
@@ -245,6 +308,8 @@ func toolStatus(t machinecheck.ToolResult, p platform.Platform) string {
 		return "skipped (its platforms leave out " + termsafe.Escape(p.OS) + ")"
 	case machinecheck.NotAvailable:
 		return "not available on this machine (see the warning)"
+	case machinecheck.ManagedByMise:
+		return "managed by mise (" + termsafe.Escape(t.Tool.Command) + " found at " + termsafe.Escape(t.CommandPath) + ")"
 	}
 	return "not checked (see the error)"
 }

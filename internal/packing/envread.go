@@ -54,8 +54,8 @@ func IsSecretName(name string) bool {
 		slices.ContainsFunc(secretNameSuffixes, func(s string) bool { return strings.HasSuffix(up, s) })
 }
 
-// errRCTooLarge is returned for an rc file larger than rcblock.MaxSize.
-var errRCTooLarge = fmt.Errorf("larger than %d bytes", rcblock.MaxSize)
+// rcLimit is the size limit of an rc file: rcblock.MaxSize.
+var rcLimit = sizeLimit{max: rcblock.MaxSize, tooLarge: fmt.Errorf("larger than %d bytes", rcblock.MaxSize)}
 
 // ReadEnvVars returns the variables pack proposes for [env_vars], as read:
 //
@@ -85,7 +85,7 @@ func ReadEnvVars(fsys fs.FS, env Env, environ map[string]string) (map[string]str
 	if fsys == nil || !ok {
 		return vars, nil
 	}
-	data, found, err := readRegular(fsys, rc, rcblock.MaxSize, errRCTooLarge)
+	data, found, err := readRegular(fsys, rc, rcLimit)
 	shown := reader{home: path.Clean(env.Home)}.shown(rc)
 	switch {
 	case err != nil:

@@ -53,9 +53,11 @@ type fakeRunner struct {
 	onDisk map[string][]byte
 	// modes replaces the mode of a destination, a regular file otherwise.
 	modes map[string]fs.FileMode
-	// envs are the environments given to RunEnv, by command line.
+	// envs are the environments given to RunEnvDir, by command line.
 	envs map[string][]string
-	// onRunEnv, when set, runs for each program RunEnv runs, before its
+	// dirs are the directories given to RunEnvDir, by command line.
+	dirs map[string]string
+	// onRunEnv, when set, runs for each program RunEnvDir runs, before its
 	// error from fail is returned, as the program would act.
 	onRunEnv func(name string, args []string) error
 }
@@ -69,6 +71,11 @@ func (f *fakeRunner) Lstat(path string) (fs.FileInfo, error) {
 		mode = 0o644
 	}
 	return fakeFileInfo{name: filepath.Base(path), mode: mode}, nil
+}
+
+// Stat is Lstat: the fake has no symbolic links.
+func (f *fakeRunner) Stat(path string) (fs.FileInfo, error) {
+	return f.Lstat(path)
 }
 
 func (f *fakeRunner) ReadFile(path string) ([]byte, error) {
@@ -112,12 +119,15 @@ func (f *fakeRunner) LookRootProgram(name string) (string, error) {
 	return "", &platform.RootProgramNotFoundError{Name: name}
 }
 
-func (f *fakeRunner) RunEnv(ctx context.Context, env []string, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
+func (f *fakeRunner) RunEnvDir(ctx context.Context, dir string, env []string, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
 	line := strings.Join(append([]string{name}, args...), " ")
 	if f.envs == nil {
 		f.envs = map[string][]string{}
 	}
-	f.envs[line] = env
+	if f.dirs == nil {
+		f.dirs = map[string]string{}
+	}
+	f.envs[line], f.dirs[line] = env, dir
 	if f.onRunEnv != nil {
 		if _, ok := f.fail[line]; !ok {
 			if err := f.onRunEnv(name, args); err != nil {
@@ -303,7 +313,7 @@ func TestUnpackOutput(t *testing.T) {
 		"  git config --global init.defaultBranch main",
 		"  echo done",
 		"",
-		"Not applied yet: ports. This version of unpack only handles tools, shell, git, folders, env_vars, dotfiles and hooks.",
+		"Not applied yet: ports. This version of unpack only handles tools, mise, shell, git, folders, env_vars, dotfiles and hooks.",
 		"",
 		"These steps run as root with sudo (/usr/bin/sudo):",
 		"  sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server",

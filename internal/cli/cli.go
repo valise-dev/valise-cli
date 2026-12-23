@@ -188,15 +188,18 @@ type commandRunner interface {
 	// ctx is done, the program gets SIGTERM and Run still waits for it; a
 	// program that then exits with status 0 is no error.
 	Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
-	// RunEnv runs the program as Run does, with env as its whole
-	// environment.
-	RunEnv(ctx context.Context, env []string, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
+	// RunEnvDir runs the program as Run does, in the absolute directory
+	// dir (the current one when empty), with env as its whole environment
+	// (nil inherits the environment of valise).
+	RunEnvDir(ctx context.Context, dir string, env []string, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
 }
 
 // fileReader reads files of the machine. platform.OSSystem implements it.
 type fileReader interface {
 	// Lstat describes the file at path without following a symbolic link.
 	Lstat(path string) (fs.FileInfo, error)
+	// Stat describes the file at path, following symbolic links.
+	Stat(path string) (fs.FileInfo, error)
 	// ReadFile returns the content of the file at path.
 	ReadFile(path string) ([]byte, error)
 }

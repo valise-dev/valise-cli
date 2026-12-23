@@ -60,10 +60,16 @@ type Expected struct {
 	// Services are the services to be enabled and running, sorted by tool
 	// id.
 	Services []Service
+	// Mise are the tools of [mise] that valise installs, sorted by name
+	// (manifest.Mise.Entries).
+	Mise []manifest.MiseTool
 	// NotCompared names the manifest sections present in the file that
 	// are not compared yet, such as "shell" or "env_vars".
 	NotCompared []string
 }
+
+// miseSection is the name of the [mise] section in plan.PresentSections.
+const miseSection = "mise"
 
 // Placement tells how a tool of the manifest applies to this machine.
 type Placement int
@@ -107,8 +113,8 @@ type Service struct {
 
 // Expect returns what the manifest m asks of this machine: its tools, as
 // the plan p that plan.Build made of m for this machine resolves them,
-// with their commands from the catalog c, the services of p and the
-// sections that are not compared. A tool of m that p neither installs nor
+// with their commands from the catalog c, the services of p, the [mise]
+// tools and the sections that are not compared. A tool of m that p neither installs nor
 // skips cannot be installed here: it is Unavailable.
 func Expect(m *manifest.Manifest, c *catalog.Catalog, p plan.Plan) Expected {
 	packages := map[string]plan.Package{}
@@ -134,9 +140,16 @@ func Expect(m *manifest.Manifest, c *catalog.Catalog, p plan.Plan) Expected {
 	for _, s := range p.Services {
 		e.Services = append(e.Services, Service{ToolID: s.ToolID, Name: s.Name})
 	}
+	if m.Mise != nil {
+		e.Mise = m.Mise.Entries()
+	}
 	// check does not compare the user configuration yet, not even the
-	// sections that plan handles.
-	e.NotCompared = plan.PresentSections(m)
+	// sections that plan handles; it compares [mise].
+	for _, s := range plan.PresentSections(m) {
+		if s != miseSection {
+			e.NotCompared = append(e.NotCompared, s)
+		}
+	}
 	return e
 }
 

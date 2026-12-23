@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -155,7 +156,7 @@ func TestOSSystemRunExitError(t *testing.T) {
 	}
 }
 
-func TestOSSystemRunEnv(t *testing.T) {
+func TestOSSystemRunEnvDir(t *testing.T) {
 	// Not parallel: t.Setenv changes the environment of the process.
 	const sh = "/bin/sh"
 	if _, err := os.Stat(sh); err != nil {
@@ -163,16 +164,38 @@ func TestOSSystemRunEnv(t *testing.T) {
 	}
 	t.Setenv("VALISE_TEST_INHERITED", "inherited")
 	var stdout, stderr bytes.Buffer
-	err := (OSSystem{}).RunEnv(t.Context(), []string{"ONLY=this"}, strings.NewReader(""), &stdout, &stderr, sh, "-c",
+	err := (OSSystem{}).RunEnvDir(t.Context(), "", []string{"ONLY=this"}, strings.NewReader(""), &stdout, &stderr, sh, "-c",
 		`echo "$ONLY:${VALISE_TEST_INHERITED:-unset}"`)
 	if err != nil {
-		t.Fatalf("RunEnv() error: %v", err)
+		t.Fatalf("RunEnvDir() error: %v", err)
 	}
 	if got := stdout.String(); got != "this:unset\n" {
 		t.Errorf("stdout = %q, want %q: env must be the whole environment", got, "this:unset\n")
 	}
-	if err := (OSSystem{}).RunEnv(t.Context(), []string{"=x"}, nil, &stdout, &stderr, sh, "-c", "true"); err == nil {
-		t.Error("RunEnv() with an invalid entry: error = nil")
+	if err := (OSSystem{}).RunEnvDir(t.Context(), "", []string{"=x"}, nil, &stdout, &stderr, sh, "-c", "true"); err == nil {
+		t.Error("RunEnvDir() with an invalid entry: error = nil")
+	}
+}
+
+func TestOSSystemRunEnvDirDirectory(t *testing.T) {
+	t.Parallel()
+	const sh = "/bin/sh"
+	if _, err := os.Stat(sh); err != nil {
+		t.Skipf("%s not available: %v", sh, err)
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := (OSSystem{}).RunEnvDir(t.Context(), dir, []string{}, nil, &stdout, &stderr, sh, "-c", "pwd -P"); err != nil {
+		t.Fatalf("RunEnvDir() error: %v; stderr: %s", err, stderr.String())
+	}
+	if got := strings.TrimSpace(stdout.String()); got != dir {
+		t.Errorf("working directory = %q, want %q", got, dir)
+	}
+	if err := (OSSystem{}).RunEnvDir(t.Context(), "relative", nil, nil, &stdout, &stderr, sh, "-c", "true"); err == nil {
+		t.Error("RunEnvDir() with a relative directory: error = nil")
 	}
 }
 

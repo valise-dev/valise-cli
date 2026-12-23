@@ -253,3 +253,112 @@ func FuzzRoundTrip(f *testing.F) {
 		}
 	})
 }
+
+func TestRenderWithActivation(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		syn        rcblock.Syntax
+		activation string
+		vars       []rcblock.Var
+		want       string
+	}{
+		{
+			name: "bash after the variables", syn: rcblock.POSIX,
+			activation: `eval "$('/usr/bin/mise' activate bash)"`,
+			vars:       []rcblock.Var{{Name: "PATH", Value: "/x"}},
+			want: rcblock.Start + "\n" + rcblock.Comment + "\nexport PATH='/x'\n" +
+				`eval "$('/usr/bin/mise' activate bash)"` + "\n" + rcblock.End + "\n",
+		},
+		{
+			name: "zsh alone", syn: rcblock.POSIX,
+			activation: `eval "$('/usr/bin/mise' activate zsh)"`,
+			want:       rcblock.Start + "\n" + rcblock.Comment + "\n" + `eval "$('/usr/bin/mise' activate zsh)"` + "\n" + rcblock.End + "\n",
+		},
+		{
+			name: "fish", syn: rcblock.Fish,
+			activation: `'/opt/homebrew/bin/mise' activate fish | source`,
+			vars:       []rcblock.Var{{Name: "EDITOR", Value: "vi"}},
+			want: rcblock.Start + "\n" + rcblock.Comment + "\nset -gx EDITOR 'vi'\n" +
+				`'/opt/homebrew/bin/mise' activate fish | source` + "\n" + rcblock.End + "\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := rcblock.RenderWith(tt.vars, tt.activation, tt.syn)
+			if err != nil || got != tt.want {
+				t.Fatalf("RenderWith() = %q, %v; want %q", got, err, tt.want)
+			}
+			block, notes := rcblock.Parse("echo before\n"+got, tt.syn)
+			if len(notes) > 0 || len(block.Skipped) > 0 || block.MisePath == "" {
+				t.Errorf("Parse() = %+v, %q; want the mise path and nothing skipped", block, notes)
+			}
+			if len(block.Vars) != len(tt.vars) {
+				t.Errorf("Parse() vars = %v, want %v", block.Vars, tt.vars)
+			}
+		})
+	}
+}
+
+func TestRenderWithBadActivation(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		syn  rcblock.Syntax
+		line string
+	}{
+		{rcblock.POSIX, `'/usr/bin/mise' activate fish | source`},
+		{rcblock.Fish, `eval "$('/usr/bin/mise' activate bash)"`},
+		{rcblock.POSIX, `eval "$(/usr/bin/mise activate bash)"`},
+		{rcblock.POSIX, `eval "$('/usr/bin/mise' activate bash)"; rm -rf ~`},
+		{rcblock.POSIX, "export A='b'"},
+	} {
+		if got, err := rcblock.RenderWith(nil, tt.line, tt.syn); !errors.Is(err, rcblock.ErrInvalidActivation) {
+			t.Errorf("RenderWith(%q) = %q, %v; want ErrInvalidActivation", tt.line, got, err)
+		}
+	}
+}
+
+func TestParseActivationStrict(t *testing.T) {
+	t.Parallel()
+	block := rcblock.Start + "\n" +
+		`eval "$(/usr/bin/mise activate bash)"` + "\n" + // unquoted path: not what valise writes
+		`eval "$('/usr/bin/mise' activate bash)" # x` + "\n" +
+		`'/usr/bin/mise' activate fish | source` + "\n" + // fish line in a POSIX file
+		rcblock.End + "\n"
+	got, _ := rcblock.Parse(block, rcblock.POSIX)
+	if got.MisePath != "" || !slices.Equal(got.Skipped, []int{1, 2, 3}) {
+		t.Errorf("Parse() = %+v; want no mise path and lines 1-3 skipped", got)
+	}
+	zsh := rcblock.Start + "\n" + `eval "$('/usr/local/bin/mise' activate zsh)"` + "\n" + rcblock.End + "\n"
+	if got, _ := rcblock.Parse(zsh, rcblock.POSIX); got.MisePath != "/usr/local/bin/mise" {
+		t.Errorf("Parse(zsh) MisePath = %q", got.MisePath)
+	}
+}
+
+func TestActivationOutside(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		line    int
+		ok      bool
+	}{
+		{"none", "export A=b\n", 0, false},
+		{"bash", "export A=b\neval \"$(~/.local/bin/mise activate bash)\"\n", 2, true},
+		{"quoted", "\neval \"$(\"$HOME/.local/bin/mise\" activate zsh)\"\n", 2, true},
+		{"fish", "mise activate fish | source\n", 1, true},
+		{"comment", "# eval \"$(mise activate bash)\"\n", 0, false},
+		{"inside the block only", rcblock.Start + "\neval \"$('/usr/bin/mise' activate bash)\"\n" + rcblock.End + "\n", 0, false},
+		{"after the block", rcblock.Start + "\n" + rcblock.End + "\r\nmise activate bash\n", 3, true},
+		{"other program", "promise activate\nmise-activate x\n", 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if line, ok := rcblock.ActivationOutside([]byte(tt.content)); line != tt.line || ok != tt.ok {
+				t.Errorf("ActivationOutside() = %d, %v; want %d, %v", line, ok, tt.line, tt.ok)
+			}
+		})
+	}
+}

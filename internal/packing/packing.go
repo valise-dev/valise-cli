@@ -1,6 +1,7 @@
 // Package packing captures the tools and services of a machine, and the
 // shell, git identity, dotfiles repository, environment variables and
-// work folders of its user, as a valise.toml manifest: the application
+// work folders of its user and the tools of its global mise configuration,
+// as a valise.toml manifest: the application
 // logic of valise pack.
 //
 // It reads the machine through the Machine port (the packages installed
@@ -121,6 +122,9 @@ type Input struct {
 	// those given with --folder, a later one replacing an earlier one of
 	// the same name; Build checks them.
 	Folders []Folder
+	// Mise is what was read from the global mise configuration for
+	// [mise] (ReadMiseConfig); Build checks it.
+	Mise MiseConfig
 }
 
 // Result is what Build captured.
@@ -148,12 +152,23 @@ type Result struct {
 	EnvVars []EnvVar
 	// Folders are the folders to write to [folders], sorted by name.
 	Folders []Folder
+	// Mise are the tools to write to [mise], sorted by name.
+	Mise []MiseTool
+	// MiseUncaptured are the entries of the mise configuration not
+	// written, sorted by name.
+	MiseUncaptured []MiseUncaptured
+	// MiseFile is the global mise configuration file read, as the review
+	// shows it, or empty.
+	MiseFile string
+	// ExcludeMiseTool is true when --exclude leaves out the mise tool, so
+	// that it is not added to [tools] for [mise] either (see MiseAdded).
+	ExcludeMiseTool bool
 }
 
 // Empty reports whether r has nothing to write: no tool, identity value,
-// variable or folder.
+// variable, folder or [mise] tool.
 func (r Result) Empty() bool {
-	return len(r.Tools) == 0 && r.Identity == (Identity{}) && len(r.EnvVars) == 0 && len(r.Folders) == 0
+	return len(r.Tools) == 0 && r.Identity == (Identity{}) && len(r.EnvVars) == 0 && len(r.Folders) == 0 && len(r.Mise) == 0
 }
 
 // WithoutEnvVars returns r without the variables of names, which are then
@@ -210,8 +225,8 @@ func (r Result) Without(ids []string) Result {
 }
 
 // Manifest returns the valise.toml model of the result: schema 1, its
-// tools, with service = true for the services captured, and the sections
-// of its identity values.
+// tools, with service = true for the services captured, mise = "latest"
+// when MiseAdded, [mise], and the sections of its identity values.
 func (r Result) Manifest() *manifest.Manifest {
 	schema := int64(manifest.SupportedSchema)
 	m := &manifest.Manifest{Valise: &manifest.Valise{Schema: &schema}, Tools: map[string]manifest.Tool{}}
@@ -219,6 +234,11 @@ func (r Result) Manifest() *manifest.Manifest {
 		v := t.Version
 		m.Tools[t.ID] = manifest.Tool{Version: &v, Service: t.Service, LongForm: t.Service}
 	}
+	if r.MiseAdded() {
+		latest := manifest.Version{Kind: manifest.VersionLatest}.String()
+		m.Tools[MiseToolID] = manifest.Tool{Version: &latest}
+	}
+	m.Mise = miseManifest(r.Mise)
 	addIdentity(m, r.Identity)
 	if len(r.EnvVars) > 0 {
 		m.EnvVars = map[string]string{}
@@ -305,7 +325,12 @@ func ServicesToRead(c *catalog.Catalog, target catalog.Target, installed []Packa
 //   - the variables of in.EnvVars are written with the home directory as
 //     HomeTemplate, and one whose value looks like a secret as the marker
 //     ${secret:NAME}, with a note: the value is never written. The folders
-//     of in.Folders are written when valise.toml accepts them.
+//     of in.Folders are written when valise.toml accepts them;
+//   - the tools of in.Mise are written to [mise] when [mise] accepts their
+//     name and version: an explicit backend (npm:prettier), an entry
+//     without a version string or a value that looks like a secret is
+//     listed in Result.MiseUncaptured. A tool also captured in [tools]
+//     gets a note.
 func Build(c *catalog.Catalog, target catalog.Target, in Input) Result {
 	ix := c.PackageIndex(target.Manager, target.OS)
 	byTool := map[string][]candidate{}
@@ -359,6 +384,10 @@ func Build(c *catalog.Catalog, target catalog.Target, in Input) Result {
 	r.Folders, folderLeftOut = checkFolders(in.Folders)
 	r.Notes = append(r.Notes, envNotes...)
 	r.LeftOut = slices.Concat(r.LeftOut, headerLeftOut, identityLeftOut, envLeftOut, folderLeftOut)
+	r.Mise, r.MiseUncaptured = checkMise(in.Mise)
+	r.MiseFile = in.Mise.File
+	r.ExcludeMiseTool = slices.Contains(in.Exclude, MiseToolID)
+	r.Notes = append(r.Notes, miseDuplicateNotes(r.Mise, r.Tools)...)
 	return r
 }
 

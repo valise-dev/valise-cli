@@ -265,7 +265,7 @@ var errNotRegular = errors.New("not a regular file")
 // path file. found is false when it does not exist. A symbolic link is
 // followed, but only to a regular file of at most gitconfig.MaxSize bytes.
 func (r reader) config(file string) (cfg gitconfig.Config, found bool, err error) {
-	data, found, err := readRegular(r.fsys, file, gitconfig.MaxSize, gitconfig.ErrTooLarge)
+	data, found, err := readRegular(r.fsys, file, gitconfigLimit)
 	if err != nil || !found {
 		return gitconfig.Config{}, false, err
 	}
@@ -276,11 +276,22 @@ func (r reader) config(file string) (cfg gitconfig.Config, found bool, err error
 	return cfg, true, nil
 }
 
+// sizeLimit is the largest file of a kind pack reads, in bytes, and the
+// error of a larger one.
+type sizeLimit struct {
+	max      int64
+	tooLarge error
+}
+
+// gitconfigLimit is the size limit of a git configuration file.
+var gitconfigLimit = sizeLimit{max: gitconfig.MaxSize, tooLarge: gitconfig.ErrTooLarge}
+
 // readRegular returns the content of the file at the absolute path file
 // of fsys. found is false when it does not exist. A symbolic link is
-// followed, but only to a regular file of at most limit bytes; a larger
-// one is the error tooLarge.
-func readRegular(fsys fs.FS, file string, limit int64, tooLarge error) (data []byte, found bool, err error) {
+// followed, but only to a regular file of at most size.max bytes; a
+// larger one is the error size.tooLarge.
+func readRegular(fsys fs.FS, file string, size sizeLimit) (data []byte, found bool, err error) {
+	limit, tooLarge := size.max, size.tooLarge
 	name := strings.TrimPrefix(file, "/")
 	info, err := fs.Stat(fsys, name)
 	switch {

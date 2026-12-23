@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/plan"
 )
 
@@ -22,6 +23,9 @@ type State struct {
 	Services map[string]ServiceState
 	// ServiceErrs holds why the state of a service could not be read.
 	ServiceErrs map[string]error
+	// Mise is what InspectMise read from the files of mise; Inspect does
+	// not fill it.
+	Mise MiseState
 }
 
 // Inspect reads from machine what Compare needs for e: the installed
@@ -80,8 +84,8 @@ func compareQueries(a, b plan.Query) int {
 type ToolStatus int
 
 // Results of comparing a tool. Missing and DifferentVersion make the
-// machine differ from the file; NotManaged is a warning; Skipped and
-// NotAvailable are informative.
+// machine differ from the file; NotManaged is a warning; Skipped,
+// NotAvailable and ManagedByMise are informative.
 const (
 	// OK means the package is installed with a version that matches.
 	OK ToolStatus = iota
@@ -101,6 +105,10 @@ const (
 	NotAvailable
 	// Unknown means the installed packages could not be read.
 	Unknown
+	// ManagedByMise means the package is not installed, but the command of
+	// the tool was found under the installs or shims directory of mise,
+	// and [mise] declares the tool: mise manages it, as the file asks.
+	ManagedByMise
 )
 
 // ToolResult is the result of comparing one tool.
@@ -110,7 +118,7 @@ type ToolResult struct {
 	// Installed is the installed version, when the package is installed.
 	Installed string
 	// CommandPath is where the command was found, when Status is
-	// NotManaged.
+	// NotManaged or ManagedByMise.
 	CommandPath string
 }
 
@@ -136,6 +144,14 @@ type Report struct {
 	// Services are the results of the services, in the order of
 	// Expected.Services.
 	Services []ServiceResult
+	// Mise are the results of the [mise] tools, in the order of
+	// Expected.Mise.
+	Mise []MiseResult
+	// MisePaths are where the files of mise were read from.
+	MisePaths MisePaths
+	// MiseErr is why the files of mise could not be read or found; the
+	// [mise] tools are then MiseUnknown.
+	MiseErr error
 	// NotCompared names the sections of the file that are not compared.
 	NotCompared []string
 	// InstalledErr is why the installed packages could not be read.
@@ -159,9 +175,10 @@ func (r Report) Differences() (tools, services int) {
 }
 
 // Failed reports whether something could not be read: the installed
-// packages or the state of a service.
+// packages, the state of a service or the files of mise.
 func (r Report) Failed() bool {
-	return r.InstalledErr != nil || slices.ContainsFunc(r.Services, func(s ServiceResult) bool { return s.Err != nil })
+	return r.InstalledErr != nil || slices.ContainsFunc(r.Services, func(s ServiceResult) bool { return s.Err != nil }) ||
+		r.MiseErr != nil || slices.ContainsFunc(r.Mise, func(m MiseResult) bool { return m.Status == MiseUnknown })
 }
 
 // Compare compares what the file expects, e, with what Inspect read from
@@ -170,15 +187,26 @@ func (r Report) Failed() bool {
 //   - a tool whose package is installed is OK when the installed version
 //     has the prefix asked for (any version for "latest" and "system"),
 //     DifferentVersion otherwise;
-//   - a tool whose package is not installed is NotManaged when its
-//     command was found in PATH, Missing otherwise;
+//   - a tool whose package is not installed is ManagedByMise when its
+//     command was found in PATH under the installs or shims directory of
+//     mise and [mise] declares it (by its id or its command), NotManaged
+//     when it was found elsewhere, Missing otherwise;
 //   - every tool is Unknown when the installed packages could not be read;
 //   - a service is compared by its state, or reports why it could not be
-//     read.
+//     read;
+//   - a [mise] tool is MiseOK when a version satisfying the one asked for
+//     is installed (misecfg.Match) and the global mise configuration asks
+//     for the same version, MiseNotInConfig when it is installed but the
+//     configuration lacks it or asks for another version, MiseMissing
+//     when no such version is installed, MiseUnknown when the files of
+//     mise could not be read.
 func Compare(e Expected, s State) Report {
 	r := Report{NotCompared: slices.Clone(e.NotCompared), InstalledErr: s.InstalledErr}
 	for _, t := range e.Tools {
-		r.Tools = append(r.Tools, compareTool(t, s))
+		r.Tools = append(r.Tools, compareTool(t, s, e.Mise))
+	}
+	if len(e.Mise) > 0 {
+		r.Mise, r.MisePaths, r.MiseErr = compareMise(e, s.Mise), s.Mise.Paths, s.Mise.Err
 	}
 	for _, svc := range e.Services {
 		r.Services = append(r.Services, ServiceResult{Service: svc, State: s.Services[svc.Name], Err: s.ServiceErrs[svc.Name]})
@@ -186,7 +214,7 @@ func Compare(e Expected, s State) Report {
 	return r
 }
 
-func compareTool(t Tool, s State) ToolResult {
+func compareTool(t Tool, s State, mise []manifest.MiseTool) ToolResult {
 	res := ToolResult{Tool: t}
 	switch {
 	case t.Placement == SkippedByPlatform:
@@ -203,6 +231,8 @@ func compareTool(t Tool, s State) ToolResult {
 			res.Status, res.Installed = OK, version
 		case installed:
 			res.Status, res.Installed = DifferentVersion, version
+		case t.Command != "" && found && managedByMise(t, path, mise, s.Mise.Paths.DataDir):
+			res.Status, res.CommandPath = ManagedByMise, path
 		case t.Command != "" && found:
 			res.Status, res.CommandPath = NotManaged, path
 		default:

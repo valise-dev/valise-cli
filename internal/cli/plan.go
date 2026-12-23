@@ -42,10 +42,27 @@ to write, the files they replace and where those are moved, how many are
 already in place), the folders of [folders] (to create, or already present),
 the lines of the valise block that [env_vars] writes to the rc file of
 your login shell, with the risky variables apart, the values of [git]
-with the ones they replace, the hooks exactly as written (unpack asks a
-separate confirmation, or needs --allow-hooks without a terminal, before
-running them) and the sections plan does not handle yet. Steps that run
-as root are shown with sudo.
+with the ones they replace, the tools of [mise] and the mise use command
+that installs them, the hooks exactly as written (unpack asks a separate
+confirmation, or needs --allow-hooks without a terminal, before running
+them) and the sections plan does not handle yet. Steps that run as root
+are shown with sudo.
+
+[mise] lists tools that mise installs as your user, after the packages:
+'mise use --global <tool>@<version>...', shown exactly as unpack runs it,
+with the global mise configuration file it writes. Only mise registry
+short names (node, pnpm, opentofu...) are installed; entries with an
+explicit backend (npm:, cargo:, aqua:, owner/repo...) are skipped with a
+warning. mise must be installed in the system directories (/usr/sbin,
+/usr/bin, /sbin, /bin, owned and writable by root alone; with Homebrew,
+next to brew), never taken from PATH, or [tools] must install it
+(mise = "latest", from the mise apt repository with apt, from extra with
+pacman); otherwise the plan has an error. With dnf, valise cannot install
+mise (it is only in the COPR repository jdxcode/mise): install it
+yourself. The valise block of the rc file then also gets the line that
+activates mise, with the absolute path of mise, such as
+eval "$('/usr/bin/mise' activate bash)"; when the rest of the rc file
+already activates mise, the plan warns.
 
 The login shell ([shell] default) is changed with
 'sudo usermod --shell <path> -- <user>', a step run as root after the
@@ -254,14 +271,14 @@ func makePlan(path string, verify bool, unsupported string, deps dependencies, e
 		pl = pl.WithoutConfiguredRepos()
 	}
 	result := planned{platform: p, plan: pl, problems: problems, manifest: m}
-	if len(m.Folders) > 0 || len(m.EnvVars) > 0 || m.Shell != nil || m.Git != nil || m.Dotfiles != nil {
+	if len(m.Folders) > 0 || len(m.EnvVars) > 0 || m.Shell != nil || m.Git != nil || m.Dotfiles != nil || m.Mise != nil {
 		if deps.userMachine == nil {
 			return planned{}, errors.New("cannot read the files of your account")
 		}
 		result.user = userContext(deps, p)
 		result.user.ManifestDir = manifestDir(path)
 		var userProblems manifest.Issues
-		result.plan, userProblems = plan.Configure(result.plan, m, result.user, deps.userMachine, deps.runner)
+		result.plan, userProblems = plan.Configure(result.plan, m, result.user, deps.userMachine, deps.runner, miseFinder(deps, p))
 		result.problems = append(result.problems, userProblems...)
 	}
 	return result, nil
@@ -376,6 +393,7 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 	printAfterClone(out, pl, pl.Env != nil && pl.Env.Target != "")
 	printGit(out, pl.Git)
 	printAfterClone(out, pl, pl.Git != nil && pl.Git.Target != "")
+	printMisePlan(out, pl.Mise)
 	if len(pl.Hooks) > 0 {
 		out.printf("\nHooks (hooks.post_unpack), shown as written; unpack asks a separate confirmation, " +
 			"or needs --allow-hooks without a terminal, before running them:\n")
@@ -386,9 +404,9 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 	if len(pl.NotPlanned) > 0 {
 		sections := termsafe.Escape(strings.Join(pl.NotPlanned, ", "))
 		if applying {
-			out.printf("\nNot applied yet: %s. This version of unpack only handles tools, shell, git, folders, env_vars, dotfiles and hooks.\n", sections)
+			out.printf("\nNot applied yet: %s. This version of unpack only handles tools, mise, shell, git, folders, env_vars, dotfiles and hooks.\n", sections)
 		} else {
-			out.printf("\nNot planned yet: %s. This version of plan only handles tools, shell, git, folders, env_vars, dotfiles and hooks.\n", sections)
+			out.printf("\nNot planned yet: %s. This version of plan only handles tools, mise, shell, git, folders, env_vars, dotfiles and hooks.\n", sections)
 		}
 	}
 	if len(pl.Packages) > 0 && !pl.Checked {
