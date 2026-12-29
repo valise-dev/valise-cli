@@ -270,14 +270,18 @@ post_unpack = ["git config --global init.defaultBranch main", "echo done"]
 `
 
 // Command lines unpack runs for unpackManifest on trixieSystemd. Without a
-// terminal, sudo runs with -n: the NoPrompt ones.
+// terminal, sudo runs with -n: the NoPrompt ones; apt-get then gets
+// DEBIAN_FRONTEND=noninteractive when sudo accepted it with true, and not
+// when only a check without it succeeded (NoEnv).
 const (
 	sudoValidate         = "/usr/bin/sudo -v"
-	sudoTrueNoPrompt     = "/usr/bin/sudo -n /usr/bin/true"
+	sudoTrueNoPrompt     = "/usr/bin/sudo -n DEBIAN_FRONTEND=noninteractive /usr/bin/true"
+	sudoTrueNoEnv        = "/usr/bin/sudo -n /usr/bin/true"
 	sudoValidateNoPrompt = "/usr/bin/sudo -n -v"
 	sudoDrop             = "/usr/bin/sudo -k"
 	aptInstall           = "/usr/bin/sudo /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server"
-	aptInstallNoPrompt   = "/usr/bin/sudo -n /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server"
+	aptInstallNoPrompt   = "/usr/bin/sudo -n DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server"
+	aptInstallNoEnv      = "/usr/bin/sudo -n /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server"
 	enableRedis          = "/usr/bin/sudo /usr/bin/systemctl enable --now redis-server"
 	enableRedisNoPrompt  = "/usr/bin/sudo -n /usr/bin/systemctl enable --now redis-server"
 	firstHook            = "/bin/zsh -c git config --global init.defaultBranch main"
@@ -483,25 +487,38 @@ func TestUnpack(t *testing.T) {
 			},
 		},
 		{
-			name:     "not interactive checks sudo with sudo -n true, never sudo -v, and runs the steps with sudo -n",
+			name:     "not interactive checks sudo with the variable apt-get gets, never sudo -v, and runs the steps with sudo -n",
 			args:     []string{"--yes"},
 			wantCode: ExitOK,
 			wantRan:  []string{sudoTrueNoPrompt, aptInstallNoPrompt, enableRedisNoPrompt, sudoDrop},
 			wantStdout: []string{
 				"These steps run as root with sudo (/usr/bin/sudo):\n" +
 					"  sudo -n /usr/bin/apt-get install -y --no-remove --no-install-recommends git redis-server\n" +
-					"  sudo -n /usr/bin/systemctl enable --now redis-server\n",
-				"==> sudo -n true\n\n==> sudo -n apt-get install -y --no-remove --no-install-recommends git redis-server\n" +
+					"  sudo -n /usr/bin/systemctl enable --now redis-server\n" +
+					"apt-get runs with DEBIAN_FRONTEND=noninteractive when sudo allows setting it.\n",
+				"==> sudo -n DEBIAN_FRONTEND=noninteractive true\n\n==> sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends git redis-server\n" +
 					"\n==> sudo -n systemctl enable --now redis-server\n\n==> sudo -k\n",
 			},
-			notStdout: []string{"sudo -v", "sudo -n -v", "==> sudo apt-get", "  sudo /usr/bin/apt-get"},
+			notStdout: []string{"sudo -v", "sudo -n true", "sudo -n -v", "==> sudo apt-get", "  sudo /usr/bin/apt-get"},
+		},
+		{
+			name:     "sudo that refuses the variable runs apt-get without it",
+			args:     []string{"--yes"},
+			fail:     map[string]error{sudoTrueNoPrompt: errors.New("exit status 1")},
+			wantCode: ExitOK,
+			wantRan:  []string{sudoTrueNoPrompt, sudoTrueNoEnv, aptInstallNoEnv, enableRedisNoPrompt, sudoDrop},
+			wantStdout: []string{
+				"==> sudo -n DEBIAN_FRONTEND=noninteractive true\n\n==> sudo -n true\n\n==> sudo -n apt-get install",
+				"Plan applied.",
+			},
+			notStdout: []string{"sudo -n -v"},
 		},
 		{
 			name:     "sudo rules that do not allow true fall back to sudo -n -v",
 			args:     []string{"--yes"},
-			fail:     map[string]error{sudoTrueNoPrompt: errors.New("exit status 1")},
+			fail:     map[string]error{sudoTrueNoPrompt: errors.New("exit status 1"), sudoTrueNoEnv: errors.New("exit status 1")},
 			wantCode: ExitOK,
-			wantRan:  []string{sudoTrueNoPrompt, sudoValidateNoPrompt, aptInstallNoPrompt, enableRedisNoPrompt, sudoDrop},
+			wantRan:  []string{sudoTrueNoPrompt, sudoTrueNoEnv, sudoValidateNoPrompt, aptInstallNoEnv, enableRedisNoPrompt, sudoDrop},
 			wantStdout: []string{
 				"==> sudo -n true\n\n==> sudo -n -v\n\n==> sudo -n apt-get install",
 				"Plan applied.",
@@ -512,13 +529,14 @@ func TestUnpack(t *testing.T) {
 			args: []string{"--yes", "--allow-hooks"},
 			fail: map[string]error{
 				sudoTrueNoPrompt:     errors.New("exit status 1"),
+				sudoTrueNoEnv:        errors.New("exit status 1"),
 				sudoValidateNoPrompt: errors.New("exit status 1"),
 			},
 			wantCode:   ExitError,
-			wantRan:    []string{sudoTrueNoPrompt, sudoValidateNoPrompt},
+			wantRan:    []string{sudoTrueNoPrompt, sudoTrueNoEnv, sudoValidateNoPrompt},
 			wantStdout: []string{"==> sudo -n true\n\n==> sudo -n -v\n"},
 			wantStderr: []string{
-				"valise: sudo -n true: exit status 1; sudo -n -v: exit status 1; " +
+				"valise: sudo -n DEBIAN_FRONTEND=noninteractive true: exit status 1; sudo -n true: exit status 1; sudo -n -v: exit status 1; " +
 					"sudo cannot run without a password and there is no terminal to ask for one; nothing was changed\n" +
 					"hint: run 'valise unpack' from a terminal, or allow the programs listed above " +
 					"to run with sudo without a password (NOPASSWD in sudoers)",
@@ -530,10 +548,10 @@ func TestUnpack(t *testing.T) {
 			args:      []string{"--yes"},
 			rootPaths: map[string]string{"sudo": "/usr/bin/sudo", "apt-get": "/usr/bin/apt-get", "systemctl": "/usr/bin/systemctl"},
 			wantCode:  ExitOK,
-			wantRan:   []string{sudoValidateNoPrompt, aptInstallNoPrompt, enableRedisNoPrompt, sudoDrop},
+			wantRan:   []string{sudoValidateNoPrompt, aptInstallNoEnv, enableRedisNoPrompt, sudoDrop},
 			wantStdout: []string{"These steps run as root with sudo (/usr/bin/sudo):\n" +
 				"  sudo -n /usr/bin/apt-get", "==> sudo -n -v\n"},
-			notStdout: []string{"sudo -n true"},
+			notStdout: []string{"sudo -n true", "DEBIAN_FRONTEND"},
 		},
 		{
 			name:       "true that is not safe is skipped, and failed sudo -n -v runs nothing else",
@@ -553,7 +571,7 @@ func TestUnpack(t *testing.T) {
 			wantCode:    ExitOK,
 			wantRan:     []string{sudoValidate, aptInstall, enableRedis, sudoDrop},
 			wantStdout:  []string{"  sudo /usr/bin/apt-get install", "==> sudo -v\n\n==> sudo apt-get install"},
-			notStdout:   []string{"sudo -n"},
+			notStdout:   []string{"sudo -n", "DEBIAN_FRONTEND"},
 		},
 		{
 			name:        "failed sudo -k after the last step runs no hooks",
@@ -1181,6 +1199,10 @@ const (
 
 // noPrompt is line run with sudo -n, as without a terminal.
 func noPrompt(line string) string {
+	if strings.Contains(line, " /usr/bin/apt-get ") {
+		// sudo accepted the variable: apt-get runs without debconf prompts.
+		return strings.Replace(line, "/usr/bin/sudo ", "/usr/bin/sudo -n DEBIAN_FRONTEND=noninteractive ", 1)
+	}
 	return strings.Replace(line, "/usr/bin/sudo ", "/usr/bin/sudo -n ", 1)
 }
 
@@ -1229,6 +1251,10 @@ type repoCase struct {
 	// onDisk and modes change the files read back after install.
 	onDisk map[string][]byte
 	modes  map[string]fs.FileMode
+	// root replaces linuxRootPrograms when not nil.
+	root map[string]string
+	// setup, when set, changes the dependencies before unpack runs.
+	setup func(*dependencies, *fakeRunner)
 }
 
 func runRepoUnpack(t *testing.T, tc repoCase) repoRun {
@@ -1243,8 +1269,12 @@ func runRepoUnpack(t *testing.T, tc repoCase) repoRun {
 	if tc.preSignal != nil {
 		signals <- tc.preSignal
 	}
+	root := tc.root
+	if root == nil {
+		root = linuxRootPrograms
+	}
 	runner := &fakeRunner{
-		root: linuxRootPrograms, rootErr: tc.rootErr, fail: tc.fail, signals: signals, signalOn: tc.signalOn,
+		root: root, rootErr: tc.rootErr, fail: tc.fail, signals: signals, signalOn: tc.signalOn,
 		onDisk: tc.onDisk, modes: tc.modes,
 	}
 	fetcher := &fakeFetcher{files: map[string][]byte{pgdgKeyURL: keyFile}, runner: runner, signals: signals}
@@ -1269,7 +1299,11 @@ func runRepoUnpack(t *testing.T, tc repoCase) repoRun {
 		stdin: tc.stdin, interactive: tc.interactive, euid: 1000, shell: "/bin/zsh", runner: runner,
 		catalog: catalogWithPGDGKey(keyFingerprint(vendor)), fetcher: fetcher, signals: signals,
 	}
-	r := runWith(t, env.deps(), append([]string{"unpack", "-f", path}, tc.args...)...)
+	deps := env.deps()
+	if tc.setup != nil {
+		tc.setup(&deps, runner)
+	}
+	r := runWith(t, deps, append([]string{"unpack", "-f", path}, tc.args...)...)
 	// What install read on its standard input, not the terminal, is what
 	// was written.
 	if got, ok := runner.installed["/etc/apt/keyrings/valise-pgdg.gpg"]; ok && tc.keyFile == nil {
@@ -1418,7 +1452,7 @@ func TestUnpackRepos(t *testing.T) {
 				fetchPGDGKey, sudoTrueNoPrompt, noPrompt(keyringDir), noPrompt(installKeyring), noPrompt(installSources),
 				noPrompt(aptUpdate), noPrompt(aptInstallPinned), noPrompt(enablePostgres), sudoDrop, repoHook,
 			},
-			wantStdout: []string{"==> sudo -n install -d -m 0755 /etc/apt/keyrings\n", "==> sudo -n apt-get update\n"},
+			wantStdout: []string{"==> sudo -n install -d -m 0755 /etc/apt/keyrings\n", "==> sudo -n DEBIAN_FRONTEND=noninteractive apt-get update\n"},
 		},
 		{
 			name: "binary key file with only the pinned key",

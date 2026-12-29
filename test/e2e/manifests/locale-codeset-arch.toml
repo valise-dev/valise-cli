@@ -1,0 +1,8 @@
+# As locale-codeset.toml, for the Arch Linux image, which ships only the
+# definitions of the en_ locales: /etc/locale.gen lists "en_AG UTF-8". Not
+# en_IN: its definition copies hi_IN, which the image does not have.
+[valise]
+schema = 1
+
+[env_vars]
+LANG = "en_AG.UTF-8"

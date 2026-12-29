@@ -89,13 +89,16 @@ type dependencies struct {
 	// machine which packages and versions it offers.
 	packages func(platform.Platform) plan.Querier
 	// machine returns what reads the installed packages, the services and
-	// PATH of a detected machine, for check.
+	// PATH of a detected machine, for check; plan and unpack read with it
+	// which langpacks are installed. nil makes them take none as
+	// installed.
 	machine func(platform.Platform) machinecheck.Machine
 	// packer returns what reads the packages installed explicitly and the
 	// services of a detected machine, for pack.
 	packer func(platform.Platform) packing.Machine
 	// now returns the current time, written in the header of the file
-	// pack writes. nil means time.Now.
+	// pack writes and in the names of the backups unpack makes. nil means
+	// time.Now.
 	now func() time.Time
 	// userFiles is the file system, rooted at "/", that pack reads the git
 	// configuration and dotfiles repository of the user from. nil reads
@@ -132,6 +135,10 @@ type dependencies struct {
 	fetcher keyFetcher
 	// files reads back the files unpack wrote as root, to check them.
 	files fileReader
+	// locales reads the locales of the machine, /etc/locale.gen and
+	// SUPPORTED, for the locales of [env_vars] in plan, unpack and check.
+	// nil plans and checks no locale.
+	locales plan.LocaleMachine
 	// signals starts delivering SIGINT and SIGTERM to the channel it
 	// returns, instead of ending the process, until stop is called. nil
 	// means no signal is ever delivered.
@@ -164,6 +171,14 @@ type dependencies struct {
 	// quitSignals delivers SIGQUIT and SIGHUP, like signals, while a
 	// secret is read. nil means none is delivered.
 	quitSignals func() (ch <-chan os.Signal, stop func())
+}
+
+// currentTime returns the current time from now, else time.Now.
+func (d dependencies) currentTime() time.Time {
+	if d.now != nil {
+		return d.now()
+	}
+	return time.Now()
 }
 
 // keyFetcher downloads a file over HTTPS. fetch.Client implements it.
@@ -230,6 +245,7 @@ func systemDependencies(stdin io.Reader, stdout io.Writer) dependencies {
 		userName:    currentUserName,
 		fetcher:     fetch.New(fetch.Options{UserAgent: "valise/" + version.Version}),
 		files:       platform.OSSystem{},
+		locales:     platform.OSSystem{},
 		signals:     notifySignals,
 		userMachine: platform.UserFiles{},
 		userWriter:  platform.UserFiles{},

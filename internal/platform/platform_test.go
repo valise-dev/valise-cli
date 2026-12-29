@@ -180,6 +180,24 @@ func TestDistroIsDebianBased(t *testing.T) {
 	}
 }
 
+func TestDistroIsUbuntuBased(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		d    Distro
+		want bool
+	}{
+		{Distro{ID: "ubuntu", IDLike: []string{"debian"}}, true},
+		{Distro{ID: "linuxmint", IDLike: []string{"ubuntu", "debian"}}, true},
+		{Distro{ID: "debian"}, false},
+		{Distro{ID: "arch"}, false},
+		{Distro{}, false},
+	} {
+		if got := tt.d.IsUbuntuBased(); got != tt.want {
+			t.Errorf("%+v.IsUbuntuBased() = %v, want %v", tt.d, got, tt.want)
+		}
+	}
+}
+
 func TestDistroFamilies(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

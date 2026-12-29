@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"time"
 
 	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/plan"
@@ -233,11 +232,7 @@ func promptFor(interactive bool) secretPrompt {
 // already in place. When one fails, the others are still placed, and
 // unpack stops.
 func (u *unpacker) placeDotfiles(d *userconf.Dotfiles) error {
-	now := time.Now
-	if u.deps.now != nil {
-		now = u.deps.now
-	}
-	results := userconf.ApplyDotfiles(d, now(), u.planned.user, u.deps.userMachine, u.deps.userWriter)
+	results := userconf.ApplyDotfiles(d, u.deps.currentTime(), u.planned.user, u.deps.userMachine, u.deps.userWriter)
 	failed, inPlace := 0, 0
 	for _, r := range results {
 		it := r.Item

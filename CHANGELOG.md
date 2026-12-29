@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `valise unpack` generates the locales that `LANG`, `LC_ALL` and the
+  `LC_` categories of `[env_vars]` name and this machine does not have,
+  with `sudo` and under the main confirmation, after the packages.
+  Debian and Ubuntu (package `locales`, installed when missing) and Arch
+  Linux enable the line in `/etc/locale.gen`, after a backup copy and in
+  one step, and run `locale-gen`; Fedora installs
+  `glibc-langpack-<language>`. A locale the system does not support, and
+  any missing one on macOS, is only a warning, and so are locales that
+  cannot be read after the packages are installed and a locale still
+  missing after these steps. `locale-gen` removes the locales that
+  `/etc/locale.gen` does not enable: the ones of `[env_vars]` are enabled
+  there too, and a warning lists the others.
+- `valise plan` shows those steps in a `Locales (sudo)` section, and
+  `valise check` warns for each missing locale without changing its exit
+  status. The summary of an `unpack` that stops lists the steps skipped
+  apart from the ones done. See [ADR 0010](docs/adr/0010-unpack-locales.md).
+
+### Changed
+
+- Without a terminal, `valise unpack` runs `apt-get` with
+  `DEBIAN_FRONTEND=noninteractive` when sudo accepts that variable, which
+  it checks first with `true`, so that debconf no longer fills the output
+  with front end warnings.
+
 ## [0.5.1] - 2026-12-23
 
 ### Added

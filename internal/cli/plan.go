@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -34,10 +35,11 @@ add (with their signing key fingerprint and the keyring and deb822
 source files unpack writes for them, /etc/apt/keyrings/valise-<id>.gpg
 and /etc/apt/sources.list.d/valise-<id>.sources) and the apt-get update
 after them, the repositories already configured on this machine, which
-are not added again, the commands that install the packages, the
-services to enable, the tools skipped because their platforms leave out
-this system, the login shell of [shell] and the usermod command that
-changes it, the dotfiles of [dotfiles] (the clone, the links or copies
+are not added again, the commands that install the packages, the locales
+of [env_vars] this machine does not have and the commands that generate
+them, the services to enable, the tools skipped because their platforms
+leave out this system, the login shell of [shell] and the usermod
+command that changes it, the dotfiles of [dotfiles] (the clone, the links or copies
 to write, the files they replace and where those are moved, how many are
 already in place), the folders of [folders] (to create, or already present),
 the lines of the valise block that [env_vars] writes to the rc file of
@@ -47,6 +49,19 @@ that installs them, the hooks exactly as written (unpack asks a separate
 confirmation, or needs --allow-hooks without a terminal, before running
 them) and the sections plan does not handle yet. Steps that run as root
 are shown with sudo.
+
+The locales are the ones that LANG, LC_ALL and the LC_ categories
+(LC_CTYPE, LC_TIME...) name and this machine does not have: locale -a does
+not list them and locale charmap, run with LC_ALL=<name>, does not answer
+with their codeset. With apt and pacman the line of the locale is enabled
+in /etc/locale.gen, after a backup copy, and locale-gen runs; with apt,
+the package locales is installed first when it is missing, and only then
+is it known whether the system supports the locale. With dnf the package
+glibc-langpack-<language> is installed. A locale the system does not
+support, and any missing one on macOS, is a warning and is left out.
+locale-gen removes the locales /etc/locale.gen does not enable: when it
+runs, the ones that those variables name are enabled there too, and a
+warning lists the others, which are left as they are.
 
 [mise] lists tools that mise installs as your user, after the packages:
 'mise use --global <tool>@<version>...', shown exactly as unpack runs it,
@@ -270,6 +285,21 @@ func makePlan(path string, verify bool, unsupported string, deps dependencies, e
 		problems = append(problems, checkProblems...)
 		pl = pl.WithoutConfiguredRepos()
 	}
+	if len(m.EnvVars) > 0 && deps.locales != nil {
+		var (
+			q              plan.Querier
+			installed      plan.InstalledReader
+			localeProblems manifest.Issues
+		)
+		if verify {
+			q = deps.packages(p)
+		}
+		if deps.machine != nil {
+			installed = deps.machine(p)
+		}
+		pl, localeProblems = plan.AddLocales(pl, m.EnvVars, p.Distro, deps.locales, q, installed, deps.currentTime())
+		problems = append(problems, localeProblems...)
+	}
 	result := planned{platform: p, plan: pl, problems: problems, manifest: m}
 	if len(m.Folders) > 0 || len(m.EnvVars) > 0 || m.Shell != nil || m.Git != nil || m.Dotfiles != nil || m.Mise != nil {
 		if deps.userMachine == nil {
@@ -374,6 +404,7 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 		}
 		printPackages(out, pl.Packages)
 	}
+	printLocales(out, pl.Locales)
 	if len(pl.Services) > 0 {
 		out.printf("\nServices:\n")
 		for _, s := range pl.Services {
@@ -417,6 +448,46 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 			out.printf("\nPackages were not checked with %s (--no-verify).\n", tool)
 		}
 	}
+}
+
+// printLocales writes the locales of [env_vars] that unpack generates,
+// the ones it enables so that locale-gen does not remove them, what it does
+// for each and its steps.
+func printLocales(out *lineWriter, l *plan.Locales) {
+	if l == nil {
+		return
+	}
+	out.printf("\nLocales (sudo):\n")
+	kept := slices.DeleteFunc(slices.Clone(l.Others), func(o plan.Locale) bool { return !o.Keep })
+	for _, m := range slices.Concat(l.Missing, kept) {
+		out.printf("  %s, for %s: %s\n", termsafe.Escape(m.Name.String()), termsafe.Escape(strings.Join(m.Vars, ", ")),
+			termsafe.Escape(localeDetail(l, m)))
+	}
+	if l.Gen != nil && l.Gen.Edit {
+		out.printf("  %s is copied to %s, then replaced in one step, keeping its mode and owner:\n",
+			plan.LocaleGenPath, termsafe.Escape(l.Gen.Backup))
+	}
+	for _, c := range l.Commands() {
+		out.printf("  %s\n", termsafe.Escape(c.String()))
+	}
+}
+
+// localeDetail says how unpack generates the locale m of l.
+func localeDetail(l *plan.Locales, m plan.Locale) string {
+	const keep = "available, but locale-gen would remove it: enabled in " + plan.LocaleGenPath + " too"
+	switch {
+	case l.Method == plan.LangpackMethod:
+		return "installed by " + m.Package + ", with the packages"
+	case m.Keep && l.Gen.AfterInstall:
+		return keep + ", after the package locales is installed"
+	case m.Keep:
+		return fmt.Sprintf("%s (%q)", keep, m.Entry)
+	case l.Gen.AfterInstall:
+		return "enabled in " + plan.LocaleGenPath + " after the package locales is installed, then generated with locale-gen"
+	case m.Enabled:
+		return plan.LocaleGenPath + " enables it already; generated with locale-gen"
+	}
+	return fmt.Sprintf("enabled in %s (%q), then generated with locale-gen", plan.LocaleGenPath, m.Entry)
 }
 
 // printPackages writes, one per line, the packages that have something to

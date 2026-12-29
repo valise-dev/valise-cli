@@ -49,6 +49,10 @@ type Plan struct {
 	// Install are the commands that install Packages: one for apt, dnf and
 	// pacman; for brew one for the formulae and one for the casks.
 	Install []Command
+	// Locales are the locales of [env_vars] this machine does not have,
+	// generated as root after the packages; nil when none is missing. See
+	// AddLocales.
+	Locales *Locales
 	// Services are the services to enable and start, sorted by tool id.
 	Services []Service
 	// Skipped are the ids of the tools whose platforms leave out this
@@ -89,7 +93,7 @@ type Plan struct {
 // HasSteps reports whether the plan installs, enables or changes
 // anything as root: the steps that may need root.
 func (p Plan) HasSteps() bool {
-	return len(p.Repos) > 0 || len(p.Install) > 0 || len(p.Services) > 0 || p.Shell.Changes()
+	return len(p.Repos) > 0 || len(p.Install) > 0 || p.Locales.HasSteps() || len(p.Services) > 0 || p.Shell.Changes()
 }
 
 // HasChanges reports whether applying the plan changes the machine,
@@ -115,7 +119,8 @@ func (p Plan) FoldersToCreate() int {
 
 // Steps returns the commands of the plan in the order unpack runs them:
 // apt-get update when repositories are added, the install commands, the
-// commands that enable services, then the one that changes the login
+// commands that generate the locales (Locales.Commands), the commands
+// that enable services, then the one that changes the login
 // shell, after the shell is installed. Writing the files that add the
 // repositories (RepoFiles) comes before them and is not a command of this
 // list: unpack writes each file with KeyringDirCommand and
@@ -126,6 +131,7 @@ func (p Plan) Steps() []Command {
 		steps = append(steps, *p.Update)
 	}
 	steps = append(steps, p.Install...)
+	steps = append(steps, p.Locales.Commands()...)
 	for _, s := range p.Services {
 		steps = append(steps, s.Command)
 	}

@@ -36,8 +36,9 @@ type IndexChecker interface {
 }
 
 // emptyAPTListsHint is the error Verify adds when apt does not offer a
-// package and its package lists are empty. plan only reads them, and
-// never updates them.
+// package and its package lists are empty, and the end of the warning
+// about the package of a locale (AddLocales) then. plan only reads them,
+// and never updates them.
 const emptyAPTListsHint = "the apt package lists are empty; run 'sudo apt-get update' first"
 
 // Query names one package to look up.
@@ -179,7 +180,7 @@ func Verify(p Plan, q Querier) (Plan, manifest.Issues) {
 			out.Update = nil
 		}
 	}
-	out.Install = installCommands(p.Target.Manager, out.Packages)
+	out.Install = out.installCommands(out.Packages)
 	return out, issues
 }
 
@@ -264,7 +265,7 @@ func VerifyAdded(p Plan, q Querier) (Plan, manifest.Issues) {
 			out.Packages = append(out.Packages, again)
 		}
 	}
-	out.Install = installCommands(p.Target.Manager, out.Packages)
+	out.Install = out.installCommands(out.Packages)
 	return out, issues
 }
 

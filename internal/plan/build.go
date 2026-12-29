@@ -164,19 +164,22 @@ func (b *builder) addCommands() {
 	if len(b.plan.Repos) > 0 {
 		b.plan.Update = &Command{Sudo: true, Argv: slices.Clone(aptUpdate)}
 	}
-	b.plan.Install = installCommands(b.plan.Target.Manager, b.plan.Packages)
+	b.plan.Install = b.plan.installCommands(b.plan.Packages)
 }
 
-// installCommands returns the commands that install packages with
-// manager: one for apt, dnf and pacman, run as root; for brew one for the
-// formulae and one for the casks.
-func installCommands(manager platform.ManagerName, packages []Package) []Command {
-	var names, casks []string
-	for _, p := range packages {
-		if p.Cask {
-			casks = append(casks, p.Name)
+// installCommands returns the commands that install packages, and the
+// packages of p.Locales, with the package manager of p: one for apt, dnf
+// and pacman, run as root; for brew one for the formulae and one for the
+// casks.
+func (p Plan) installCommands(packages []Package) []Command {
+	manager := p.Target.Manager
+	names := slices.Clone(p.Locales.packageNames())
+	var casks []string
+	for _, pkg := range packages {
+		if pkg.Cask {
+			casks = append(casks, pkg.Name)
 		} else {
-			names = append(names, p.installName())
+			names = append(names, pkg.installName())
 		}
 	}
 	var cmds []Command

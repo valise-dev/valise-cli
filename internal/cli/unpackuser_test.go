@@ -572,7 +572,7 @@ func TestUnpackUserConfigFailures(t *testing.T) {
 			"[env_vars]\nEDITOR = \"vim\"\n[hooks]\npost_unpack = [\"echo hi\"]\n")
 		files := newUserFiles(nil)
 		runner := &fakeRunner{root: linuxRootPrograms, fail: map[string]error{
-			"/usr/bin/sudo -n /usr/bin/apt-get install -y --no-remove --no-install-recommends git": errors.New("exit status 100"),
+			"/usr/bin/sudo -n DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y --no-remove --no-install-recommends git": errors.New("exit status 100"),
 		}}
 		e := userEnv{unpackEnv: unpackEnv{runner: runner}, files: files}
 		r := runWith(t, e.deps(), "unpack", "--yes", "--allow-hooks", "-f", path)

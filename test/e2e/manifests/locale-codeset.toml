@@ -1,0 +1,7 @@
+# A locale SUPPORTED and /etc/locale.gen list without its codeset
+# ("vi_VN UTF-8") and that locale -a may list as vi_VN only.
+[valise]
+schema = 1
+
+[env_vars]
+LANG = "vi_VN.UTF-8"

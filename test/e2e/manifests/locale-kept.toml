@@ -1,0 +1,9 @@
+# LANG names a locale the machine does not have and LC_TIME one made with
+# localedef, which locale-gen would remove: unpack enables both. All are
+# en_ locales, the only definitions the Arch Linux image ships.
+[valise]
+schema = 1
+
+[env_vars]
+LANG = "en_NZ.UTF-8"
+LC_TIME = "en_GB.UTF-8"
