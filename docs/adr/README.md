@@ -12,3 +12,4 @@
 | [0008](0008-mise-tools.md) | `[mise]`: tools managed by mise in `pack`, `plan`, `unpack` and `check` | Proposed | 2026-12-22 |
 | [0009](0009-pack-detects-tools.md) | `valise pack` detects tools installed without mise and translates them to `[mise]` | Proposed | 2026-12-22 |
 | [0010](0010-unpack-locales.md) | Locales of `[env_vars]` in `valise plan` and `valise unpack` | Proposed | 2026-12-23 |
+| [0011](0011-skip-installed.md) | `valise plan` and `valise unpack` leave out what is installed already | Proposed | 2026-12-29 |

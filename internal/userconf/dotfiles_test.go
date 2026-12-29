@@ -635,22 +635,25 @@ func TestPlanClone(t *testing.T) {
 	tests := []struct {
 		name      string
 		f         finder
-		inTools   bool
+		pkg       userconf.GitPackage
 		wantGit   string
 		wantAfter bool
 		wantIssue string
 	}{
 		{name: "found", f: finder{path: "/usr/bin/git"}, wantGit: "/usr/bin/git"},
-		{name: "installed by the plan", f: finder{err: notFound}, inTools: true, wantAfter: true},
+		{name: "installed by the plan", f: finder{err: notFound}, pkg: userconf.GitPackage{Planned: true}, wantAfter: true},
 		{name: "missing", f: finder{err: notFound}, wantIssue: "unpack needs git to clone the dotfiles: add git to [tools], or install it first"},
-		{name: "unsafe", f: finder{err: errors.New("/usr/bin/git is owned by uid 1000, not root")}, inTools: true,
+		{name: "package installed without its program", f: finder{err: notFound}, pkg: userconf.GitPackage{Installed: "git (1:2.47.3-0+deb13u1)"},
+			wantIssue: "although the package git (1:2.47.3-0+deb13u1) of [tools] is installed; unpack needs git to clone the dotfiles: " +
+				"install the package again yourself"},
+		{name: "unsafe", f: finder{err: errors.New("/usr/bin/git is owned by uid 1000, not root")}, pkg: userconf.GitPackage{Planned: true},
 			wantIssue: "git cannot clone the dotfiles: /usr/bin/git is owned by uid 1000, not root"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			d := &userconf.Dotfiles{Clone: &userconf.Clone{URL: "https://example.com/d.git"}}
-			issues := d.PlanClone(tt.f, tt.inTools)
+			issues := d.PlanClone(tt.f, tt.pkg)
 			if d.Clone.Git != tt.wantGit || d.Clone.GitAfterInstall != tt.wantAfter {
 				t.Errorf("clone = %+v", d.Clone)
 			}
@@ -660,7 +663,7 @@ func TestPlanClone(t *testing.T) {
 			}
 		})
 	}
-	if issues := (&userconf.Dotfiles{}).PlanClone(finder{err: notFound}, false); issues != nil {
+	if issues := (&userconf.Dotfiles{}).PlanClone(finder{err: notFound}, userconf.GitPackage{}); issues != nil {
 		t.Errorf("PlanClone() without a clone = %q", messages(issues))
 	}
 }

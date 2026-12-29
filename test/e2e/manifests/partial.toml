@@ -1,0 +1,8 @@
+# One package of happy.toml and one that is not installed (tree): unpack
+# installs only the missing one.
+[valise]
+schema = 1
+
+[tools]
+jq = "latest"
+tree = "latest"

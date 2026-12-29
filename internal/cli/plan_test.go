@@ -375,7 +375,7 @@ func TestPlan(t *testing.T) {
 				"",
 				"Nothing to change.",
 				"",
-				"Nothing was changed. Run 'valise unpack' to apply this plan.",
+				"Nothing was changed. 'valise unpack' has nothing to apply.",
 			},
 		},
 	}

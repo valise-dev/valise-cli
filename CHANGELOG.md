@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `valise plan` and `valise unpack` leave out what this machine has
+  already, with the criterion of `valise check`: the packages of
+  `[tools]` installed with the version asked for (and the third-party
+  repositories only they need), their services enabled and running, and
+  the `[mise]` tools installed and in the global mise configuration. They
+  are listed under `Already installed, left as they are`. A second
+  `unpack` with nothing left to do asks nothing and ends with `Nothing
+  was changed.`; hooks still run, with their own confirmation.
+- `unpack` no longer upgrades `"latest"` when it is run again: any
+  installed version satisfies it. Upgrade with your package manager and
+  `mise upgrade`. With apt and Homebrew, a package installed only as a
+  dependency is installed once, which marks it as chosen by you and can
+  upgrade it, never out of the version asked for; when it cannot be
+  installed again within it, or that was not checked (`--no-verify`), the
+  plan warns and leaves it as it is. See
+  [ADR 0011](docs/adr/0011-skip-installed.md).
+
 ## [0.6.0] - 2026-12-28
 
 ### Added

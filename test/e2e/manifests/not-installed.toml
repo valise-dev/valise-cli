@@ -1,0 +1,7 @@
+# A distribution package that no other manifest installs, so that plan looks
+# it up in the package lists.
+[valise]
+schema = 1
+
+[tools]
+tesseract = "latest"

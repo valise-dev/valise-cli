@@ -38,13 +38,13 @@ func miseEnv(environ []string, home string) []string {
 }
 
 // findMise looks for mise again, after the packages are installed, when
-// the plan installs tools with it: only in the system directories (with
+// the plan installs tools with it or activates it: only in the system directories (with
 // Homebrew, next to brew), never in PATH. The line of the valise block
 // that activates mise is set to the mise found, or left out with a warning
-// when none is found; applyMise then stops.
+// when none is found; applyMise then stops, when it has tools to install.
 func (u *unpacker) findMise() error {
 	m := u.planned.plan.Mise
-	if !m.HasChanges() {
+	if !m.Activates() {
 		return nil
 	}
 	found, err := miseFinder(u.deps, u.planned.platform).FindMise()

@@ -72,12 +72,12 @@ const shellPath = "shell.default"
 
 // planShell returns the plan of [shell] for the user of ctx, reading
 // /etc/passwd and /etc/shells with machine, nil when there is nothing to
-// do, and its problems. packages are the packages of the plan: a shell
-// installed by it may not be in /etc/shells yet. Warnings, without a
+// do, and its problems. pl is the plan built: a shell its packages install
+// may not be in /etc/shells yet. Warnings, without a
 // step: macOS, a user name that is not known or not valid, a user not in
 // /etc/passwd or not the one valise runs as. Error: a shell /etc/shells
 // does not list that the plan does not install.
-func planShell(sh *manifest.Shell, packages []Package, ctx userconf.Context, machine userconf.Machine) (*LoginShell, manifest.Issues) {
+func planShell(sh *manifest.Shell, pl Plan, ctx userconf.Context, machine userconf.Machine) (*LoginShell, manifest.Issues) {
 	if sh == nil || sh.Default == nil {
 		return nil, nil
 	}
@@ -124,11 +124,18 @@ func planShell(sh *manifest.Shell, packages []Package, ctx userconf.Context, mac
 			return &LoginShell{Name: name, Path: p, Current: current, User: user, State: ShellChange, Command: ShellCommand(p, user)}, nil
 		}
 	}
-	for _, pkg := range packages {
-		if pkg.ToolID == name {
-			p := path.Join("/usr/bin", name)
-			return &LoginShell{Name: name, Path: p, Current: current, User: user, State: ShellAfterInstall, Command: ShellCommand(p, user)}, nil
-		}
+	if installsTool(pl.Packages, name) {
+		p := path.Join("/usr/bin", name)
+		return &LoginShell{Name: name, Path: p, Current: current, User: user, State: ShellAfterInstall, Command: ShellCommand(p, user)}, nil
+	}
+	installed, packaged := pl.installedTool(name)
+	switch {
+	case packaged && notExecutable != nil:
+		return fail("%s lists %s, but %s, although the package %s of [tools] is installed (%s); install it again yourself",
+			EtcShells, p, notExecutable, installed.Name, installed.Version)
+	case packaged:
+		return fail("the package %s of [tools] is installed (%s), but %s does not list %s; add its path there as root",
+			installed.Name, installed.Version, EtcShells, name)
 	}
 	if notExecutable != nil {
 		return fail("%s lists %s, but %s; add %s to [tools], or install it first", EtcShells, p, notExecutable, name)

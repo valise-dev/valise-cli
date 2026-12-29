@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -131,6 +132,18 @@ func (d *Dotfiles) Changes() bool {
 // repository.
 func (d *Dotfiles) InSource(p string) bool {
 	return d != nil && d.Root != "" && under(d.Root, p)
+}
+
+// Writes reports whether unpack links, copies or replaces the file at the
+// absolute path file for d; home is the home directory file was made from,
+// with its symbolic links or not. It is false while the items are not
+// known, before a clone.
+func (d *Dotfiles) Writes(file, home string) bool {
+	if d == nil {
+		return false
+	}
+	rel, ok := strings.CutPrefix(path.Clean(file), path.Clean(home)+"/")
+	return ok && slices.ContainsFunc(d.Items, func(it DotfileItem) bool { return it.Rel == rel && writes(it.State) })
 }
 
 // writes reports whether unpack writes an item in state s.

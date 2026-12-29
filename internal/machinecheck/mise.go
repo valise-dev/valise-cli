@@ -11,7 +11,7 @@ import (
 	"github.com/valise-dev/valise-cli/internal/misecfg"
 )
 
-// MiseFiles reads the files of mise for check: its global configuration
+// MiseFiles reads the files of mise: its global configuration
 // and the names in its installs directory. It only reads, and never runs
 // mise.
 type MiseFiles interface {

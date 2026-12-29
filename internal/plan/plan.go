@@ -49,12 +49,19 @@ type Plan struct {
 	// Install are the commands that install Packages: one for apt, dnf and
 	// pacman; for brew one for the formulae and one for the casks.
 	Install []Command
+	// Installed are the tools left out of Packages because their package
+	// is installed already as [tools] asks, sorted by tool id; see
+	// WithoutPresent and Verify.
+	Installed []InstalledTool
 	// Locales are the locales of [env_vars] this machine does not have,
 	// generated as root after the packages; nil when none is missing. See
 	// AddLocales.
 	Locales *Locales
 	// Services are the services to enable and start, sorted by tool id.
 	Services []Service
+	// Running are the services left out of Services because they are
+	// enabled and running already, sorted by tool id; see WithoutPresent.
+	Running []Service
 	// Skipped are the ids of the tools whose platforms leave out this
 	// operating system, sorted.
 	Skipped []string
@@ -80,8 +87,12 @@ type Plan struct {
 	Git *userconf.Git
 	// Mise is the plan of [mise], nil without the section; see Configure.
 	// unpack runs its command as the user after git, with its own
-	// confirmation; when it has tools, Env also activates mise.
+	// confirmation; when [mise] declares tools, installed already or not,
+	// Env also activates mise.
 	Mise *Mise
+	// miseInstalled is Present.Mise, which WithoutPresent keeps for
+	// Configure and ConfigureAfterClone.
+	miseInstalled map[string]string
 	// NotPlanned names the manifest sections present in the file that the
 	// plan does not handle yet, such as "ports" or "firewall".
 	NotPlanned []string
@@ -156,14 +167,27 @@ type Package struct {
 	// Cask is true when Name is a brew cask.
 	Cask bool
 	// MinorPrefix is the minor or patch version asked for with apt, such as
-	// "16.4"; empty otherwise. Verify picks the newest matching version apt
-	// offers; when the package comes from a repository not added yet,
-	// unpack picks it after adding the repository.
+	// "16.4", or the one of a Dependency (Requested), which may be a major;
+	// empty otherwise. Verify picks the newest matching version apt offers;
+	// when the package comes from a repository not added yet, unpack picks
+	// it after adding the repository.
 	MinorPrefix string
 	// VersionPrefix is the version asked for with dnf or pacman, such as
 	// "22" or "16.4"; empty otherwise. Verify checks that the version the
 	// package manager would install starts with it; it is never pinned.
 	VersionPrefix string
+	// Dependency is true when the package is installed already, but only
+	// as a dependency of another one: installing it marks it as chosen by
+	// the user. When it cannot be installed again without leaving the
+	// version asked for, Verify moves it to Plan.Installed with a warning.
+	// See WithoutPresent.
+	Dependency bool
+	// Installed is the installed version of a Dependency; empty otherwise.
+	Installed string
+	// Requested is the version prefix asked for of a Dependency, with any
+	// package manager; empty for "latest" and "system", and when the
+	// package is not a Dependency.
+	Requested string
 	// Check is what Verify found about the package; the zero value when
 	// it was not checked.
 	Check Check

@@ -97,20 +97,24 @@ SETUP
 	die "cannot prepare the container"
 }
 
-# What the distro suite expects from each package manager: the end of the
-# install line of happy.toml (redis is valkey on Fedora and Arch) and the
-# error of plan-error.toml.
+# What the distro suite expects from each package manager: the options that
+# end the install command, before the packages, the end of the install line
+# of happy.toml (redis is valkey on Fedora and Arch) and the error of
+# plan-error.toml.
 case $family in
 apt)
-	happy_install="--no-install-recommends htop jq redis-server tmux"
+	install_options="--no-install-recommends"
+	happy_install="$install_options htop jq redis-server tmux"
 	plan_error="vscode has no package in the distribution repositories"
 	;;
 dnf)
-	happy_install="--setopt=install_weak_deps=False -- htop jq tmux valkey"
+	install_options="--setopt=install_weak_deps=False --"
+	happy_install="$install_options htop jq tmux valkey"
 	plan_error="vscode is not available with dnf on this platform"
 	;;
 pacman)
-	happy_install="--needed --noconfirm -- htop jq tmux valkey"
+	install_options="--needed --noconfirm --"
+	happy_install="$install_options htop jq tmux valkey"
 	plan_error="vscode is not available with pacman on this platform"
 	;;
 esac
@@ -160,6 +164,19 @@ expect_exact() {
 # $1; $2 names it in the failure, so that a secret is never printed.
 expect_absent() {
 	! grep -qF -- "$1" "$output" || problems+=("output holds $2")
+}
+
+# expect_nothing_done checks that unpack left out everything, ran nothing
+# and asked nothing: without --yes and without a terminal, a plan with
+# changes is refused.
+expect_nothing_done() {
+	expect_code 0
+	expect_exact "Nothing to change."
+	expect_exact "Already installed, left as they are:"
+	expect_exact "Nothing was changed."
+	expect_absent "sudo" "a step run as root"
+	expect_absent "==> " "a step"
+	expect_absent "Repositories to add" "a repository to add"
 }
 
 finish() {
@@ -939,6 +956,56 @@ expect_unsupported() {
 	finish
 }
 
+# installed_suite checks that unpack leaves out what is installed already,
+# after happy.toml was applied: nothing to do for packages.toml, only the
+# missing package of partial.toml and, on apt, a package installed only as
+# a dependency (apt-mark auto) installed once, which marks it as chosen, and
+# then left out.
+installed_suite() {
+	start "unpack: every package installed, nothing changed or asked"
+	run_as "$E2E_USER" unpack -f "$MANIFESTS/packages.toml"
+	expect_nothing_done
+	expect_line "  htop  "
+	expect_line "  jq    "
+	expect_line "  tmux  "
+	finish
+
+	start "unpack --yes: only the missing package is installed"
+	run_as "$E2E_USER" unpack --yes -f "$MANIFESTS/partial.toml"
+	expect_code 0
+	expect_exact "Already installed, left as they are:"
+	expect_line "  jq  "
+	grep -qE -- "^==> sudo -n .*$install_options tree\$" "$output" ||
+		problems+=("no install step for tree alone")
+	expect_line "Plan applied."
+	finish
+
+	start "unpack again: the package installed last is left out too"
+	run_as "$E2E_USER" unpack -f "$MANIFESTS/partial.toml"
+	expect_nothing_done
+	expect_line "  tree  "
+	finish
+
+	[[ $family == apt ]] || return 0
+	start "unpack --yes: a package installed as a dependency is installed once"
+	docker exec "$container" apt-mark auto jq >/dev/null || problems+=("cannot mark jq as a dependency")
+	run_as "$E2E_USER" unpack --yes -f "$MANIFESTS/packages.toml"
+	expect_code 0
+	expect_line "(installed as a dependency; installing it marks it as chosen by you)"
+	grep -qE -- "^==> sudo -n .*$install_options jq\$" "$output" ||
+		problems+=("no install step for jq alone")
+	expect_line "Plan applied."
+	docker exec "$container" apt-mark showmanual jq >"$output" 2>&1 || problems+=("cannot read the mark of jq")
+	expect_exact "jq"
+	finish
+
+	start "unpack again: the dependency is now left out"
+	run_as "$E2E_USER" unpack -f "$MANIFESTS/packages.toml"
+	expect_nothing_done
+	expect_line "  jq    "
+	finish
+}
+
 distro_suite() {
 	local happy=$MANIFESTS/happy.toml
 
@@ -1023,6 +1090,7 @@ distro_suite() {
 	expect_line "This machine matches the file."
 	finish
 
+	installed_suite
 	identity_suite
 	env_suite
 	userconf_suite
@@ -1042,9 +1110,41 @@ distro_suite() {
 		start "plan: empty apt package lists exit 3 with a hint"
 		docker exec "$container" sh -c 'rm -rf /var/lib/apt/lists/*' ||
 			problems+=("cannot remove the apt package lists")
-		run_as "$E2E_USER" plan -f "$happy"
+		run_as "$E2E_USER" plan -f "$MANIFESTS/not-installed.toml"
 		expect_code 3
 		expect_line "the apt package lists are empty; run 'sudo apt-get update' first"
+		finish
+
+		start "plan: packages installed already are not looked up in the lists"
+		run_as "$E2E_USER" plan -f "$MANIFESTS/packages.toml"
+		expect_code 0
+		expect_exact "Nothing to change."
+		expect_absent "package lists are empty" "the empty-lists error"
+		finish
+
+		# check exits 0 for the same machine and file.
+		start "plan and unpack: a dependency that cannot be looked up is left as it is"
+		docker exec "$container" apt-mark auto jq >/dev/null || problems+=("cannot mark jq as a dependency")
+		run_as "$E2E_USER" plan -f "$MANIFESTS/packages.toml"
+		expect_code 0
+		expect_line "warning: tools.jq: cannot look up package jq: the apt package lists are empty; it is installed already ("
+		expect_line "to mark it, run 'sudo apt-mark manual jq'"
+		expect_exact "Nothing to change."
+		expect_line "  jq    "
+		run_as "$E2E_USER" unpack -f "$MANIFESTS/packages.toml"
+		expect_code 0
+		expect_exact "Nothing was changed."
+		expect_absent "==> " "a step"
+		run_as "$E2E_USER" check -f "$MANIFESTS/packages.toml"
+		expect_code 0
+		finish
+
+		start "plan: no warning once the command of the warning marks the dependency"
+		docker exec "$container" apt-mark manual jq >/dev/null || problems+=("cannot mark jq as manual")
+		run_as "$E2E_USER" plan -f "$MANIFESTS/packages.toml"
+		expect_code 0
+		expect_exact "Nothing to change."
+		expect_absent "warning:" "a warning"
 		finish
 	fi
 }
@@ -1103,6 +1203,16 @@ repos_suite() {
 	expect_line "This machine matches the file."
 	finish
 
+	# No repository added, no apt-get update, no question.
+	start "unpack again: nothing to change with the repositories"
+	run_as "$E2E_USER" unpack -f "$repos"
+	expect_nothing_done
+	expect_absent "apt-get" "a run of apt-get"
+	expect_line "  gh    "
+	expect_line "  git   "
+	expect_line "  node  "
+	finish
+
 	local home=/home/$E2E_USER
 	run_env=(--env HOME="$home" --env SHELL=/bin/bash)
 	start "unpack: mise from its repository, then jq with mise use"
@@ -1128,6 +1238,20 @@ repos_suite() {
 	expect_line "This machine matches the file."
 	finish
 
+	start "unpack again: no mise use, the activation line stays"
+	docker exec --user "$E2E_USER" "$container" sh -c 'sha256sum "$1" >/tmp/mise-rc-sum' sh "$home/.bashrc" ||
+		problems+=("cannot read ~/.bashrc")
+	run_as "$E2E_USER" unpack -f "$MANIFESTS/mise.toml"
+	expect_nothing_done
+	expect_absent "apt-get" "a run of apt-get"
+	expect_absent "mise use" "a run of mise use"
+	expect_line "  mise  "
+	grep -qE '^  jq    .* \(mise\)$' "$output" || problems+=("jq is not listed as installed by mise")
+	docker exec --user "$E2E_USER" "$container" sh -c 'sha256sum -c /tmp/mise-rc-sum; cat "$1"' sh "$home/.bashrc" \
+		>"$output" 2>&1 || problems+=("~/.bashrc changed")
+	expect_line "eval \"\$('/usr/bin/mise' activate bash)\""
+	finish
+
 	# unpack runs mise in the home directory, with MISE_CEILING_PATHS: the
 	# untrusted mise.toml of the directory valise is run from, whose [env]
 	# mise would refuse, must not reach it.
@@ -1142,12 +1266,13 @@ repos_suite() {
 	expect_line "not trusted"
 	finish
 
-	start "unpack: mise is not affected by the mise.toml of the current directory"
+	# mise-partial.toml adds yq to mise.toml, so that mise has one to install.
+	start "unpack: only the missing mise tool, not affected by the mise.toml of the current directory"
 	run_dir=$project
-	run_as "$E2E_USER" unpack --yes --allow-mise-install -f "$MANIFESTS/mise.toml"
+	run_as "$E2E_USER" unpack --yes --allow-mise-install -f "$MANIFESTS/mise-partial.toml"
 	run_dir=
 	expect_code 0
-	expect_line "==> /usr/bin/mise use --global jq@latest"
+	expect_exact "==> /usr/bin/mise use --global yq@latest"
 	expect_line "Plan applied."
 	expect_absent "not trusted" "a mise trust error"
 	expect_absent "mise trust" "a mise trust hint"

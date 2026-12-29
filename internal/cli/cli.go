@@ -90,9 +90,13 @@ type dependencies struct {
 	packages func(platform.Platform) plan.Querier
 	// machine returns what reads the installed packages, the services and
 	// PATH of a detected machine, for check; plan and unpack read with it
-	// which langpacks are installed. nil makes them take none as
-	// installed.
+	// what is installed already, to leave it out. nil makes them take
+	// nothing as installed.
 	machine func(platform.Platform) machinecheck.Machine
+	// chosen returns what tells, for plan and unpack, the packages the user
+	// chose from the ones installed as dependencies; nil, or returning nil,
+	// when every installed package counts.
+	chosen func(platform.Platform) machinecheck.ChosenReader
 	// packer returns what reads the packages installed explicitly and the
 	// services of a detected machine, for pack.
 	packer func(platform.Platform) packing.Machine
@@ -229,6 +233,9 @@ func systemDependencies(stdin io.Reader, stdout io.Writer) dependencies {
 		packages: func(p platform.Platform) plan.Querier { return pkgquery.For(platform.OSSystem{}, p) },
 		machine: func(p platform.Platform) machinecheck.Machine {
 			return pkgquery.MachineFor(platform.OSSystem{}, p)
+		},
+		chosen: func(p platform.Platform) machinecheck.ChosenReader {
+			return pkgquery.ChosenFor(platform.OSSystem{}, p)
 		},
 		packer: func(p platform.Platform) packing.Machine {
 			return pkgquery.PackerFor(platform.OSSystem{}, p)

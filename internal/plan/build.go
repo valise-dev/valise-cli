@@ -199,8 +199,8 @@ func (p Plan) installCommands(packages []Package) []Command {
 }
 
 // installName is the package as the install command takes it: the name,
-// or with apt name=version when Verify chose the version of a minor prefix
-// (only apt has MinorPrefix).
+// or with apt name=version when Verify chose the version of MinorPrefix,
+// which only apt has.
 func (p Package) installName() string {
 	if p.MinorPrefix != "" && p.Check.Status == Verified && p.Check.Version != "" {
 		return p.Name + "=" + p.Check.Version

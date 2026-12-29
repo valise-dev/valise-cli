@@ -66,39 +66,19 @@ type APTMark struct {
 }
 
 // Explicit returns the packages apt-mark showmanual lists that dpkg says
-// are installed, sorted by name. A package of a foreign architecture
-// ("name:i386") is listed under its name. A manual mark of a package that
-// is no longer installed is left out. Any line of apt-mark that is not a
-// plain name, and a version of a listed package that is not a valid
-// Debian version, fail the read. A package of the base system or a shared
-// library (aptBase) is marked Base.
+// are installed, sorted by name. A manual mark of a package that is no
+// longer installed is left out. What manual rejects, and a version of a
+// listed package that is not a valid Debian version, fail the read. A
+// package of the base system or a shared library (aptBase) is marked Base.
 func (a APTMark) Explicit() ([]packing.Package, error) {
-	markPath, err := a.Runner.LookRootProgram(aptMark)
+	manual, err := a.manual()
 	if err != nil {
-		return nil, fmt.Errorf("%s not found: %w", aptMark, err)
+		return nil, err
 	}
 	dpkgPath, err := a.Runner.LookRootProgram(dpkgQuery)
 	if err != nil {
 		return nil, fmt.Errorf("%s not found: %w", dpkgQuery, err)
 	}
-	out, err := a.Runner.OutputWith(platform.CommandOptions{Env: aptEnv, Timeout: dpkgTimeout}, markPath, "showmanual")
-	if err != nil {
-		return nil, fmt.Errorf("%s showmanual: %w", aptMark, describe(err))
-	}
-	var manual []string
-	for line := range strings.Lines(string(out)) {
-		name := strings.TrimSpace(line)
-		if name == "" {
-			continue
-		}
-		name, _, _ = strings.Cut(name, ":")
-		if !packageName(name) {
-			return nil, fmt.Errorf("unexpected output from %s showmanual: %q", aptMark, strings.TrimSpace(line))
-		}
-		manual = append(manual, name)
-	}
-	slices.Sort(manual)
-	manual = slices.Compact(manual)
 	if len(manual) == 0 {
 		return nil, nil
 	}
@@ -124,6 +104,34 @@ func (a APTMark) Explicit() ([]packing.Package, error) {
 		pkgs = append(pkgs, packing.Package{Name: name, Version: v, Base: aptBase(fields[3], fields[4])})
 	}
 	return pkgs, nil
+}
+
+// manual returns the names apt-mark showmanual lists, sorted. A package of
+// a foreign architecture ("name:i386") is listed under its name. Any line
+// that is not a plain name fails the read.
+func (a APTMark) manual() ([]string, error) {
+	markPath, err := a.Runner.LookRootProgram(aptMark)
+	if err != nil {
+		return nil, fmt.Errorf("%s not found: %w", aptMark, err)
+	}
+	out, err := a.Runner.OutputWith(platform.CommandOptions{Env: aptEnv, Timeout: dpkgTimeout}, markPath, "showmanual")
+	if err != nil {
+		return nil, fmt.Errorf("%s showmanual: %w", aptMark, describe(err))
+	}
+	var manual []string
+	for line := range strings.Lines(string(out)) {
+		name := strings.TrimSpace(line)
+		if name == "" {
+			continue
+		}
+		name, _, _ = strings.Cut(name, ":")
+		if !packageName(name) {
+			return nil, fmt.Errorf("unexpected output from %s showmanual: %q", aptMark, strings.TrimSpace(line))
+		}
+		manual = append(manual, name)
+	}
+	slices.Sort(manual)
+	return slices.Compact(manual), nil
 }
 
 // dnfUserFormat prints one line per installed package: its name,
@@ -218,9 +226,9 @@ func (p Pacman) Explicit() ([]packing.Package, error) {
 	return pkgs, nil
 }
 
-// brewLeavesTimeout bounds brew leaves, which reads the dependencies of
-// every installed formula.
-const brewLeavesTimeout = 60 * time.Second
+// brewInstalledTimeout bounds brew leaves and brew info --installed, which
+// read every installed formula.
+const brewInstalledTimeout = 60 * time.Second
 
 // Explicit returns the formulae installed on request that no other
 // installed formula depends on (brew leaves --installed-on-request) and
@@ -230,7 +238,7 @@ const brewLeavesTimeout = 60 * time.Second
 // prints that is not a plain name, or a leaf without a version, fails the
 // read.
 func (b Brew) Explicit() ([]packing.Package, error) {
-	opts := platform.CommandOptions{Env: brewEnv, Timeout: brewLeavesTimeout}
+	opts := platform.CommandOptions{Env: brewEnv, Timeout: brewInstalledTimeout}
 	leaves, err := b.Runner.OutputWith(opts, b.Path, "leaves", "--installed-on-request")
 	if err != nil {
 		return nil, fmt.Errorf("brew leaves: %w", describe(err))

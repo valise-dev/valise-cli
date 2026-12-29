@@ -13,6 +13,7 @@ import (
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
 	"github.com/valise-dev/valise-cli/internal/catalogcheck"
+	"github.com/valise-dev/valise-cli/internal/machinecheck"
 	"github.com/valise-dev/valise-cli/internal/manifest"
 	"github.com/valise-dev/valise-cli/internal/manifest/tomlfile"
 	"github.com/valise-dev/valise-cli/internal/plan"
@@ -37,7 +38,8 @@ and /etc/apt/sources.list.d/valise-<id>.sources) and the apt-get update
 after them, the repositories already configured on this machine, which
 are not added again, the commands that install the packages, the locales
 of [env_vars] this machine does not have and the commands that generate
-them, the services to enable, the tools skipped because their platforms
+them, the services to enable, what is installed already and is left as it
+is, the tools skipped because their platforms
 leave out this system, the login shell of [shell] and the usermod
 command that changes it, the dotfiles of [dotfiles] (the clone, the links or copies
 to write, the files they replace and where those are moved, how many are
@@ -49,6 +51,25 @@ that installs them, the hooks exactly as written (unpack asks a separate
 confirmation, or needs --allow-hooks without a terminal, before running
 them) and the sections plan does not handle yet. Steps that run as root
 are shown with sudo.
+
+What this machine has already is left out of the plan and listed under
+"Already installed, left as they are", with the criterion of 'valise
+check': the packages of [tools] installed with the version asked for
+("latest" and "system" accept any version), the services of those tools
+that are enabled and running, and the [mise] tools that are installed and
+in the global mise configuration with the version asked for. The
+repositories only those packages need are left out too. Versions are not
+upgraded: use your package manager ('sudo apt-get upgrade', 'sudo dnf
+upgrade', 'sudo pacman -Syu', 'brew upgrade') and 'mise upgrade'. With
+apt and brew, a package installed only as a dependency of another one
+stays in the plan, once: installing it marks it as chosen by you, so that
+'apt-get autoremove' or 'brew autoremove' keeps it. That can upgrade it,
+from any configured repository, but never out of the version asked for
+("22", "16.4"). No repository is added for it, and when it cannot be
+installed again within that version (it is not offered, it was not
+checked, as with --no-verify, or apt has no package lists), it is left as
+it is with a warning. What cannot be read is a warning and stays in the
+plan.
 
 The locales are the ones that LANG, LC_ALL and the LC_ categories
 (LC_CTYPE, LC_TIME...) name and this machine does not have: locale -a does
@@ -65,7 +86,9 @@ warning lists the others, which are left as they are.
 
 [mise] lists tools that mise installs as your user, after the packages:
 'mise use --global <tool>@<version>...', shown exactly as unpack runs it,
-with the global mise configuration file it writes. Only mise registry
+with the global mise configuration file it writes and only the tools not
+installed yet. What is installed is read from the files mise uses without
+your MISE_ variables, as unpack runs it. Only mise registry
 short names (node, pnpm, opentofu...) are installed; entries with an
 explicit backend (npm:, cargo:, aqua:, owner/repo...) are skipped with a
 warning. mise must be installed in the system directories (/usr/sbin,
@@ -83,7 +106,7 @@ The login shell ([shell] default) is changed with
 'sudo usermod --shell <path> -- <user>', a step run as root after the
 packages and services. The path is the one /etc/shells lists
 (/usr/bin/<name>, /bin/<name> or /usr/local/bin/<name> first); a shell
-that /etc/shells does not list is an error, unless [tools] installs it:
+that /etc/shells does not list is an error, unless the plan installs it:
 its path is then read from /etc/shells after installing it. Your account
 must be in /etc/passwd, else (LDAP, sssd...) the plan warns and changes
 nothing; on macOS the login shell is not changed yet. The shell must be
@@ -121,8 +144,8 @@ apply (32 levels, 10000 entries, 16 MiB per copied file). Folders,
 them: in symlink mode, the rc file or git configuration they link is
 written in the dotfiles tree, and the plan says so; with a tree outside
 your home directory, valise refuses to write those files. When the
-dotfiles are cloned first, folders, env_vars and git are planned again
-after the clone.
+dotfiles are cloned first, folders, env_vars, git and the [mise] tools to
+install are planned again after the clone.
 
 Folders and environment variables are written as your user, never with
 sudo. ~ and the templates ({{ user.home }}, {{ user.name }},
@@ -157,8 +180,8 @@ packages apt already offers from its URIs is already configured: it is
 listed apart and not added again. A repository must publish packages for
 the architecture of this machine, as dpkg --print-architecture prints it
 (when dpkg cannot run, the one valise was built for, with a warning).
---no-verify skips these checks, so every repository the tools need is
-listed to add.
+--no-verify skips these checks, so every repository the packages to
+install need is listed to add.
 
 With dnf (Fedora) and pacman (Arch Linux), valise adds no repository: a
 tool that needs a third-party repository is not available. These package
@@ -209,7 +232,11 @@ func runPlan(path string, verify bool, deps dependencies, stdout, stderr io.Writ
 		// The exit code alone tells the plan has errors, even if a write failed.
 		return &failure{code: ExitPlanErrors}
 	}
-	out.printf("\nNothing was changed. Run 'valise unpack' to apply this plan.\n")
+	if planned.plan.HasChanges() || len(planned.plan.Hooks) > 0 {
+		out.printf("\nNothing was changed. Run 'valise unpack' to apply this plan.\n")
+	} else {
+		out.printf("\nNothing was changed. 'valise unpack' has nothing to apply.\n")
+	}
 	return errors.Join(errOut.err, out.err)
 }
 
@@ -274,6 +301,12 @@ func makePlan(path string, verify bool, unsupported string, deps dependencies, e
 	}
 
 	pl, problems := plan.Build(m, c, catalog.TargetOf(p), plan.Facts{Systemd: p.Systemd, WSL: p.WSL})
+	// Before Verify: a package installed already may not be offered any more.
+	if deps.machine != nil {
+		present, presentProblems := findPresent(m, c, pl, p, deps)
+		pl = pl.WithoutPresent(present)
+		problems = append(problems, presentProblems...)
+	}
 	// Only the sources of the repositories name the architecture.
 	if p.DebArchFallback != "" && len(pl.Repos) > 0 {
 		errOut.printf("warning: cannot get the architecture of this machine (%s); using %s, the one valise was built for\n",
@@ -284,6 +317,10 @@ func makePlan(path string, verify bool, unsupported string, deps dependencies, e
 		pl, checkProblems = plan.Verify(pl, deps.packages(p))
 		problems = append(problems, checkProblems...)
 		pl = pl.WithoutConfiguredRepos()
+	} else {
+		var leftProblems manifest.Issues
+		pl, leftProblems = plan.LeaveUnchecked(pl)
+		problems = append(problems, leftProblems...)
 	}
 	if len(m.EnvVars) > 0 && deps.locales != nil {
 		var (
@@ -312,6 +349,33 @@ func makePlan(path string, verify bool, unsupported string, deps dependencies, e
 		result.problems = append(result.problems, userProblems...)
 	}
 	return result, nil
+}
+
+// findPresent returns what of pl, the plan of m, the machine p of deps has
+// already, with the criterion of check, and a warning for what could not be
+// read.
+func findPresent(m *manifest.Manifest, c *catalog.Catalog, pl plan.Plan, p platform.Platform, deps dependencies) (plan.Present, manifest.Issues) {
+	mise := miseReaderOfUnpack(deps)
+	readers := machinecheck.Readers{Machine: deps.machine(p), MisePaths: mise.paths, MiseFiles: mise.files}
+	if deps.chosen != nil {
+		readers.Chosen = deps.chosen(p)
+	}
+	return machinecheck.FindPresent(machinecheck.Expect(m, c, pl), readers)
+}
+
+// miseReaderOfUnpack is miseReaderOf for the mise that unpack runs, which
+// gets no MISE_ variable (miseEnv): the files it writes, not the ones check
+// reads when those variables name others.
+func miseReaderOfUnpack(deps dependencies) miseReader {
+	if getenv := deps.getenv; getenv != nil {
+		deps.getenv = func(name string) string {
+			if strings.HasPrefix(name, miseEnvPrefix) {
+				return ""
+			}
+			return getenv(name)
+		}
+	}
+	return miseReaderOf(deps)
 }
 
 // userContext returns the user and the machine of deps that the shell,
@@ -411,6 +475,7 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 			out.printf("  %s\n", termsafe.Escape(s.Command.String()))
 		}
 	}
+	printInstalled(out, pl)
 	if len(pl.Skipped) > 0 {
 		out.printf("\nSkipped (their platforms leave out %s):\n", termsafe.Escape(p.OS))
 		for _, id := range pl.Skipped {
@@ -447,6 +512,40 @@ func printPlan(out *lineWriter, p platform.Platform, pl plan.Plan, verify, apply
 		} else {
 			out.printf("\nPackages were not checked with %s (--no-verify).\n", tool)
 		}
+	}
+}
+
+// printInstalled writes what pl leaves out because the machine has it
+// already, one per line with the ids aligned: the tools with the version
+// installed, the services enabled and running, and the tools of [mise].
+func printInstalled(out *lineWriter, pl plan.Plan) {
+	type row struct{ id, detail string }
+	var rows []row
+	add := func(id, detail string) { rows = append(rows, row{termsafe.Escape(id), termsafe.Escape(detail)}) }
+	for _, t := range pl.Installed {
+		add(t.ToolID, t.Version)
+	}
+	for _, s := range pl.Running {
+		add(s.ToolID, "service "+s.Name+", enabled and running")
+	}
+	if pl.Mise != nil {
+		for _, t := range pl.Mise.Installed {
+			add(t.Name, t.Installed+" (mise)")
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+	width := 0
+	for _, r := range rows {
+		width = max(width, utf8.RuneCountInString(r.id))
+	}
+	out.printf("\nAlready installed, left as they are:\n")
+	for _, r := range rows {
+		out.printf("  %-*s  %s\n", width, r.id, r.detail)
+	}
+	if pl.Mise != nil && len(pl.Mise.Installed) > 0 && pl.Dotfiles != nil && pl.Dotfiles.Clone != nil {
+		out.printf("  The mise tools are planned again after the clone of the dotfiles, which may replace the mise configuration.\n")
 	}
 }
 
@@ -511,10 +610,24 @@ func printPackages(out *lineWriter, packages []plan.Package) {
 	}
 }
 
-// packageDetail is what is shown next to a package, escaped: its version
-// when it was checked, a note otherwise; empty when there is nothing to
-// say.
+// packageDetail is what is shown next to a package, escaped: what
+// packageVersion says or, for a package installed already as a dependency,
+// the installed version, the one it would be upgraded to and why it is in
+// the plan.
 func packageDetail(pkg plan.Package) string {
+	if !pkg.Dependency {
+		return packageVersion(pkg)
+	}
+	detail := termsafe.Escape(pkg.Installed)
+	if newer := pkg.UpgradesTo(); newer != "" {
+		detail += " -> " + termsafe.Escape(newer)
+	}
+	return detail + " (installed as a dependency; installing it marks it as chosen by you)"
+}
+
+// packageVersion is the version of a package when it was checked, escaped,
+// a note otherwise; empty when there is nothing to say.
+func packageVersion(pkg plan.Package) string {
 	minor := ""
 	if pkg.MinorPrefix != "" {
 		minor = "version " + termsafe.Escape(minorPattern(pkg.MinorPrefix)) + " "
