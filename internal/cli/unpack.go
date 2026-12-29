@@ -62,19 +62,24 @@ it writes and the steps that run as root with sudo, with the absolute
 path of each program, and asks "Apply this plan? [y/N]" before changing
 anything; --yes skips this question. It then runs the steps in order:
 the ones that add third-party apt repositories and apt-get update, the
-commands that install the packages, then the ones that enable services.
+commands that install the packages, the ones that generate the missing
+locales of [env_vars], the ones that enable services, then the one that
+changes the login shell.
 When a step needs root, sudo asks for your password once, before the
 first step (sudo -v), and its cached credentials are dropped (sudo -k)
 after the last step that needs root, whether it succeeded or failed.
 When standard input is not a terminal, sudo never asks: unpack checks it
 with sudo -n true and, when that fails, sudo -n -v, refuses before
-changing anything when both fail, and runs every step with sudo -n.
+changing anything when both fail, and runs every step with sudo -n. When
+a step runs apt-get, it tries sudo -n DEBIAN_FRONTEND=noninteractive true
+first: when sudo allows it, apt-get runs with that variable, so that
+debconf uses no interactive front end; otherwise without it.
 sudo and the programs it runs are taken only from
 /usr/sbin, /usr/bin, /sbin and /bin, never from PATH, and only when root
 owns them, the symbolic links to them and every directory on the way,
 and nobody else may write them. Every command runs without a shell, by absolute path,
 connected to your terminal. unpack stops at the first step that fails and lists the
-steps done, failed and not run; nothing is rolled back.
+steps done, skipped, failed and not run; nothing is rolled back.
 
 Third-party apt repositories: after you confirm, and before any step
 runs, unpack downloads the signing key of each repository over HTTPS
@@ -121,6 +126,22 @@ pacman.conf ignores (IgnorePkg, IgnoreGroup) is a plan error, because
 When an install step fails, the hint says to run 'sudo pacman -Syu' or
 'sudo dnf makecache' first. Services are enabled with systemctl enable
 --now, as with apt.
+
+Locales: when LANG, LC_ALL or an LC_ category of [env_vars] names a
+locale this machine does not have, unpack generates it as root, after the
+packages and before the services. With apt and pacman it copies
+/etc/locale.gen to /etc/locale.gen.valise-backup-<date>-<time>, writes the
+new file beside it, checks it and renames it into place, then runs
+locale-gen; with apt, the package locales is installed first when it is
+missing. Right before, the locales and those files are read again: a step
+with nothing left to do is skipped. locale-gen removes the locales
+/etc/locale.gen does not enable: the ones those variables name and this
+machine has are enabled there too, and a warning lists the others. After
+locale-gen, unpack warns about each locale of those variables that this
+machine does not have. With dnf the locale comes with the
+package glibc-langpack-<language>. A locale the system does not support
+is a warning, and so are locales that cannot be read: unpack goes on
+without them.
 
 The login shell ([shell] default) is changed by the last step, run as
 root: 'usermod --shell <path> -- <user>', after the packages and
@@ -317,6 +338,12 @@ type unpacker struct {
 	// installed, when [mise] has tools; miseErr is why none was found.
 	misePath string
 	miseErr  error
+	// aptNoninteractive is true when apt-get runs with
+	// DEBIAN_FRONTEND=noninteractive: without a terminal, when sudo
+	// accepted that variable on its command line (see checkSudo).
+	aptNoninteractive bool
+	// localeEdit is what the locale steps do, decided right before them.
+	localeEdit plan.LocaleEdit
 }
 
 // step is a command of the plan ready to run.
@@ -351,7 +378,44 @@ type step struct {
 	// shell; for a shell installed by the plan, the path set is the one
 	// listed then.
 	checksShell bool
+	// locale is the part the step plays in generating the locales, after
+	// the packages; localeNone for other steps.
+	locale localeStep
+	// installsLangpacks is true for the last install command when the
+	// locales come with the packages (dnf): which of them the packages
+	// have is known only after it.
+	installsLangpacks bool
+	// input is what the program reads on standard input, when not nil:
+	// the new /etc/locale.gen, decided right before the locale steps.
+	input []byte
+	// skip, when not empty, says why the step is not run: decided right
+	// before the locale steps, which may have nothing left to do.
+	skip string
+	// findLater is true for a step run as root whose program the packages
+	// install, such as locale-gen from the package locales: its absolute
+	// path is looked for, with the same checks, right before it runs, and
+	// args hold its name until then.
+	findLater bool
 }
+
+// localeStep is the part a step plays in generating the locales.
+type localeStep int
+
+// Locale steps, in the order they run.
+const (
+	localeNone localeStep = iota
+	// localeBackup copies /etc/locale.gen; the files are read again
+	// right before it.
+	localeBackup
+	// localeWrite writes the new /etc/locale.gen beside it, from input;
+	// it is read back after.
+	localeWrite
+	// localeRename renames it into place.
+	localeRename
+	// localeGenerate runs locale-gen; when /etc/locale.gen is not
+	// written, the files are read again right before it.
+	localeGenerate
+)
 
 // errInterrupted means a signal arrived while unpack waited for an answer.
 var errInterrupted = errors.New("interrupted")
@@ -482,7 +546,7 @@ func (u *unpacker) prepareSteps() (steps []step, sudo string, check sudoCheck, e
 	}
 	u.files = files
 	repoSteps := repoCommands(files)
-	steps, sudo, err = u.resolve(append(repoSteps, pl.Steps()...), u.planned.platform.PackageManager)
+	steps, sudo, err = u.resolve(append(repoSteps, pl.Steps()...), u.planned.platform.PackageManager, afterInstall(pl, len(repoSteps)))
 	if err != nil {
 		return nil, "", sudoCheck{}, err
 	}
@@ -501,14 +565,18 @@ func (u *unpacker) prepareSteps() (steps []step, sudo string, check sudoCheck, e
 		// Steps puts the command that changes the login shell last.
 		steps[len(steps)-1].checksShell = true
 	}
+	markLocaleSteps(steps, pl, len(repoSteps))
 	u.printFiles(files)
 	if sudo != "" {
-		check = u.checkSudo()
+		check = u.checkSudo(steps)
 		u.out.printf("\nThese steps run as root with sudo (%s):\n", termsafe.Escape(sudo))
 		for _, s := range steps {
 			if s.command.Sudo {
 				u.out.printf("  %s\n", termsafe.Escape(s.shown()))
 			}
+		}
+		if check.probesAptEnv() {
+			u.out.printf("apt-get runs with %s when sudo allows setting it.\n", aptNoninteractiveEnv)
 		}
 	}
 	if len(pl.Repos) > 0 && !pl.Checked {
@@ -517,6 +585,51 @@ func (u *unpacker) prepareSteps() (steps []step, sudo string, check sudoCheck, e
 			"can make apt-get update fail with conflicting Signed-By values\n")
 	}
 	return steps, sudo, check, nil
+}
+
+// localeStart returns the index of the first locale step of pl among the
+// steps, after the repoSteps steps that write the repository files,
+// apt-get update and the install commands.
+func localeStart(pl plan.Plan, repoSteps int) int {
+	start := repoSteps + len(pl.Install)
+	if pl.Update != nil {
+		start++
+	}
+	return start
+}
+
+// afterInstall returns the index of the step whose program the packages
+// of pl install, such as locale-gen from the package locales, so that it
+// is looked for only after they are installed; -1 when there is none.
+func afterInstall(pl plan.Plan, repoSteps int) int {
+	cmds := pl.Locales.Commands()
+	if len(cmds) == 0 || !pl.Locales.Gen.AfterInstall {
+		return -1
+	}
+	return localeStart(pl, repoSteps) + len(cmds) - 1
+}
+
+// markLocaleSteps marks the steps of steps that generate the locales of
+// pl: Steps puts them after apt-get update and the install commands,
+// which follow the repoSteps steps that write the repository files. With
+// dnf there are none, and the last install command is marked instead.
+func markLocaleSteps(steps []step, pl plan.Plan, repoSteps int) {
+	if pl.Locales != nil && pl.Locales.Method == plan.LangpackMethod && len(pl.Install) > 0 {
+		steps[localeStart(pl, repoSteps)-1].installsLangpacks = true
+		return
+	}
+	cmds := pl.Locales.Commands()
+	if len(cmds) == 0 {
+		return
+	}
+	start := localeStart(pl, repoSteps)
+	parts := []localeStep{localeGenerate}
+	if pl.Locales.Gen.Edit {
+		parts = []localeStep{localeBackup, localeWrite, localeRename, localeGenerate}
+	}
+	for i, part := range parts {
+		steps[start+i].locale = part
+	}
 }
 
 // repoCommands returns the commands that write files as root, each from
@@ -579,6 +692,9 @@ func (u *unpacker) loadContents(files []plan.RepoFile) error {
 // stdin returns what the program of s reads: the content of the file it
 // writes, else the standard input of valise.
 func (u *unpacker) stdin(s step) io.Reader {
+	if s.input != nil {
+		return bytes.NewReader(s.input)
+	}
 	if s.writes == "" {
 		return u.deps.stdin
 	}
@@ -772,15 +888,26 @@ func (s step) heading() string {
 	if !s.command.Sudo {
 		return s.command.String()
 	}
-	return plan.Command{Sudo: true, Argv: append(slices.Clone(s.sudoOptions), s.command.Argv...)}.String() + s.note()
+	heading := plan.Command{Sudo: true, Argv: append(slices.Clone(s.sudoOptions), s.command.Argv...)}.String()
+	if s.writes != "" {
+		heading += contentNote
+	}
+	return heading
 }
 
-// note is contentNote for a step that writes a file, else empty.
+// laterNote follows a command whose program the packages install.
+const laterNote = "  (looked for in the system directories after the packages are installed)"
+
+// note is contentNote for a step that writes a file, laterNote for one
+// whose program is looked for later, else empty.
 func (s step) note() string {
-	if s.writes == "" {
-		return ""
+	switch {
+	case s.writes != "":
+		return contentNote
+	case s.findLater:
+		return laterNote
 	}
-	return contentNote
+	return ""
 }
 
 // rootProgramsHint explains which programs unpack runs as root.
@@ -790,10 +917,12 @@ const rootProgramsHint = "sudo and the programs it runs are taken only from /usr
 // resolve turns commands into steps with absolute program paths. sudo is
 // the path of sudo when a step needs it, else empty. sudo and the programs
 // run with it come only from the system directories, never from PATH.
-// Nothing runs when a program is missing or may not run as root.
-func (u *unpacker) resolve(commands []plan.Command, pm platform.PackageManager) (steps []step, sudo string, err error) {
+// Nothing runs when a program is missing or may not run as root. The
+// program of the command at index later, run as root, is looked for only
+// after the packages are installed (see step.findLater); -1 for none.
+func (u *unpacker) resolve(commands []plan.Command, pm platform.PackageManager, later int) (steps []step, sudo string, err error) {
 	sudoOptions := u.sudoOptions()
-	for _, c := range commands {
+	for i, c := range commands {
 		if len(c.Argv) == 0 {
 			return nil, "", fmt.Errorf("the plan has an empty command; nothing was changed")
 		}
@@ -809,6 +938,11 @@ func (u *unpacker) resolve(commands []plan.Command, pm platform.PackageManager) 
 			if sudo, err = u.rootProgramPath("sudo"); err != nil {
 				return nil, "", err
 			}
+		}
+		if i == later {
+			args := append(slices.Clone(sudoOptions), c.Argv...)
+			steps = append(steps, step{command: c, name: sudo, args: args, sudoOptions: sudoOptions, findLater: true})
+			continue
 		}
 		program, err := u.rootProgramPath(c.Argv[0])
 		if err != nil {
@@ -887,9 +1021,18 @@ type sudoAttempt struct {
 	args []string
 	// shown is the command as printed.
 	shown string
+	// aptEnv is true for the attempt that sets DEBIAN_FRONTEND: when it
+	// succeeds, apt-get runs with it.
+	aptEnv bool
 }
 
-// checkSudo returns the check to run before the first step that needs
+// probesAptEnv reports whether c checks that sudo lets the user set
+// DEBIAN_FRONTEND, for apt-get.
+func (c sudoCheck) probesAptEnv() bool {
+	return slices.ContainsFunc(c.attempts, func(a sudoAttempt) bool { return a.aptEnv })
+}
+
+// checkSudo returns the check to run before the first of steps that needs
 // root. In a terminal it is sudo -v, which asks for the password once, up
 // front. Without one, sudo must never ask: it is sudo -n true, which works
 // when the user may run any program without a password, and when that
@@ -897,8 +1040,11 @@ type sudoAttempt struct {
 // NOPASSWD (verifypw=all, the default), such as rules that allow only
 // apt-get and systemctl. sudo -v alone would need a password whenever one
 // entry needs it, and true alone would fail with rules that do not allow
-// it. sudo -n true is skipped when true cannot run as root.
-func (u *unpacker) checkSudo() sudoCheck {
+// it. When a step runs apt-get, sudo -n true is tried first with
+// DEBIAN_FRONTEND=noninteractive, as apt-get would get it: sudo refuses a
+// variable its policy does not allow, and apt-get then runs without it.
+// Both are skipped when true cannot run as root.
+func (u *unpacker) checkSudo(steps []step) sudoCheck {
 	if u.interactive {
 		return sudoCheck{
 			attempts: []sudoAttempt{{args: []string{"-v"}, shown: "sudo -v"}},
@@ -909,6 +1055,11 @@ func (u *unpacker) checkSudo() sudoCheck {
 	var attempts []sudoAttempt
 	// Without a safe true, sudo -n -v is enough to check sudo.
 	if program, err := u.rootProgramPath("true"); err == nil {
+		if slices.ContainsFunc(steps, step.runsAptGet) {
+			attempts = append(attempts, sudoAttempt{
+				args: []string{"-n", aptNoninteractiveEnv, program}, shown: "sudo -n " + aptNoninteractiveEnv + " true", aptEnv: true,
+			})
+		}
 		attempts = append(attempts, sudoAttempt{args: []string{"-n", program}, shown: "sudo -n true"})
 	}
 	attempts = append(attempts, sudoAttempt{args: []string{"-n", "-v"}, shown: "sudo -n -v"})
@@ -931,6 +1082,7 @@ func (u *unpacker) verifySudo(sudo string, check sudoCheck) error {
 			return errInterrupted
 		}
 		if err == nil {
+			u.aptNoninteractive = a.aptEnv
 			return nil
 		}
 		err = fmt.Errorf("%s: %w", a.shown, err)
@@ -949,7 +1101,8 @@ func (u *unpacker) verifySudo(sudo string, check sudoCheck) error {
 // when unpack stops before it, so that nothing run later, hooks included,
 // can use them. After apt-get update adds repositories, the packages are
 // checked again and the install commands made again. hooks is how many
-// hooks would follow.
+// hooks would follow. After the langpacks are installed, or locale-gen
+// ran, the locales this machine does not have are warned about.
 func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks int) error {
 	lastSudo := -1
 	for i, s := range steps {
@@ -978,7 +1131,8 @@ func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks in
 				dropErr = u.dropSudo(sudo)
 			}
 			u.printStopped(steps, stopped{title: "Interrupted. Nothing was rolled back.", done: i, hooks: hooks})
-			return withDropErr(u.withFilesHint(u.interruptedFailure("nothing was rolled back"), i > 0 && steps[i-1].leavesFiles), dropErr)
+			failed := u.withFilesHint(u.interruptedFailure("nothing was rolled back"), i > 0 && steps[i-1].leavesFiles)
+			return withDropErr(withLocaleTempHint(failed, u.leavesLocaleTemp(steps, i, false)), dropErr)
 		}
 		if steps[i].checksShell {
 			if title, err := u.recheckShell(&steps[i]); err != nil {
@@ -988,9 +1142,23 @@ func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks in
 				return withDropErr(err, dropErr)
 			}
 		}
-		s := steps[i]
-		u.out.printf("\n==> %s\n", termsafe.Escape(s.heading()))
-		err := u.execWith(u.stdin(s), s.name, s.args...)
+		if s := steps[i]; s.locale == localeBackup || (s.locale == localeGenerate && (i == 0 || steps[i-1].locale == localeNone)) {
+			if err := u.recheckLocales(steps[i:]); err != nil {
+				dropErr := u.dropSudo(sudo)
+				u.printStopped(steps, stopped{
+					title: "Stopped before generating the locales. Nothing was rolled back.", done: i, hooks: hooks,
+				})
+				return withDropErr(err, dropErr)
+			}
+		}
+		s := u.withAptEnv(steps[i])
+		var err error
+		if s.skipped() {
+			u.out.printf("\n==> %s: skipped, %s\n", termsafe.Escape(s.heading()), termsafe.Escape(s.skip))
+		} else {
+			u.out.printf("\n==> %s\n", termsafe.Escape(s.heading()))
+			err = u.execWith(u.stdin(s), s.name, s.args...)
+		}
 		interrupted := u.noteExit(err) != nil
 		var (
 			checkErr error
@@ -1009,6 +1177,20 @@ func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks in
 			interrupted = u.interrupted() != nil
 			checkTitle = "Stopped before installing: the packages of the repositories added cannot be installed. " +
 				"The repositories added stay configured."
+		case s.locale == localeWrite && !s.skipped():
+			if checkErr = u.checkFile(plan.LocaleGenTemp, s.input); checkErr != nil {
+				checkTitle = "Stopped before replacing " + plan.LocaleGenPath + ": the file written as root is not the one valise wrote. " +
+					"Nothing was rolled back."
+				checkErr = &failure{
+					code: ExitError,
+					err:  fmt.Errorf("%s: %w; %s was not changed", plan.LocaleGenTemp, checkErr, plan.LocaleGenPath),
+					hint: localeTempHint,
+				}
+			}
+		case s.locale == localeGenerate && !s.skipped():
+			reportProblems(u.errOut, u.localeEdit.NotGenerated(u.deps.locales))
+		case s.installsLangpacks:
+			reportProblems(u.errOut, u.planned.plan.Locales.Unavailable(u.deps.locales))
 		}
 		var dropErr error
 		if i == lastSudo || ((err != nil || checkErr != nil || interrupted) && i < lastSudo) {
@@ -1021,7 +1203,8 @@ func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks in
 				report.done, report.current = i, "Interrupted"
 			}
 			u.printStopped(steps, report)
-			return withDropErr(u.withFilesHint(u.interruptedFailure("nothing was rolled back"), s.leavesFiles), dropErr)
+			failed := u.withFilesHint(u.interruptedFailure("nothing was rolled back"), s.leavesFiles)
+			return withDropErr(withLocaleTempHint(failed, u.leavesLocaleTemp(steps, report.done, err != nil)), dropErr)
 		case err != nil:
 			u.printStopped(steps, stopped{
 				title: "Stopped at a failed step. Nothing was rolled back.", done: i, current: "Failed", hooks: hooks,
@@ -1030,21 +1213,131 @@ func (u *unpacker) runSteps(steps []step, sudo string, check sudoCheck, hooks in
 			if s.leavesFiles {
 				hint = u.removeFilesHint("fix the problem")
 			}
+			if u.leavesLocaleTemp(steps, i, true) {
+				hint = localeTempHint
+			}
 			hint = joinHints(installHint(s.command), hint)
 			return withDropErr(&failure{code: ExitError, err: fmt.Errorf("%s: %w", s.command, err), hint: hint}, dropErr)
 		case checkErr != nil:
 			u.printStopped(steps, stopped{title: checkTitle, done: i + 1, hooks: hooks})
 			return withDropErr(checkErr, dropErr)
 		case dropErr != nil:
+			except := ""
+			if slices.ContainsFunc(steps[:i+1], step.skipped) {
+				except = ", except the ones skipped"
+			}
 			return &failure{
 				code: ExitError,
-				err: fmt.Errorf("%w; the steps up to %s were applied, but the sudo credentials may still be cached, "+
-					"so nothing else was run", dropErr, s.command),
+				err: fmt.Errorf("%w; the steps up to %s were applied%s, but the sudo credentials may still be cached, "+
+					"so nothing else was run", dropErr, s.command, except),
 				hint: "run 'sudo -k' yourself, then 'valise unpack' again to run the rest",
 			}
 		}
 	}
 	return nil
+}
+
+// recheckLocales reads again the locales of this machine,
+// /etc/locale.gen and SUPPORTED right before the locale steps, the first
+// of rest, run, after the packages are installed, and makes them do what
+// is left: the new /etc/locale.gen is written with its mode and owner as
+// they are now, and a step with nothing to do is skipped. Locales this
+// machine does not support are left out with a warning. As in the plan,
+// when the locales or those files cannot be read, no locale is generated,
+// with a warning, and unpack goes on; it fails only when /etc/locale.gen
+// must be written and the plan did not show that, or locale-gen may not
+// run as root. A line added to an edit the plan showed is a warning.
+func (u *unpacker) recheckLocales(rest []step) error {
+	locales := u.planned.plan.Locales
+	if u.deps.locales == nil || locales == nil || locales.Gen == nil {
+		return &failure{code: ExitError, err: errors.New("cannot read the locales of this machine; the locales were not generated")}
+	}
+	edit, issues, err := locales.Recheck(u.deps.locales)
+	reportProblems(u.errOut, issues)
+	if errors.Is(err, plan.ErrLocaleGenChanged) {
+		return &failure{
+			code: ExitError,
+			err:  fmt.Errorf("locales: %w; the locales were not generated", err),
+			hint: "run 'valise unpack' again to see the new plan",
+		}
+	}
+	if err != nil {
+		u.errOut.printf("warning: env_vars: %s, so the locales are not generated\n", termsafe.Escape(err.Error()))
+		for i := range rest {
+			if rest[i].locale != localeNone {
+				rest[i].skip = "the locales of this machine could not be checked"
+			}
+		}
+		return u.writeErr()
+	}
+	u.localeEdit = edit
+	i := 0
+	if locales.Gen.Edit {
+		backup, write, rename := &rest[0], &rest[1], &rest[2]
+		if edit.Content == nil {
+			const why = "no line of " + plan.LocaleGenPath + " changes"
+			backup.skip, write.skip, rename.skip = why, why, why
+		} else {
+			if !edit.Exists {
+				backup.skip = plan.LocaleGenPath + " does not exist"
+			}
+			// The absolute path of install follows the sudo options.
+			install := write.args[len(write.sudoOptions)]
+			write.command = edit.Write
+			write.args = append(append(slices.Clone(write.sudoOptions), install), edit.Write.Argv[1:]...)
+			write.input = edit.Content
+		}
+		i = 3
+	}
+	generate := &rest[i]
+	switch {
+	case edit.AllAvailable:
+		generate.skip = "the locales are available"
+	case !edit.Generate:
+		generate.skip = "none of the missing locales can be generated on this machine"
+	case generate.findLater:
+		// Not rootProgramPath: its errors say that nothing was changed.
+		name := generate.command.Argv[0]
+		program, err := u.deps.runner.LookRootProgram(name)
+		if err == nil && !filepath.IsAbs(program) {
+			err = fmt.Errorf("%s was found at %s, which is not an absolute path", name, program)
+		}
+		if err != nil {
+			return &failure{
+				code: ExitError,
+				err:  fmt.Errorf("cannot run %s as root: %w; the locales were not generated", name, err),
+				hint: rootProgramsHint,
+			}
+		}
+		generate.args = append(append(slices.Clone(generate.sudoOptions), program), generate.command.Argv[1:]...)
+		generate.findLater = false
+	}
+	return u.writeErr()
+}
+
+// aptNoninteractiveEnv keeps debconf, which apt-get runs, from trying an
+// interactive front end without a terminal.
+const aptNoninteractiveEnv = "DEBIAN_FRONTEND=noninteractive"
+
+// runsAptGet reports whether s runs apt-get as root.
+func (s step) runsAptGet() bool {
+	return s.command.Sudo && len(s.command.Argv) > 0 && s.command.Argv[0] == "apt-get"
+}
+
+// skipped reports whether s is not run, for the reason in s.skip.
+func (s step) skipped() bool { return s.skip != "" }
+
+// withAptEnv returns s with DEBIAN_FRONTEND=noninteractive given to sudo
+// before apt-get, when u.aptNoninteractive is true: sudo sets it for
+// apt-get.
+func (u *unpacker) withAptEnv(s step) step {
+	if !u.aptNoninteractive || !s.runsAptGet() {
+		return s
+	}
+	n := len(s.sudoOptions)
+	s.sudoOptions = append(slices.Clone(s.sudoOptions), aptNoninteractiveEnv)
+	s.args = append(append(slices.Clone(s.args[:n]), aptNoninteractiveEnv), s.args[n:]...)
+	return s
 }
 
 // recheckShell reads /etc/shells again right before s, the step that
@@ -1121,7 +1414,40 @@ func (u *unpacker) withFilesHint(err error, stay bool) error {
 	return &failure{code: f.code, err: f.err, hint: joinHints(f.hint, u.removeFilesHint("check them"))}
 }
 
-// joinHints returns the hints first and then, on one line.
+// localeTempHint says how to remove the file written beside
+// /etc/locale.gen when unpack stops before it replaces it.
+const localeTempHint = "check this machine, remove " + plan.LocaleGenTemp + " with 'sudo rm -f -- " + plan.LocaleGenTemp +
+	"', then run 'valise unpack' again"
+
+// leavesLocaleTemp reports whether the file written beside /etc/locale.gen
+// is left when unpack stops after the done first steps: the step that
+// writes it ran and the one that renames it did not complete. failed is
+// true when the step after the done ones ran and did not complete.
+func (u *unpacker) leavesLocaleTemp(steps []step, done int, failed bool) bool {
+	ran := steps[:done]
+	if failed {
+		ran = steps[:done+1]
+	}
+	is := func(part localeStep) func(step) bool {
+		return func(s step) bool { return s.locale == part && !s.skipped() }
+	}
+	if !slices.ContainsFunc(ran, is(localeWrite)) || slices.ContainsFunc(steps[:done], is(localeRename)) {
+		return false
+	}
+	_, err := u.deps.files.Lstat(plan.LocaleGenTemp)
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// withLocaleTempHint adds localeTempHint to err, a *failure, when left is
+// true.
+func withLocaleTempHint(err error, left bool) error {
+	f, ok := errors.AsType[*failure](err)
+	if !left || !ok {
+		return err
+	}
+	return &failure{code: f.code, err: f.err, hint: joinHints(f.hint, localeTempHint)}
+}
+
 // installHint returns what to try first when the install command c of dnf
 // or pacman fails, or "" for any other command. valise reads their
 // metadata but never refreshes it: pacman may then look for package
@@ -1139,6 +1465,7 @@ func installHint(c plan.Command) string {
 	return ""
 }
 
+// joinHints returns the hints first and then, on one line.
 func joinHints(first, then string) string {
 	if first == "" {
 		return then
@@ -1173,7 +1500,7 @@ func (u *unpacker) checkAdded(rest []step) error {
 			hint: hint,
 		}
 	}
-	install, _, err := u.resolve(checked.Install, u.planned.platform.PackageManager)
+	install, _, err := u.resolve(checked.Install, u.planned.platform.PackageManager, -1)
 	if err != nil {
 		return err
 	}
@@ -1234,7 +1561,7 @@ func (u *unpacker) dropSudoBeforeHooks() error {
 type stopped struct {
 	// title is printed first.
 	title string
-	// done is how many steps, from the first, were done.
+	// done is how many steps, from the first, were done or skipped.
 	done int
 	// current, when not empty, labels the step after the done ones, which
 	// did not complete: "Failed" or "Interrupted".
@@ -1243,8 +1570,8 @@ type stopped struct {
 	hooks int
 }
 
-// printStopped lists the steps done, the one that failed or was
-// interrupted, and the ones not run.
+// printStopped lists the steps done, the ones skipped with their reason,
+// the one that failed or was interrupted, and the ones not run.
 func (u *unpacker) printStopped(steps []step, r stopped) {
 	u.out.printf("\n%s\n", r.title)
 	list := func(title string, steps []step) {
@@ -1256,7 +1583,21 @@ func (u *unpacker) printStopped(steps []step, r stopped) {
 			u.out.printf("  %s\n", termsafe.Escape(s.command.String()))
 		}
 	}
-	list("Done", steps[:r.done])
+	var done, skipped []step
+	for _, s := range steps[:r.done] {
+		if s.skipped() {
+			skipped = append(skipped, s)
+		} else {
+			done = append(done, s)
+		}
+	}
+	list("Done", done)
+	if len(skipped) > 0 {
+		u.out.printf("Skipped:\n")
+		for _, s := range skipped {
+			u.out.printf("  %s: %s\n", termsafe.Escape(s.command.String()), termsafe.Escape(s.skip))
+		}
+	}
 	next := r.done
 	if r.current != "" {
 		list(r.current, steps[r.done:r.done+1])

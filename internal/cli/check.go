@@ -101,7 +101,12 @@ rustup, and /usr/local/go and /usr/local/include/node); it runs none of
 them. A tool missing in [tools] also says where it was found.
 
 Other sections of the file, such as shell or git, are listed as not
-compared yet.
+compared yet. For [env_vars], check still warns when LANG, LC_ALL or an
+LC_ category (LC_CTYPE, LC_TIME...) names a locale this machine does not
+have: locale -a does not list it and locale charmap, run with
+LC_ALL=<name>, does not answer with its codeset (locale is taken from the
+system directories). 'valise unpack' generates it when this system
+supports it. The warning does not change the exit status.
 
 dpkg-query, rpm, pacman and systemctl are taken only from /usr/sbin,
 /usr/bin, /sbin and /bin, never from PATH. With apt, dnf and pacman the
@@ -179,7 +184,7 @@ func runCheck(path string, deps dependencies, stdout, stderr io.Writer) error {
 	}
 	readers := machineReaders{machine: deps.machine(p), mise: miseReaderOf(deps), foundVia: func() map[string][]machinecheck.Install {
 		return readFoundVia(deps)
-	}}
+	}, locales: deps.locales}
 	return compareMachine(m, c, p, readers, out, errOut)
 }
 
@@ -192,6 +197,9 @@ type machineReaders struct {
 	// foundVia returns, by tool, where it was found installed without
 	// mise; nil reads nothing.
 	foundVia func() map[string][]machinecheck.Install
+	// locales lists the locales of this machine, for the locale variables
+	// of [env_vars]; nil checks none.
+	locales plan.LocaleMachine
 }
 
 // miseReader is where the files of mise are and what reads them.
@@ -250,6 +258,7 @@ func compareMachine(m *manifest.Manifest, c *catalog.Catalog, p platform.Platfor
 	printToolResults(out, errOut, p, report)
 	printServiceResults(out, errOut, report.Services)
 	printMiseResults(out, errOut, report)
+	warnMissingLocales(errOut, m.EnvVars, readers.locales, p.OS)
 	if len(report.NotCompared) > 0 {
 		out.printf("\nNot compared yet: %s. This version of check only compares tools, services and mise tools.\n",
 			termsafe.Escape(strings.Join(report.NotCompared, ", ")))
@@ -288,6 +297,29 @@ func compareMachine(m *manifest.Manifest, c *catalog.Catalog, p platform.Platfor
 		out.printf("\nThis machine matches the file.\n")
 	}
 	return errors.Join(errOut.err, out.err)
+}
+
+// warnMissingLocales warns, for each locale that the locale variables of
+// vars (LANG, LC_ALL, LC_*) name and that this machine does not have, that
+// programs will warn about it; [env_vars] is otherwise not compared yet.
+// goos is the operating system, where unpack may not generate it.
+func warnMissingLocales(errOut *lineWriter, vars map[string]string, m plan.LocaleMachine, goos string) {
+	if len(vars) == 0 || m == nil {
+		return
+	}
+	fix := "'valise unpack' generates it when this system supports it"
+	if goos == platform.OSDarwin {
+		fix = "valise does not generate locales on macOS"
+	}
+	missing, issues := plan.MissingLocales(vars, m)
+	for _, l := range missing {
+		issues = append(issues, manifest.Issue{
+			Severity: manifest.Warning, Path: l.Path(),
+			Message: fmt.Sprintf("the locale %s is not available on this machine (locale -a does not list it), "+
+				"so programs warn that they cannot set it; %s", l.Name, fix),
+		})
+	}
+	reportProblems(errOut, issues)
 }
 
 // printToolResults writes one line per tool, with the ids aligned, and the

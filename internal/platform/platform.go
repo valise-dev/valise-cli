@@ -133,6 +133,15 @@ func (d Distro) IsDebianBased() bool {
 	return d.isOrDerivesFrom(debianFamily)
 }
 
+// ubuntuFamily holds the IDs that make a distribution Ubuntu-based.
+var ubuntuFamily = []string{"ubuntu"}
+
+// IsUbuntuBased reports whether the distribution is Ubuntu or derives from
+// it.
+func (d Distro) IsUbuntuBased() bool {
+	return d.isOrDerivesFrom(ubuntuFamily)
+}
+
 // fedoraID is the os-release ID of Fedora Linux.
 const fedoraID = "fedora"
 

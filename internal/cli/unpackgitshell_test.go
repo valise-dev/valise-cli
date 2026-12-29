@@ -142,7 +142,7 @@ func TestUnpackGitShell(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("exit code = %d; stdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
 	}
-	if want := []string{sudoTrueNoPrompt, usermodNoTTY, sudoDrop}; !slices.Equal(runner.ran, want) {
+	if want := []string{sudoTrueNoEnv, usermodNoTTY, sudoDrop}; !slices.Equal(runner.ran, want) {
 		t.Errorf("ran:\n%s\nwant:\n%s", strings.Join(runner.ran, "\n"), strings.Join(want, "\n"))
 	}
 	assertContains(t, "stdout", r.stdout,
@@ -181,7 +181,7 @@ func TestUnpackShellNotListedAfterInstall(t *testing.T) {
 	if r.code != ExitError {
 		t.Fatalf("exit code = %d; stdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
 	}
-	want := []string{sudoTrueNoPrompt, "/usr/bin/sudo -n /usr/bin/apt-get install -y --no-remove --no-install-recommends zsh", sudoDrop}
+	want := []string{sudoTrueNoPrompt, "/usr/bin/sudo -n DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y --no-remove --no-install-recommends zsh", sudoDrop}
 	if !slices.Equal(runner.ran, want) {
 		t.Errorf("ran:\n%s\nwant:\n%s", strings.Join(runner.ran, "\n"), strings.Join(want, "\n"))
 	}

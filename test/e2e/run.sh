@@ -151,6 +151,11 @@ expect_line() {
 	grep -qF -- "$1" "$output" || problems+=("no line with: $1")
 }
 
+# expect_exact checks that a line of the output is exactly the text.
+expect_exact() {
+	grep -qxF -- "$1" "$output" || problems+=("no line that is: $1")
+}
+
 # expect_absent checks that no line of the output contains the fixed text
 # $1; $2 names it in the failure, so that a secret is never printed.
 expect_absent() {
@@ -718,6 +723,222 @@ detect_suite() {
 	run_env=()
 }
 
+# locale_suite generates the locale of [env_vars] LANG as a fresh user,
+# loc, who may run sudo without a password: check warns before, plan
+# shows the locale step (apt: the package locales and /etc/locale.gen;
+# pacman: /etc/locale.gen; dnf: glibc-langpack-en), unpack --yes
+# generates it without debconf noise, a new login shell sets it without
+# the "Cannot set LC_CTYPE" warning, and a second unpack changes nothing.
+# Then a locale the system lists without its codeset (vi_VN.UTF-8; en_AG.UTF-8
+# on Arch, whose image has no definition of vi_VN) is generated too, the
+# locales locale-gen would remove are kept or warned about (apt, pacman; see
+# locale_kept_suite), and the ones the system does not support are only a
+# warning.
+locale_suite() {
+	local user=loc
+	local home=/home/$user
+	local manifest=$MANIFESTS/locale.toml
+	docker exec "$container" sh -eu -c '
+		useradd --create-home --shell /bin/bash "$1"
+		printf "%s ALL=(ALL) NOPASSWD: ALL\n" "$1" >/etc/sudoers.d/valise-e2e-loc
+		chmod 0440 /etc/sudoers.d/valise-e2e-loc
+		visudo -cq
+	' sh "$user" || problems+=("cannot create $user")
+	run_env=(--env HOME="$home" --env SHELL=/bin/bash)
+	in_home() {
+		code=0
+		docker exec --interactive "${run_env[@]}" --user "$user" --workdir "$home" \
+			"$container" valise "$@" </dev/null >"$output" 2>&1 || code=$?
+	}
+	user_sh() {
+		docker exec --user "$user" --env HOME="$home" "$container" bash -c "$1" >"$output" 2>&1 ||
+			problems+=("script failed: $1")
+	}
+
+	start "check: warns that the locale of LANG is missing"
+	in_home check -f "$manifest"
+	expect_code 0
+	expect_line "warning: env_vars.LANG: the locale en_US.UTF-8 is not available on this machine"
+	expect_absent "C.UTF-8 is not available" "a warning about C.UTF-8"
+	finish
+
+	start "plan: shows the locale step"
+	in_home plan -f "$manifest"
+	expect_code 0
+	expect_line "Locales (sudo):"
+	case $family in
+	apt)
+		expect_line "--no-install-recommends locales"
+		expect_line "  en_US.UTF-8, for LANG: enabled in /etc/locale.gen after the package locales is installed, then generated with locale-gen"
+		expect_line "  sudo mv -f -T -- /etc/locale.gen.valise-new /etc/locale.gen"
+		expect_line "  sudo locale-gen"
+		;;
+	pacman)
+		expect_line '  en_US.UTF-8, for LANG: enabled in /etc/locale.gen ("en_US.UTF-8 UTF-8"), then generated with locale-gen'
+		expect_line "  sudo install -m 0644 -o 0 -g 0 /dev/stdin /etc/locale.gen.valise-new"
+		expect_line "  sudo locale-gen"
+		;;
+	dnf)
+		expect_line "--setopt=install_weak_deps=False -- glibc-langpack-en"
+		expect_line "  en_US.UTF-8, for LANG: installed by glibc-langpack-en, with the packages"
+		expect_absent "locale-gen" "a locale-gen step"
+		;;
+	esac
+	expect_absent "C.UTF-8, for" "a step for C.UTF-8"
+	finish
+
+	start "unpack --yes: generates the locale"
+	in_home unpack --yes -f "$manifest"
+	expect_code 0
+	expect_line "Plan applied."
+	expect_absent "debconf: unable to initialize frontend" "debconf front end noise"
+	case $family in
+	apt)
+		expect_line "==> sudo -n DEBIAN_FRONTEND=noninteractive apt-get install"
+		expect_line "==> sudo -n locale-gen"
+		;;
+	pacman) expect_line "==> sudo -n locale-gen" ;;
+	esac
+	finish
+
+	start "login shell: the locale is set, without a warning"
+	user_sh "locale -a; bash -ilc locale 2>&1"
+	expect_line "en_US.utf8"
+	expect_line "LANG=en_US.UTF-8"
+	expect_line "LC_COLLATE=C.UTF-8"
+	expect_absent "Cannot set" "a locale warning"
+	if [[ $family != dnf ]]; then
+		docker exec "$container" sh -c 'stat -c "%a %u %g" /etc/locale.gen; grep -E "^en_US.UTF-8 UTF-8 *\$" /etc/locale.gen;
+			ls /etc/locale.gen.valise-backup-* >/dev/null && echo backup-kept; test -e /etc/locale.gen.valise-new || echo no-temp' \
+			>"$output" 2>&1 || problems+=("cannot read /etc/locale.gen")
+		expect_line "644 0 0"
+		expect_line "en_US.UTF-8 UTF-8"
+		expect_line "backup-kept"
+		expect_line "no-temp"
+	fi
+	finish
+
+	start "unpack again: nothing to change; check has no warning"
+	in_home unpack --yes -f "$manifest"
+	expect_code 0
+	expect_line "Nothing was changed."
+	expect_absent "Locales (sudo)" "a locale step"
+	in_home check -f "$manifest"
+	expect_code 0
+	expect_absent "is not available on this machine" "a locale warning"
+	finish
+
+	local locale=vi_VN.UTF-8
+	manifest=$MANIFESTS/locale-codeset.toml
+	if [[ $family == pacman ]]; then
+		expect_unsupported "$manifest" "$locale"
+		locale=en_AG.UTF-8
+		manifest=$MANIFESTS/locale-codeset-arch.toml
+	fi
+
+	start "unpack --yes: generates $locale, listed without its codeset"
+	in_home unpack --yes -f "$manifest"
+	expect_code 0
+	expect_line "  $locale, for LANG: "
+	expect_line "Plan applied."
+	expect_absent "warning: env_vars" "a locale warning"
+	if [[ $family == dnf ]]; then
+		expect_line "  $locale, for LANG: installed by glibc-langpack-vi, with the packages"
+	else
+		expect_line "enabled in /etc/locale.gen (\"${locale%.UTF-8} UTF-8\"), then generated with locale-gen"
+		expect_exact "==> sudo -n locale-gen"
+	fi
+	finish
+
+	start "$locale: programs get UTF-8, without a warning"
+	user_sh "LC_ALL=$locale locale charmap; bash -ilc locale"
+	expect_exact "UTF-8"
+	expect_line "LANG=$locale"
+	expect_absent "Cannot set" "a locale warning"
+	expect_absent "cannot change locale" "a locale warning of bash"
+	finish
+
+	start "unpack again: nothing to change for $locale"
+	in_home unpack --yes -f "$manifest"
+	expect_code 0
+	expect_line "Nothing was changed."
+	expect_absent "Locales (sudo)" "a locale step"
+	expect_absent "warning:" "a warning"
+	finish
+
+	[[ $family == dnf ]] || locale_kept_suite
+	expect_unsupported "$MANIFESTS/locale-unsupported.toml" en_XX.UTF-8
+	run_env=()
+}
+
+# locale_kept_suite checks that generating a locale does not break the
+# others, on a machine with three made with localedef and not enabled in
+# /etc/locale.gen, which locale-gen removes: en_GB, named by LC_TIME, is
+# enabled and still works; en_CA is only a warning; en_IE is in a directory,
+# which only the locale-gen of Ubuntu removes. The locales enabled before
+# are in no warning. Only locale_suite calls it, for its in_home and
+# user_sh.
+locale_kept_suite() {
+	local manifest=$MANIFESTS/locale-kept.toml
+	local removed=en_CA.utf8 id
+	id=$(docker exec "$container" sh -c '. /etc/os-release && echo "$ID"')
+	[[ $id != ubuntu ]] || removed="en_CA.utf8, en_IE.utf8"
+
+	start "unpack --yes: keeps the locale of LC_TIME that locale-gen would remove"
+	docker exec "$container" sh -eu -c '
+		localedef -i en_GB -f UTF-8 en_GB.UTF-8
+		localedef -i en_CA -f UTF-8 en_CA.UTF-8
+		localedef --no-archive -i en_IE -f UTF-8 /usr/lib/locale/en_IE.utf8
+	' >"$output" 2>&1 || problems+=("cannot make the locales with localedef")
+	in_home unpack --yes -f "$manifest"
+	expect_code 0
+	expect_exact '  en_NZ.UTF-8, for LANG: enabled in /etc/locale.gen ("en_NZ.UTF-8 UTF-8"), then generated with locale-gen'
+	expect_exact '  en_GB.UTF-8, for LC_TIME: available, but locale-gen would remove it: enabled in /etc/locale.gen too ("en_GB.UTF-8 UTF-8")'
+	expect_exact "warning: env_vars: locale-gen removes these locales of this machine unless /etc/locale.gen enables them: $removed"
+	expect_absent "does not have it" "a warning about a locale that is missing"
+	expect_line "Plan applied."
+	finish
+
+	start "both locales work; the one not named is gone"
+	user_sh "locale -a; LC_ALL=en_GB.UTF-8 locale charmap; bash -ilc locale 2>&1"
+	expect_exact "en_US.utf8"
+	expect_exact "en_NZ.utf8"
+	expect_exact "en_GB.utf8"
+	expect_exact "UTF-8"
+	expect_line "LC_TIME=en_GB.UTF-8"
+	expect_absent "Cannot set" "a locale warning"
+	expect_absent "en_CA" "en_CA, which locale-gen removes"
+	if [[ $id == ubuntu ]]; then
+		expect_absent "en_IE" "en_IE, whose directory locale-gen removes"
+	else
+		expect_exact "en_IE.utf8"
+	fi
+	finish
+
+	start "unpack again: nothing to change, no locale warning"
+	in_home unpack --yes -f "$manifest"
+	expect_code 0
+	expect_line "Nothing was changed."
+	expect_absent "Locales (sudo)" "a locale step"
+	expect_absent "warning:" "a warning"
+	finish
+}
+
+# expect_unsupported checks that unpack only warns about the locale $2 of
+# LANG in the manifest $1, which the system does not support, and runs
+# nothing as root for it. Only locale_suite calls it, for its in_home.
+expect_unsupported() {
+	start "unpack --yes: $2 is not supported, only a warning"
+	in_home unpack --yes -f "$1"
+	expect_code 0
+	expect_line "warning: env_vars.LANG: the locale $2 is not "
+	expect_line "Plan applied."
+	expect_absent "Locales (sudo)" "a locale step"
+	expect_absent "==> sudo" "a step run as root"
+	expect_absent "locale-gen" "a run of locale-gen"
+	finish
+}
+
 distro_suite() {
 	local happy=$MANIFESTS/happy.toml
 
@@ -808,6 +1029,7 @@ distro_suite() {
 	gitshell_suite
 	dotfiles_suite
 	detect_suite
+	locale_suite
 
 	start "unpack: hooks-only file runs its hook as the user"
 	run_as "$E2E_USER" unpack --allow-hooks -f "$MANIFESTS/hooks-only.toml"

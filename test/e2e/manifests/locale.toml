@@ -1,0 +1,9 @@
+# A locale the stock image does not have: unpack generates it (locales and
+# /etc/locale.gen with apt and pacman, glibc-langpack-en with dnf). C.UTF-8
+# is built in and needs nothing.
+[valise]
+schema = 1
+
+[env_vars]
+LANG = "en_US.UTF-8"
+LC_COLLATE = "C.UTF-8"

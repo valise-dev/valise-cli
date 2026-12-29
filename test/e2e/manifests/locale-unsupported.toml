@@ -1,0 +1,6 @@
+# A locale name no system supports: unpack only warns.
+[valise]
+schema = 1
+
+[env_vars]
+LANG = "en_XX.UTF-8"
