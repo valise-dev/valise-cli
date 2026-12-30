@@ -235,8 +235,12 @@ func TestRiskyReason(t *testing.T) {
 		"language runtime": {
 			"NODE_OPTIONS", "PYTHONPATH", "PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "GOFLAGS",
 			"GCONV_PATH", "PYTHONWARNINGS", "PYTHONUSERBASE", "NODE_REPL_EXTERNAL_MODULE", "LUA_INIT", "RUSTC_WRAPPER",
+			"RUSTC", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER", "LUA_INIT_5_4", "LUA_PATH", "LUA_CPATH", "LUA_PATH_5_4", "LUA_CPATH_5_4",
 		},
-		"locale data": {"LOCPATH", "locpath", "NLSPATH", "PATH_LOCALE"},
+		"uses OpenSSL":        {"OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES"},
+		"their configuration": {"XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_DATA_DIRS"},
+		"Homebrew":            {"HOMEBREW_BOTTLE_DOMAIN", "HOMEBREW_API_DOMAIN", "HOMEBREW_CORE_GIT_REMOTE"},
+		"locale data":         {"LOCPATH", "locpath", "NLSPATH", "PATH_LOCALE"},
 		"for git, ssh or sudo": {
 			"GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_AUTH_SOCK", "SUDO_ASKPASS",
 			"GIT_EXTERNAL_DIFF", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
@@ -251,6 +255,8 @@ func TestRiskyReason(t *testing.T) {
 			"GOPROXY", "GOSUMDB", "GONOSUMDB", "GONOSUMCHECK", "GOINSECURE", "GOTOOLCHAIN",
 			"NPM_CONFIG_REGISTRY", "npm_config_registry", "NPM_CONFIG_PREFIX",
 			"PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_TRUSTED_HOST", "PIP_CONFIG_FILE", "UV_INDEX_URL",
+			"UV_INDEX", "UV_DEFAULT_INDEX", "UV_EXTRA_INDEX_URL", "UV_INSECURE_HOST", "UV_CONFIG_FILE",
+			"UV_FIND_LINKS", "PIP_FIND_LINKS", "UV_PYTHON_INSTALL_MIRROR",
 		},
 	}
 	for want, names := range groups {
@@ -260,7 +266,7 @@ func TestRiskyReason(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"EDITOR", "VISUAL", "PAGER", "MANPAGER", "LANG", "GOPATH", "GOPRIVATE", "JAVA_HOME", "API_KEYX", "NO_PROXY", "PATHS", "PROMPTS", "MISE", "XMISE_DATA_DIR"} {
+	for _, name := range []string{"EDITOR", "VISUAL", "PAGER", "MANPAGER", "LANG", "GOPATH", "GOPRIVATE", "JAVA_HOME", "API_KEYX", "NO_PROXY", "PATHS", "PROMPTS", "MISE", "XMISE_DATA_DIR", "XDG_CACHE_HOME", "HOMEBREW", "LUA", "PIPX_HOME", "CARGO_HOME"} {
 		if r := userconf.RiskyReason(name); r != "" {
 			t.Errorf("RiskyReason(%s) = %q, want none", name, r)
 		}

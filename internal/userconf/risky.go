@@ -42,8 +42,23 @@ var riskyGroups = []riskyGroup{
 		names: []string{
 			"NODE_OPTIONS", "NODE_PATH", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PERL5OPT", "PERL5LIB", "PERLLIB",
 			"RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "GOFLAGS",
-			"GCONV_PATH", "PYTHONWARNINGS", "PYTHONUSERBASE", "NODE_REPL_EXTERNAL_MODULE", "LUA_INIT", "RUSTC_WRAPPER",
+			"GCONV_PATH", "PYTHONWARNINGS", "PYTHONUSERBASE", "NODE_REPL_EXTERNAL_MODULE", "RUSTC_WRAPPER",
+			"RUSTC", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER",
 		},
+		// Lua also reads them with its version, such as LUA_PATH_5_4.
+		prefixes: []string{"LUA_INIT", "LUA_PATH", "LUA_CPATH"},
+	},
+	{
+		reason: "loads code or options into every program that uses OpenSSL",
+		names:  []string{"OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES"},
+	},
+	{
+		reason: "changes where programs such as git, fish and mise read their configuration and data",
+		names:  []string{"XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_DATA_DIRS"},
+	},
+	{
+		reason:   "changes where Homebrew downloads from, or how it runs and verifies downloads",
+		prefixes: []string{"HOMEBREW_"},
 	},
 	{
 		reason: "changes where every program loads its locale data or messages from",
@@ -78,9 +93,9 @@ var riskyGroups = []riskyGroup{
 		reason: "changes where packages and modules are downloaded from, or how they are verified",
 		names: []string{
 			"GOPROXY", "GOSUMDB", "GONOSUMDB", "GONOSUMCHECK", "GOINSECURE", "GOTOOLCHAIN",
-			"PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_TRUSTED_HOST", "PIP_CONFIG_FILE", "UV_INDEX_URL",
 		},
-		prefixes: []string{"NPM_CONFIG_"},
+		// pip and uv read every option from a variable with their prefix.
+		prefixes: []string{"NPM_CONFIG_", "PIP_", "UV_"},
 	},
 }
 
