@@ -5,6 +5,8 @@ name: Release
 # CONTRIBUTING.md.
 #
 # - push of a tag vX.Y.Z: creates the release (notes from CHANGELOG.md).
+# - push of a tag vX.Y.Z-beta.N: the same, marked as a pre-release and never
+#   the latest release.
 # - workflow_dispatch from main with an existing tag: builds the archives of
 #   that tag again and adds them to its release (for tags released before
 #   this workflow existed, such as v0.1.0). Assets already attached are only
@@ -69,8 +71,8 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Tag must look like v1.2.3"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$ ]]; then
+            echo "::error::Tag must look like v1.2.3 or v1.2.3-beta.1"
             exit 1
           fi
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$GITHUB_REF" != "refs/heads/main" ]]; then
@@ -161,7 +163,8 @@ jobs:
           fi
           git worktree add --detach "$src" "$COMMIT"
 
-          # Release notes: the "## [X.Y.Z]" section of CHANGELOG.md at the tag.
+          # Release notes: the "## [X.Y.Z]" section of CHANGELOG.md at the tag
+          # ("## [X.Y.Z-beta.N]" for a beta).
           awk -v v="${TAG#v}" '
             /^## \[/ { if (found) exit; if (index($0, "## [" v "]") == 1) { found = 1; next } }
             /^\[[^]]+\]: / { if (found) exit }
@@ -173,7 +176,8 @@ jobs:
           fi
 
           # Only the highest version becomes the latest release, so that
-          # rebuilding an older tag does not take its place.
+          # rebuilding an older tag does not take its place. Betas are left
+          # out of the list, so a beta is never the latest.
           highest="$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
           if [[ "$TAG" == "$highest" ]]; then latest=true; else latest=false; fi
           echo "VALISE_RELEASE_LATEST=$latest" >> "$GITHUB_ENV"
