@@ -1,5 +1,12 @@
 # valise-cli
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/svg/valise-logo-dark.svg">
+    <img src="assets/logo/svg/valise-logo.svg" alt="valise-cli" width="420">
+  </picture>
+</p>
+
 > **Pack your dev environment. Unpack it anywhere.**
 
 `valise-cli` is an environment setup CLI. It captures, recreates and checks development or server environments from a single `valise.toml` file. The command you type is `valise`.
