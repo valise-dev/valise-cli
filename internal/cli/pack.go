@@ -311,7 +311,7 @@ func runPack(path string, opts packOptions, deps dependencies, stdout, stderr io
 	out, errOut := &lineWriter{w: stdout}, &lineWriter{w: stderr}
 	// With nothing captured there is nothing to check: the plain-text
 	// question is asked, as without a terminal.
-	if useChecklist(opts, toStdout, deps) && !result.Empty() {
+	if useChecklist(opts.yes, opts.noTUI, toStdout, deps) && !result.Empty() {
 		printPackContext(out, errOut, p, result, serviceErrs, services, opts.redact)
 		return reviewAndWrite(path, packedMachine{catalog: c, target: target, result: result}, opts, deps, out, errOut)
 	}
@@ -398,14 +398,14 @@ type toolOption struct {
 }
 
 // errReviewCancelled is returned by a packReviewer when the person
-// cancels the review: nothing is written, and pack still exits 0.
+// cancels the review: nothing is written, and pack and init still exit 0.
 var errReviewCancelled = errors.New("review cancelled")
 
-// useChecklist reports whether pack reviews with the interactive
+// useChecklist reports whether pack and init ask with the interactive
 // checklist of deps.reviewer rather than with plain text: only on a
 // terminal, and never with --yes, --stdout (or -f -) or --no-tui.
-func useChecklist(opts packOptions, toStdout bool, deps dependencies) bool {
-	return deps.reviewer != nil && !opts.yes && !toStdout && !opts.noTUI
+func useChecklist(yes, noTUI, toStdout bool, deps dependencies) bool {
+	return deps.reviewer != nil && !yes && !toStdout && !noTUI
 }
 
 // packedMachine is what pack captured from a machine, with what it needs

@@ -9,10 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `valise init --env=node,python` (or `valise --env=...`) writes a first
-  `valise.toml` with the tools the environment packages recommend. It
-  installs nothing, asks before writing (`--yes` skips it) and never
-  replaces a file without `--force`. See [docs/init.md](docs/init.md).
+- `valise init` creates a first `valise.toml`: it asks what you work with
+  (Node.js, Python, Go) and which tools to write, or offers the whole
+  catalog. `--env=node,python` (or `valise --env=...`) skips the first
+  question, and `--yes` writes the recommended tools without asking. It
+  installs nothing and never replaces a file without `--force`. See
+  [docs/init.md](docs/init.md).
 
 ## [0.7.0-beta.2] - 2026-12-29
 

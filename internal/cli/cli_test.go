@@ -342,7 +342,7 @@ func TestCheckReadErrors(t *testing.T) {
 			t.Parallel()
 			want := "valise: cannot read " + tt.path + ": " + readReason(t, tt.path) + "\n"
 			if tt.wantHint {
-				want += "hint: run 'valise pack' or 'valise init --env=<id>' to create one\n"
+				want += "hint: run 'valise pack' or 'valise init' to create one\n"
 			}
 
 			r := run(t, "check", "-f", tt.path)
@@ -408,7 +408,7 @@ func TestCheckEscapesControlCharacters(t *testing.T) {
 			wantStderr := lines(tt.wantStderr, shown)
 			if tt.content == "" {
 				wantStderr = "valise: cannot read " + shown + ": " + readReason(t, path) + "\n" +
-					"hint: run 'valise pack' or 'valise init --env=<id>' to create one\n"
+					"hint: run 'valise pack' or 'valise init' to create one\n"
 			}
 
 			r := run(t, "check", "-f", path)

@@ -6,6 +6,7 @@ package starter
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/valise-dev/valise-cli/internal/catalog"
 	"github.com/valise-dev/valise-cli/internal/manifest"
@@ -82,6 +83,32 @@ func Choices(c *catalog.Catalog, envIDs []string) ([]Choice, error) {
 		}
 	}
 	return choices, nil
+}
+
+// AllChoices returns every tool of the catalog, grouped by category, for a
+// file that starts from no environment package: the base tools first, the
+// only defaults, then the rest sorted by category and id.
+func AllChoices(c *catalog.Catalog) []Choice {
+	var base, rest []Choice
+	for _, id := range c.ToolIDs() {
+		t, _ := c.Tool(id)
+		if slices.Contains(baseTools, id) {
+			base = append(base, Choice{ID: id, Group: baseGroup, Default: true})
+		} else {
+			rest = append(rest, Choice{ID: id, Group: categoryName(t.Category)})
+		}
+	}
+	slices.SortStableFunc(rest, func(a, b Choice) int { return strings.Compare(a.Group, b.Group) })
+	return append(base, rest...)
+}
+
+// categoryName is the category as the name of a group: "Web server".
+func categoryName(category catalog.Category) string {
+	name := strings.ReplaceAll(string(category), "-", " ")
+	if name == "" {
+		return name
+	}
+	return strings.ToUpper(name[:1]) + name[1:]
 }
 
 // Manifest returns the manifest with the tools toolIDs, each with the

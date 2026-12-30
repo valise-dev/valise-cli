@@ -90,3 +90,22 @@ func TestManifest(t *testing.T) {
 		t.Errorf("envs = %v, want none", m.Envs)
 	}
 }
+
+func TestAllChoices(t *testing.T) {
+	t.Parallel()
+	c := testCatalog()
+	for id, category := range map[string]catalog.Category{"node": "runtime", "python": "runtime", "redis": "database"} {
+		tool := c.Tools[id]
+		tool.Category = category
+		c.Tools[id] = tool
+	}
+	want := []Choice{
+		{ID: "git", Group: "Base", Default: true},
+		{ID: "redis", Group: "Database"},
+		{ID: "node", Group: "Runtime"},
+		{ID: "python", Group: "Runtime"},
+	}
+	if got := AllChoices(c); !slices.Equal(got, want) {
+		t.Errorf("AllChoices() = %+v, want %+v", got, want)
+	}
+}

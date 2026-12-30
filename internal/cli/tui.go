@@ -1,7 +1,7 @@
 package cli
 
 // This file is the terminal shell of the interactive checklist of valise
-// pack: raw mode, keys and drawing, around the state machine of
+// pack and init: raw mode, keys and drawing, around the state machine of
 // checklist.go. It uses golang.org/x/term only, on purpose: no terminal
 // library that runs programs from PATH or does work when valise starts.
 
@@ -44,8 +44,8 @@ const (
 //
 // Once it has asked a question, a goroutine of its own reads in until the
 // process ends: nothing else in the process may read in after that, and
-// any later question must go through the reviewer. pack asks nothing else
-// once the review starts.
+// any later question must go through the reviewer. pack and init ask nothing
+// else once the first question is asked.
 type terminalReviewer struct {
 	in  io.Reader
 	out io.Writer

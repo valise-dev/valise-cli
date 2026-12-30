@@ -51,7 +51,7 @@ development or server environments from a single valise.toml file.`,
 			if cmd.Flags().Changed("env") {
 				return runInit(global.file, shortcut, deps, cmd.OutOrStdout(), cmd.ErrOrStderr())
 			}
-			for _, name := range []string{"yes", "force"} {
+			for _, name := range []string{"yes", "force", "no-tui"} {
 				if cmd.Flags().Changed(name) {
 					return usageError(cmd, fmt.Errorf("--%s needs --env or a command", name))
 				}
@@ -67,6 +67,7 @@ development or server environments from a single valise.toml file.`,
 	root.Flags().StringSliceVar(&shortcut.envs, "env", nil, "shortcut for 'valise init --env': start from environment packages (e.g. node,python)")
 	root.Flags().BoolVar(&shortcut.yes, "yes", false, "with --env, write the file without asking for confirmation")
 	root.Flags().BoolVar(&shortcut.force, "force", false, "with --env, overwrite the file if it exists")
+	root.Flags().BoolVar(&shortcut.noTUI, "no-tui", false, "with --env, ask with plain text instead of the interactive checklist")
 
 	root.AddGroup(
 		&cobra.Group{ID: groupCore, Title: "Core Commands:"},

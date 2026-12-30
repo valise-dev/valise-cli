@@ -236,7 +236,7 @@ func TestFileFlag(t *testing.T) {
 
 func TestRootFlagsNeedEnv(t *testing.T) {
 	t.Parallel()
-	for _, flag := range []string{"--yes", "--force"} {
+	for _, flag := range []string{"--yes", "--force", "--no-tui"} {
 		r := runWith(t, initDeps(), flag)
 		if r.code != ExitError {
 			t.Errorf("%s: exit code = %d, want 1", flag, r.code)
