@@ -88,7 +88,8 @@ dependencies) and writes the ones the tool catalog knows as [tools]. It
 only reads, without network and without sudo: apt-mark showmanual and
 dpkg-query with apt; dnf -C repoquery --userinstalled with dnf; pacman -Qe
 with pacman; brew leaves --installed-on-request and brew list with
-Homebrew. apt-mark, dpkg-query, dnf, pacman and systemctl are taken only
+Homebrew (brew may download its formula index when it has none cached).
+apt-mark, dpkg-query, dnf, pacman and systemctl are taken only
 from /usr/sbin, /usr/bin, /sbin and /bin, never from PATH.
 
 A package maps back to its tool also when the distribution names it

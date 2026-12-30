@@ -126,7 +126,7 @@ func (b BrewServices) Service(name string) (machinecheck.ServiceState, error) {
 		return machinecheck.ServiceState{Detail: "not installed"}, nil
 	}
 	if err != nil {
-		return machinecheck.ServiceState{}, fmt.Errorf("brew services info %s: %w", name, describe(err))
+		return machinecheck.ServiceState{}, fmt.Errorf("brew services info %s: %w", name, describeBrew(err))
 	}
 	var infos []brewServiceInfo
 	if err := json.Unmarshal(out, &infos); err != nil {

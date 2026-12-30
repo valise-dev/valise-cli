@@ -174,6 +174,9 @@ func TestBrewInstalledNotInstalled(t *testing.T) {
 		{"silent error", reply{exit: true}},
 		{"no such keg", reply{exit: true, stderr: "Error: No such keg: /opt/homebrew/Cellar/nope\n"}},
 		{"unknown formula", reply{exit: true, stderr: "Error: No available formula with the name \"nope\".\n"}},
+		// An empty Homebrew cache: brew downloads its index first.
+		{"index downloaded", reply{exit: true, stderr: "==> Downloading Homebrew API data\n✔︎ JSON API packages.arm64_tahoe.jws.json\n"}},
+		{"index downloaded and no such keg", reply{exit: true, stderr: "==> Downloading Homebrew API data\n✔︎ JSON API packages.arm64_tahoe.jws.json\nError: No such keg: /opt/homebrew/Cellar/nope\n"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -198,6 +201,12 @@ func TestBrewInstalledFails(t *testing.T) {
 		{"other brew error", []plan.Query{{Name: "git"}},
 			map[string]reply{brewListCmd + " git": {exit: true, stderr: "Error: Permission denied @ rb_sysopen\n"}},
 			"<nil>: Error: Permission denied @ rb_sysopen"},
+		{"index downloaded and another error", []plan.Query{{Name: "git"}},
+			map[string]reply{brewListCmd + " git": {exit: true, stderr: "==> Downloading Homebrew API data\n✔︎ JSON API packages.arm64_tahoe.jws.json\nError: Permission denied @ rb_sysopen\n"}},
+			"<nil>: Error: Permission denied @ rb_sysopen"},
+		{"index download failed", []plan.Query{{Name: "git"}},
+			map[string]reply{brewListCmd + " git": {exit: true, stderr: "==> Downloading Homebrew API data\n✘ JSON API packages.arm64_tahoe.jws.json\n"}},
+			"<nil>: ✘ JSON API packages.arm64_tahoe.jws.json"},
 		{"not installed and another error", []plan.Query{{Name: "git"}, {Name: "nope"}},
 			map[string]reply{brewListCmd + " git nope": {exit: true, stderr: "Error: No such keg: /x/nope\nError: Permission denied\n"}},
 			"<nil>: Error: No such keg: /x/nope"},
@@ -220,6 +229,23 @@ func TestBrewInstalledFails(t *testing.T) {
 				t.Errorf("error = %v, want %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// TestBrewInstalledKilled checks that a brew killed while it downloads its
+// index does not count as an answer.
+func TestBrewInstalledKilled(t *testing.T) {
+	t.Parallel()
+	_, err := exec.Command("sh", "-c", "kill -9 $$").Output()
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		t.Fatalf("error = %v, want an *exec.ExitError", err)
+	}
+	exitErr.Stderr = []byte("==> Downloading Homebrew API data\n")
+	r := fakeRunner{replies: map[string]reply{brewListCmd + " git": {err: exitErr}}}
+	got, err := Brew{Runner: r, Path: brewPath}.Installed([]plan.Query{{Name: "git"}})
+	if err == nil {
+		t.Errorf("Installed = %v and no error, want an error", got)
 	}
 }
 
@@ -326,6 +352,8 @@ func TestBrewServicesService(t *testing.T) {
 		{"formula not installed", reply{exit: true, stderr: "Error: No available formula with the name \"postgresql@16\".\n"},
 			machinecheck.ServiceState{Detail: "not installed"}, ""},
 		{"other failure", reply{exit: true, stderr: "Error: Permission denied\n"},
+			machinecheck.ServiceState{}, "brew services info postgresql@16: <nil>: Error: Permission denied"},
+		{"other failure after downloading the index", reply{exit: true, stderr: "==> Downloading Homebrew API data\nError: Permission denied\n"},
 			machinecheck.ServiceState{}, "brew services info postgresql@16: <nil>: Error: Permission denied"},
 		{"not JSON", reply{out: "postgresql@16 started"},
 			machinecheck.ServiceState{}, "unexpected output from brew services info: invalid character 'p' looking for beginning of value"},

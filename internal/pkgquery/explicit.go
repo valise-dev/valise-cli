@@ -241,7 +241,7 @@ func (b Brew) Explicit() ([]packing.Package, error) {
 	opts := platform.CommandOptions{Env: brewEnv, Timeout: brewInstalledTimeout}
 	leaves, err := b.Runner.OutputWith(opts, b.Path, "leaves", "--installed-on-request")
 	if err != nil {
-		return nil, fmt.Errorf("brew leaves: %w", describe(err))
+		return nil, fmt.Errorf("brew leaves: %w", describeBrew(err))
 	}
 	formulae, err := b.listAll(opts, "--formula")
 	if err != nil {
@@ -278,7 +278,7 @@ func (b Brew) Explicit() ([]packing.Package, error) {
 func (b Brew) listAll(opts platform.CommandOptions, kind string) (map[string]string, error) {
 	out, err := b.Runner.OutputWith(opts, b.Path, "list", "--versions", kind)
 	if err != nil {
-		return nil, fmt.Errorf("brew list %s: %w", kind, describe(err))
+		return nil, fmt.Errorf("brew list %s: %w", kind, describeBrew(err))
 	}
 	listed, err := parseBrewList(string(out))
 	if err != nil {
