@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The release archives and `checksums.txt` have a signed build provenance
+  attestation: `gh attestation verify` checks that this repository built
+  them. See the README.
+
 ## [0.7.0-beta.1] - 2026-12-29
 
 First public beta. Try it first in a virtual machine or a container.

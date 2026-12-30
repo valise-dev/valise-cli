@@ -1,8 +1,8 @@
 name: macOS
 
 # Unit tests and a Homebrew test (test/e2e/macos.sh) on Apple silicon.
-# macOS minutes cost ten times the Linux ones while the repository is
-# private, so it runs only on pull requests that touch code, and by hand.
+# It is slower than the Linux jobs, so it runs only on pull requests that
+# touch code, and by hand.
 # Do not make it a required check: a pull request that touches none of these
 # paths never reports it.
 on:
