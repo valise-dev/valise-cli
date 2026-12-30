@@ -46,6 +46,11 @@ var riskyGroups = []riskyGroup{
 		},
 	},
 	{
+		reason: "changes where every program loads its locale data or messages from",
+		// PATH_LOCALE is the LOCPATH of macOS and the BSDs.
+		names: []string{"LOCPATH", "NLSPATH", "PATH_LOCALE"},
+	},
+	{
 		reason: "runs a program for git, ssh or sudo, or reaches your ssh keys",
 		names: []string{
 			"GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_PROXY_COMMAND", "GIT_ASKPASS", "GIT_TEMPLATE_DIR",
