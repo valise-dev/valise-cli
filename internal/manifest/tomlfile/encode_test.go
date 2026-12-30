@@ -77,7 +77,7 @@ func TestEncodeErrors(t *testing.T) {
 	}{
 		{"nil", nil, nil, "no [valise] section"},
 		{"no valise", &manifest.Manifest{}, nil, "no [valise] section"},
-		{"other section", &manifest.Manifest{Valise: schema, Hooks: &manifest.Hooks{}}, nil, "only the [valise], [tools], [mise], [shell], [git], [folders], [env_vars]"},
+		{"other section", &manifest.Manifest{Valise: schema, Hooks: &manifest.Hooks{}}, nil, "only the [valise], [envs], [tools], [mise], [shell], [git], [folders], [env_vars]"},
 		{"env var name", &manifest.Manifest{Valise: schema, EnvVars: map[string]string{"a = 1\n[x]": "v"}}, nil, "invalid env_vars name"},
 		{"env var value with a newline", &manifest.Manifest{Valise: schema, EnvVars: map[string]string{"A": "x\n[hooks]"}}, nil, "control characters"},
 		{"folder with a newline", &manifest.Manifest{Valise: schema, Folders: map[string]string{"a": "~/a\n"}}, nil, "control characters"},
@@ -247,5 +247,21 @@ func TestEncodeEmptyMiseSkipped(t *testing.T) {
 		if err != nil || strings.Contains(string(got), "[mise]") {
 			t.Errorf("Encode = %q, %v; want no [mise]", got, err)
 		}
+	}
+}
+
+func TestEncodeEnvs(t *testing.T) {
+	t.Parallel()
+	const want = "[valise]\nschema = 1\n\n[envs]\ninclude = [\"node\", \"python\"]\n\n[tools]\n"
+	m, diags := Decode("valise.toml", []byte(want))
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	got, err := Encode(m, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Errorf("Encode() =\n%s\nwant\n%s", got, want)
 	}
 }

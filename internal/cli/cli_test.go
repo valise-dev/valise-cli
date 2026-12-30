@@ -136,13 +136,9 @@ func TestNotImplemented(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"init"}, "init is not implemented yet"},
-		{[]string{"init", "--env=node,python"}, "init is not implemented yet"},
 		{[]string{"add", "fake-tool"}, "add is not implemented yet"},
 		{[]string{"remove", "fake-tool"}, "remove is not implemented yet"},
 		{[]string{"diff"}, "diff is not implemented yet"},
-		{[]string{"--env", "node"}, "init is not implemented yet"},
-		{[]string{"--env=node,python"}, "init is not implemented yet"},
 	}
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
@@ -346,7 +342,7 @@ func TestCheckReadErrors(t *testing.T) {
 			t.Parallel()
 			want := "valise: cannot read " + tt.path + ": " + readReason(t, tt.path) + "\n"
 			if tt.wantHint {
-				want += "hint: run 'valise init' to create one\n"
+				want += "hint: run 'valise pack' or 'valise init --env=<id>' to create one\n"
 			}
 
 			r := run(t, "check", "-f", tt.path)
@@ -412,7 +408,7 @@ func TestCheckEscapesControlCharacters(t *testing.T) {
 			wantStderr := lines(tt.wantStderr, shown)
 			if tt.content == "" {
 				wantStderr = "valise: cannot read " + shown + ": " + readReason(t, path) + "\n" +
-					"hint: run 'valise init' to create one\n"
+					"hint: run 'valise pack' or 'valise init --env=<id>' to create one\n"
 			}
 
 			r := run(t, "check", "-f", path)

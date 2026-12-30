@@ -17,9 +17,8 @@ func newEnvsCommand(deps dependencies) *cobra.Command {
 		Long: `List the available environment packages.
 
 An environment package suggests the tools for one kind of project, in
-groups such as the runtime or the databases. Once 'valise init' is
-available, 'valise init --env=<id>' will start the wizard from its
-suggestions.
+groups such as the runtime or the databases. 'valise init --env=<id>'
+writes a valise.toml with the tools it recommends.
 
 envs lists every package of the built-in catalog, sorted by id.
 

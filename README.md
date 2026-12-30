@@ -75,6 +75,7 @@ It can also hold `[dotfiles]` (a repository or a folder to link or copy into you
 
 | Command | What it does |
 |---|---|
+| [`valise init`](docs/init.md) | Writes a first `valise.toml` with the tools recommended for Node.js, Python or Go |
 | [`valise pack`](docs/pack.md) | Scans this machine and writes `valise.toml` |
 | [`valise plan`](docs/plan.md) | Shows what `unpack` would do, without changing anything |
 | [`valise unpack`](docs/unpack.md) | Installs and configures what the file lists, after you confirm |
@@ -82,7 +83,7 @@ It can also hold `[dotfiles]` (a repository or a folder to link or copy into you
 | [`valise search`](docs/catalog.md#search-the-tool-catalog) | Searches the catalog of tools |
 | [`valise envs`](docs/catalog.md#list-environment-packages) | Lists the environment packages (`node`, `python`, `go`) |
 
-`init`, `add`, `remove` and `diff` are planned and not implemented yet. `valise <command> --help` explains each command, and the [documentation](docs/README.md) covers every detail.
+`add`, `remove` and `diff` are planned and not implemented yet. `valise <command> --help` explains each command, and the [documentation](docs/README.md) covers every detail.
 
 ## Safety
 
