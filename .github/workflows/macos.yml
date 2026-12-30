@@ -1,0 +1,60 @@
+name: macOS
+
+# Unit tests and a Homebrew test (test/e2e/macos.sh) on Apple silicon.
+# macOS minutes cost ten times the Linux ones while the repository is
+# private, so it runs only on pull requests that touch code, and by hand.
+# Do not make it a required check: a pull request that touches none of these
+# paths never reports it.
+on:
+  pull_request:
+    paths:
+      - "**.go"
+      - go.mod
+      - go.sum
+      - catalog/**
+      - Makefile
+      - mise.toml
+      - mise.lock
+      - test/e2e/macos.sh
+      - .github/workflows/macos.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS (arm64)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      # Install only what mise.lock pins, with its checksums.
+      MISE_LOCKED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Same mise version as ci.yml. sha256 is the checksum of the
+      # mise-v<version>-macos-arm64 binary (release SHASUMS256.txt).
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.11.10
+          sha256: 3f4ba9d21c6f2170048d0870fd98ab287e04730b76a6fc8e83964d59c80eb704
+          install_args: go
+
+      - name: Vet
+        run: make vet
+
+      - name: Test
+        run: make test-race
+
+      - name: Build
+        run: make build
+
+      - name: Homebrew test
+        run: test/e2e/macos.sh bin/valise
