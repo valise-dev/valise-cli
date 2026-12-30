@@ -521,7 +521,7 @@ Exit status: `0` the file was written or printed, or the confirmation declined o
 | Debian, Ubuntu and their derivatives (`ID` or `ID_LIKE` `debian`/`ubuntu`) | apt | Third-party apt repositories (NodeSource, PGDG, Docker, Microsoft, GitHub CLI); minor versions pinned |
 | Fedora (`ID=fedora`) | dnf (dnf5) | Fedora repositories only. Tested on Fedora 45 |
 | Arch Linux and derivatives (`ID=arch` or `ID_LIKE` `arch`, such as Manjaro) | pacman | Official repositories only (no AUR). Tested on Arch Linux |
-| macOS | Homebrew | |
+| macOS | Homebrew | Experimental. CI runs the unit tests and installs one formula on Apple silicon; Homebrew services and Intel Macs are not tested |
 
 Linux is supported natively and on WSL. A container running on a WSL2 host is not WSL: valise reports WSL only when the kernel names Microsoft and there is no container marker (`/.dockerenv`, `/run/.containerenv`, the `container` environment variable or `/run/systemd/container`; a value of `wsl` in the last two, which systemd writes on WSL, is not a container). RHEL, CentOS, Rocky Linux and AlmaLinux (dnf with other repositories), openSUSE (zypper) and Alpine (apk) are not supported. Neither are image-based systems, whose read-only image the package manager does not change: Fedora Atomic desktops (Silverblue, Kinoite and the other `*-atomic` editions), Fedora CoreOS and IoT, any system booted from ostree (`/run/ostree-booted`), and SteamOS. There, run valise in a toolbox or distrobox container.
 
