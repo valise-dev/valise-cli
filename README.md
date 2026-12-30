@@ -95,24 +95,38 @@ A `valise.toml` can install software and run commands on your machine: only appl
 
 ## Install
 
-Set the [version](https://github.com/valise-dev/valise-cli/releases), the system (`linux` or `darwin`) and the architecture (`amd64` or `arm64`), then download the archive, check it and install it. On macOS, use `shasum -a 256` instead of `sha256sum`:
+**1. Download.** Set the [version](https://github.com/valise-dev/valise-cli/releases), the system (`linux` or `darwin`) and the architecture (`amd64` or `arm64`):
 
 ```bash
 VERSION=0.7.0-beta.1
 OS=linux
 ARCH=amd64
 URL=https://github.com/valise-dev/valise-cli/releases/download/v$VERSION
-curl --proto '=https' -fLO "$URL/valise_${VERSION}_${OS}_${ARCH}.tar.gz" -O "$URL/checksums.txt" &&
-  sha256sum --check --ignore-missing checksums.txt &&
+curl --proto '=https' -fLO "$URL/valise_${VERSION}_${OS}_${ARCH}.tar.gz" -O "$URL/checksums.txt"
+```
+
+**2. Verify the origin** (recommended). `checksums.txt` is published in the same release as the archives: it detects a corrupted download, not a tampered release. From `v0.7.0-beta.2` on, each archive also has a signed [attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) that this repository built it for that version; older versions have none, so this check always fails for them. It needs the [GitHub CLI](https://cli.github.com/) 2.102 or later, with `gh auth login` done:
+
+```bash
+gh attestation verify "valise_${VERSION}_${OS}_${ARCH}.tar.gz" \
+  --repo valise-dev/valise-cli \
+  --signer-workflow valise-dev/valise-cli/.github/workflows/release.yml \
+  --source-ref "refs/tags/v$VERSION"
+```
+
+If it fails for a version that has an attestation, do not use the file.
+
+**3. Check the download and install it.** On macOS, use `shasum -a 256` instead of `sha256sum`:
+
+```bash
+sha256sum --check --ignore-missing checksums.txt &&
   tar -xzf "valise_${VERSION}_${OS}_${ARCH}.tar.gz" valise &&
   mkdir -p ~/.local/bin &&
   mv valise ~/.local/bin/ &&
   ~/.local/bin/valise --version
 ```
 
-The binaries are static and need no other runtime. The checksum line must print `OK` for the archive; if it does not, nothing is installed: do not use the file. `~/.local/bin` must be in your `PATH`.
-
-`checksums.txt` is published in the same release as the archives: it detects a corrupted download, not a tampered release. The binaries are not signed yet (see [Releasing](CONTRIBUTING.md#releasing)).
+The checksum line must print `OK` for the archive; if it does not, nothing is installed: do not use the file. `~/.local/bin` must be in your `PATH`. The binaries are static and need no other runtime.
 
 On macOS the binary is not signed or notarized. `curl` does not mark its downloads as quarantined, but if you downloaded the archive with a browser, Gatekeeper refuses to run it; after checking the checksum, remove the quarantine attribute:
 

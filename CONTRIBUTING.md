@@ -147,7 +147,8 @@ Versions follow [Semantic Versioning](https://semver.org/). The release archives
 
 4. The tag push starts the Release workflow:
    - job `verify` (read-only token) refuses a tag that is not `vX.Y.Z` or `vX.Y.Z-beta.N`, or not on `main`, and runs `make vet test-race vuln` at the tag. govulncheck also checks the Go toolchain, so rebuilding an older tag fails when a vulnerability published since then affects it: release a fixed version instead;
-   - job `release`, the only one with `contents: write` (the `GITHUB_TOKEN`, no other secrets), builds exactly the commit that `verify` checked (it stops if the tag was moved in between) and creates the GitHub release with the `## [X.Y.Z]` section of `CHANGELOG.md` as its notes. A tag without that section fails.
+   - job `release`, the only one with `contents: write` (the `GITHUB_TOKEN`, no other secrets), builds exactly the commit that `verify` checked (it stops if the tag was moved in between) and creates the GitHub release with the `## [X.Y.Z]` section of `CHANGELOG.md` as its notes. A tag without that section fails;
+   - job `attest` signs the attestation of the published files (see below).
 
 **Betas.** A beta follows the same steps with the version `X.Y.Z-beta.N` (`N` from 1): branch `chore/release-vX.Y.Z-beta.N`, section `## [X.Y.Z-beta.N] - YYYY-MM-DD` and tag `vX.Y.Z-beta.N`. GitHub shows it as a pre-release and it never becomes the latest release. No other suffix is accepted.
 
@@ -155,7 +156,9 @@ To build the archives of an existing tag again, or of a tag released before the 
 
 mise in the `release` job receives no GitHub token (`github_token: ""`): every tool comes from the URLs pinned in `mise.lock`, so the write token is only given to GoReleaser.
 
-**TODO: signing.** Today the archives can only be checked against `checksums.txt`, which is published in the same release: it detects a corrupted download, not a tampered release. GitHub artifact attestations need a public repository on the free plan. Once it is public, add signing to the release job (GitHub artifact attestations, or cosign keyless signing of `checksums.txt`) and document the verification in the README.
+**Attestations.** On a tag push, the `attest` job signs a [build provenance attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) for the archives and `checksums.txt` with `actions/attest`, from the digests the `release` job hands over. It uses no stored key: `id-token: write` gets a short-lived certificate for that run, and `attestations: write` stores the result in the repository. Only this job has those permissions, so no build step can get the certificate; it signs the digests it receives, so the attestation is as good as the `release` job. The README explains how users verify it. If the job fails, the release is already public: use **Re-run failed jobs**, which does not publish again. If the `release` job fails after uploading some files, delete those files from the release and then use **Re-run failed jobs**, or release a new version.
+
+A run by hand attests nothing, since the attestation would name `main` and not the tag. Do not use **replace_assets** on a version that has an attestation: if `main` has another version of Go or GoReleaser, or another GoReleaser configuration, the new archives differ and their verification fails. Releases up to `v0.7.0-beta.1` have no attestation.
 
 ## Security-sensitive areas
 

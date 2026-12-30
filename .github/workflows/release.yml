@@ -1,8 +1,8 @@
 name: Release
 
 # Builds the release archives with GoReleaser and attaches them, with
-# checksums.txt, to the GitHub release of a tag. See "Releasing" in
-# CONTRIBUTING.md.
+# checksums.txt, to the GitHub release of a tag, and signs a build
+# provenance attestation for them. See "Releasing" in CONTRIBUTING.md.
 #
 # - push of a tag vX.Y.Z: creates the release (notes from CHANGELOG.md).
 # - push of a tag vX.Y.Z-beta.N: the same, marked as a pre-release and never
@@ -128,6 +128,8 @@ jobs:
     permissions:
       # Create the release and upload its assets.
       contents: write
+    outputs:
+      checksums: ${{ steps.digests.outputs.checksums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -231,3 +233,46 @@ jobs:
           GORELEASER_CURRENT_TAG="$TAG" goreleaser release --clean \
             --config "$VALISE_GORELEASER_CONFIG" \
             --release-notes "$RUNNER_TEMP/release-notes.md"
+
+      # The digests of the published files, for the attest job.
+      - name: Digests of the release files
+        id: digests
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/src/dist"
+          {
+            echo "checksums<<EOF"
+            cat checksums.txt
+            sha256sum checksums.txt
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+  # Signed statement that this workflow built these exact files for this
+  # tag. GitHub stores it outside the release, so an asset replaced by a file
+  # that was not built here fails "gh attestation verify". It is a job of its
+  # own so that nothing that builds can get the signing certificate, and so
+  # that it can be run again without publishing twice. Only on a tag push:
+  # in a run by hand the attestation would name main instead of the tag.
+  attest:
+    name: attest
+    needs: release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # Get the short-lived certificate that signs the attestation.
+      id-token: write
+      # Store the attestation in the repository.
+      attestations: write
+    steps:
+      - name: Write the digests
+        env:
+          CHECKSUMS: ${{ needs.release.outputs.checksums }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$CHECKSUMS" > "$RUNNER_TEMP/subjects.txt"
+          cat "$RUNNER_TEMP/subjects.txt"
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/subjects.txt
