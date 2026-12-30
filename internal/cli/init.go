@@ -29,19 +29,28 @@ type initOptions struct {
 	yes bool
 	// force overwrites an existing file (--force).
 	force bool
+	// noTUI asks with plain text even on a terminal (--no-tui).
+	noTUI bool
 }
 
 func newInitCommand(global *globalOptions, deps dependencies) *cobra.Command {
 	var opts initOptions
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Create a valise.toml from environment packages",
-		Long: `Create a valise.toml from environment packages.
+		Short: "Create a valise.toml, choosing the tools on screen",
+		Long: `Create a valise.toml, choosing the tools on screen.
 
-init writes the tools that one or more environment packages recommend
-('valise envs' lists the packages), and git. It installs nothing: 'valise
+init asks what you work with, one or more environment packages ('valise
+envs' lists them), and then which of the tools they suggest to write,
+with the recommended ones and git already checked. Choosing no package
+offers the whole catalog. Space toggles a row, enter goes on and esc
+cancels. --env answers the first question. It installs nothing: 'valise
 plan' shows what the file would install, and 'valise unpack' installs it.
 To capture the tools this machine has already, use 'valise pack' instead.
+
+With --yes, --no-tui, -f - or when the input or the output is not a
+terminal, there is no checklist: --env is required and the recommended
+tools are written.
 
 Each tool is written with the default version of the catalog, "latest"
 or "system". A tool that the package manager of this machine does not
@@ -50,18 +59,19 @@ have, such as build-essential on Fedora, is left out and listed, since
 support or cannot detect, every tool is written. No service is enabled.
 The packages used are recorded in [envs].
 
-Before writing, init shows the tools and those the packages also suggest
-but it leaves out, then asks "Write <file>?", or "Replace <file>?" when
-the file exists. Without a terminal it needs --yes. An existing file is
-only replaced with --force; a symbolic link is never written through.
--f - prints the file instead of writing it.
+Before writing, init shows the tools and, without the checklist, those
+the packages also suggest but it leaves out, then asks "Write <file>?",
+or "Replace <file>?" when the file exists. Without a terminal it needs
+--yes. An existing file is only replaced with --force; a symbolic link
+is never written through. -f - prints the file instead of writing it.
 
 Exit status is 0 when the file was written or printed, or the
 confirmation declined, and 1 on any error, such as an unknown environment
 package or an existing file without --force.`,
-		Example: `  valise init --env=node
+		Example: `  valise init
+  valise init --env=node
   valise init --env=node,python -f team.toml
-  valise --env=node                 # the same as the first one
+  valise --env=node                 # the same as the one above
   valise init --env=go --yes        # in a script
   valise init --env=node -f -       # print it`,
 		GroupID: groupCore,
@@ -73,21 +83,39 @@ package or an existing file without --force.`,
 	cmd.Flags().StringSliceVar(&opts.envs, "env", nil, "environment packages to start from (e.g. node,python)")
 	cmd.Flags().BoolVar(&opts.yes, "yes", false, "write the file without asking for confirmation")
 	cmd.Flags().BoolVar(&opts.force, "force", false, "overwrite the file if it exists")
+	cmd.Flags().BoolVar(&opts.noTUI, "no-tui", false, "ask with plain text instead of the interactive checklist")
 	return cmd
 }
 
-// runInit creates a valise.toml at path, or prints it to stdout, with the
-// default tools of the environment packages opts.envs.
+// runInit creates a valise.toml at path, or prints it to stdout, from the
+// environment packages opts.envs: with the wizard on a terminal, else with
+// their default tools.
 func runInit(path string, opts initOptions, deps dependencies, stdout, stderr io.Writer) error {
 	c, err := deps.catalog()
 	if err != nil {
 		return err
+	}
+	toStdout := path == stdoutFile
+	if !toStdout {
+		if err := checkDestination(path, opts.force); err != nil {
+			return err
+		}
 	}
 	envs := make([]string, 0, len(opts.envs))
 	for _, id := range opts.envs {
 		if id = strings.TrimSpace(id); id != "" {
 			envs = append(envs, id)
 		}
+	}
+	// Reported before the wizard asks anything.
+	choices, err := starter.Choices(c, envs)
+	if err != nil {
+		return &failure{code: ExitError, err: err,
+			hint: "nothing was written; run 'valise envs' to list the environment packages"}
+	}
+	out, errOut := &lineWriter{w: stdout}, &lineWriter{w: stderr}
+	if useChecklist(opts.yes, opts.noTUI, toStdout, deps) {
+		return runWizard(path, wizard{catalog: c, envs: envs, choices: choices}, opts, deps, out)
 	}
 	if len(envs) == 0 {
 		return &failure{
@@ -96,40 +124,35 @@ func runInit(path string, opts initOptions, deps dependencies, stdout, stderr io
 			hint: "pass one or more with --env: " + strings.Join(c.EnvIDs(), ", "),
 		}
 	}
-	choices, err := starter.Choices(c, envs)
-	if err != nil {
-		return &failure{code: ExitError, err: err,
-			hint: "nothing was written; run 'valise envs' to list the environment packages"}
-	}
-	toStdout := path == stdoutFile
-	if !toStdout {
-		if err := checkDestination(path, opts.force); err != nil {
-			return err
-		}
-	}
 
 	choices, unavailable := availableHere(c, choices, deps.platform)
-	var selected []string
-	for _, choice := range choices {
-		if choice.Default {
-			selected = append(selected, choice.ID)
-		}
-	}
-	data, err := encodeStarter(c, envs, selected, deps.now)
+	data, err := encodeStarter(c, envs, selectedIDs(choices), deps.now)
 	if err != nil {
 		return err
 	}
-
-	out, errOut := &lineWriter{w: stdout}, &lineWriter{w: stderr}
+	review := out
 	if toStdout {
-		printStarter(errOut, choices, unavailable)
+		review = errOut
+	}
+	printStarter(review, c, choices, unavailable)
+	if toStdout {
 		if _, err := stdout.Write(data); err != nil {
 			return fmt.Errorf("write output: %w", err)
 		}
 		return errOut.err
 	}
-	printStarter(out, choices, unavailable)
 	return confirmStarter(path, data, opts, deps, out)
+}
+
+// selectedIDs returns the ids of the choices selected.
+func selectedIDs(choices []starter.Choice) []string {
+	var ids []string
+	for _, choice := range choices {
+		if choice.Default {
+			ids = append(ids, choice.ID)
+		}
+	}
+	return ids
 }
 
 // availableHere splits choices into the tools the package manager of this
@@ -169,9 +192,9 @@ func encodeStarter(c *catalog.Catalog, envs, ids []string, now func() time.Time)
 	return data, nil
 }
 
-// printStarter shows the tools written, those only suggested and those
-// not available on this machine.
-func printStarter(out *lineWriter, choices, unavailable []starter.Choice) {
+// printStarter shows the tools written, those only suggested, those not
+// available on this machine and how to start the services of the first.
+func printStarter(out *lineWriter, c *catalog.Catalog, choices, unavailable []starter.Choice) {
 	var optional []starter.Choice
 	out.printf("Tools:\n")
 	for _, choice := range choices {
@@ -196,6 +219,25 @@ func printStarter(out *lineWriter, choices, unavailable []starter.Choice) {
 			out.printf("  %s\n", choiceLine(choice))
 		}
 	}
+	printServiceHint(out, c, selectedIDs(choices))
+}
+
+// printServiceHint says how to start the services of the tools ids, which
+// init never enables; nothing when none has one.
+func printServiceHint(out *lineWriter, c *catalog.Catalog, ids []string) {
+	var services []string
+	for _, id := range ids {
+		if t, ok := c.Tool(id); ok && t.Service != nil {
+			services = append(services, id)
+		}
+	}
+	if len(services) == 0 {
+		return
+	}
+	out.printf("\nNo service will be started. To start one, replace its line in the file with:\n")
+	for _, id := range services {
+		out.printf("  %s = { service = true }\n", id)
+	}
 }
 
 // choiceLine is a tool with its group and note: "redis  Databases".
@@ -210,7 +252,6 @@ func choiceLine(choice starter.Choice) string {
 // confirmStarter asks whether to write data to path, unless opts.yes, and
 // writes it.
 func confirmStarter(path string, data []byte, opts initOptions, deps dependencies, out *lineWriter) error {
-	shown := termsafe.String(path)
 	if !opts.yes {
 		if !deps.interactive() {
 			return &failure{
@@ -219,12 +260,7 @@ func confirmStarter(path string, data []byte, opts initOptions, deps dependencie
 				hint: "run 'valise init' with --yes to write the file without asking, or with -f - to print it",
 			}
 		}
-		verb := "Write"
-		if _, err := os.Lstat(path); err == nil {
-			// checkDestination let it through because of --force.
-			verb = "Replace"
-		}
-		ok, err := confirmLine(out, deps, fmt.Sprintf("%s %s?", verb, shown))
+		ok, err := confirmLine(out, deps, writeQuestion(path))
 		if err != nil {
 			return err
 		}
@@ -233,6 +269,11 @@ func confirmStarter(path string, data []byte, opts initOptions, deps dependencie
 			return out.err
 		}
 	}
+	return writeStarter(path, data, opts, deps, out)
+}
+
+// writeStarter writes data to path and says what to run next.
+func writeStarter(path string, data []byte, opts initOptions, deps dependencies, out *lineWriter) error {
 	// Never write a file whose content could not be shown.
 	if out.err != nil {
 		return out.err
@@ -242,8 +283,18 @@ func confirmStarter(path string, data []byte, opts initOptions, deps dependencie
 	}
 	file := fileFlag(path)
 	out.printf("\nWrote %s. Edit it to your needs, then see what it would install:\n\n  valise plan%s\n\n"+
-		"and install it:\n\n  valise unpack%s\n", shown, file, file)
+		"and install it:\n\n  valise unpack%s\n", termsafe.String(path), file, file)
 	return out.err
+}
+
+// writeQuestion is the confirmation to write path, or to replace it when
+// it exists, which checkDestination allows only with --force.
+func writeQuestion(path string) string {
+	verb := "Write"
+	if _, err := os.Lstat(path); err == nil {
+		verb = "Replace"
+	}
+	return fmt.Sprintf("%s %s?", verb, termsafe.String(path))
 }
 
 // fileFlag is the -f flag for path in a command the user may copy to a

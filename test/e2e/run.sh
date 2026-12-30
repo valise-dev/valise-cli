@@ -1006,6 +1006,43 @@ installed_suite() {
 	finish
 }
 
+# init_suite creates a valise.toml with init, which asks nothing without a
+# terminal, and checks that plan accepts it on this distribution: init must
+# leave out the tools its package manager does not have. It installs
+# nothing.
+init_suite() {
+	local file=/tmp/init-suite.toml
+
+	start "init: without a terminal and without --env, refused (exit 1)"
+	run_as "$E2E_USER" init -f "$file"
+	expect_code 1
+	expect_line "no environment package given; nothing was written"
+	finish
+
+	start "init --yes: writes the tools this distribution has"
+	run_as "$E2E_USER" init --env=node,python,go --yes -f "$file"
+	expect_code 0
+	expect_line "Wrote $file."
+	if [[ $family == dnf ]]; then
+		expect_line "Left out, not available"
+	else
+		expect_absent "Left out, not available" "a tool left out"
+	fi
+	finish
+
+	start "plan: accepts the file of init"
+	run_as "$E2E_USER" plan -f "$file"
+	expect_code 0
+	expect_absent "unavailable" "an unavailable tool"
+	finish
+
+	start "init again: the file is not replaced without --force (exit 1)"
+	run_as "$E2E_USER" init --env=node --yes -f "$file"
+	expect_code 1
+	expect_line "--force"
+	finish
+}
+
 distro_suite() {
 	local happy=$MANIFESTS/happy.toml
 
@@ -1097,6 +1134,7 @@ distro_suite() {
 	gitshell_suite
 	dotfiles_suite
 	detect_suite
+	init_suite
 	locale_suite
 
 	start "unpack: hooks-only file runs its hook as the user"

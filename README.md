@@ -75,7 +75,7 @@ It can also hold `[dotfiles]` (a repository or a folder to link or copy into you
 
 | Command | What it does |
 |---|---|
-| [`valise init`](docs/init.md) | Writes a first `valise.toml` with the tools recommended for Node.js, Python or Go |
+| [`valise init`](docs/init.md) | Creates a first `valise.toml`, choosing the tools on screen |
 | [`valise pack`](docs/pack.md) | Scans this machine and writes `valise.toml` |
 | [`valise plan`](docs/plan.md) | Shows what `unpack` would do, without changing anything |
 | [`valise unpack`](docs/unpack.md) | Installs and configures what the file lists, after you confirm |

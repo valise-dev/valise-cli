@@ -439,7 +439,7 @@ func TestPlanRuntimeErrors(t *testing.T) {
 			name:       "missing file",
 			deps:       dependencies{catalog: loadCatalog, platform: fixedPlatform(trixieSystemd)},
 			path:       missing,
-			wantStderr: "valise: cannot read " + missing + ": " + readReason(t, missing) + "\nhint: run 'valise pack' or 'valise init --env=<id>' to create one\n",
+			wantStderr: "valise: cannot read " + missing + ": " + readReason(t, missing) + "\nhint: run 'valise pack' or 'valise init' to create one\n",
 		},
 	}
 	for _, tt := range tests {

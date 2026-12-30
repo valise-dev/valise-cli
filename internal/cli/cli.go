@@ -108,9 +108,9 @@ type dependencies struct {
 	// configuration and dotfiles repository of the user from. nil reads
 	// none.
 	userFiles fs.FS
-	// reviewer shows the review of pack as an interactive checklist. nil
-	// when stdin and stdout are not both terminals: pack then reviews with
-	// plain text.
+	// reviewer asks the questions of pack and init with an interactive
+	// checklist. nil when stdin and stdout are not both terminals: both
+	// then use plain text.
 	reviewer packReviewer
 
 	// The dependencies below are only used by unpack, and stdin,
