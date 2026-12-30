@@ -97,8 +97,10 @@ release:
   # sets this to true only when it is run by hand with replace_assets, by
   # rewriting this exact line: keep it as it is.
   replace_existing_artifacts: false
-  # The workflow sets VALISE_RELEASE_LATEST=false when it rebuilds an older
-  # tag, so that it does not become the latest release.
+  # A tag with a suffix (v1.2.3-beta.1) is published as a pre-release.
+  prerelease: auto
+  # The workflow sets VALISE_RELEASE_LATEST=false for a beta and when it
+  # rebuilds an older tag, so that it does not become the latest release.
   make_latest: '{{ envOrDefault "VALISE_RELEASE_LATEST" "true" }}'
 
 metadata:
