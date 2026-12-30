@@ -1,0 +1,18 @@
+# Reviewers GitHub asks for on each pull request. The last match wins.
+*                       @ofmunozl
+
+# What builds, signs or installs software: listed on purpose, so that they
+# keep an owner if the line above changes.
+/.github/               @ofmunozl
+/.goreleaser.yaml       @ofmunozl
+/mise.toml              @ofmunozl
+/mise.lock              @ofmunozl
+/go.mod                 @ofmunozl
+/go.sum                 @ofmunozl
+/catalog/               @ofmunozl
+/cmd/                   @ofmunozl
+/internal/              @ofmunozl
+/test/                  @ofmunozl
+/Makefile               @ofmunozl
+/.golangci.yml          @ofmunozl
+/SECURITY.md            @ofmunozl

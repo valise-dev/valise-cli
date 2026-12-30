@@ -1,0 +1,33 @@
+name: DCO
+
+# Every commit of a pull request must be signed off (git commit -s). See
+# "Developer Certificate of Origin" in CONTRIBUTING.md.
+on:
+  pull_request:
+    # edited: also when the base branch of the pull request changes.
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dco-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dco:
+    name: DCO sign-off
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the commits of the pull request and its base.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the sign-offs
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/check-dco.sh "$BASE" "$HEAD"
