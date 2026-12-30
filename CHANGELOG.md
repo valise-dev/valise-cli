@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Logo and brand assets in `assets/logo/`.
+
 ### Changed
 
 - `valise plan` and `valise unpack` leave out what this machine has
