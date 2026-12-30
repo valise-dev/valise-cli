@@ -129,7 +129,7 @@ Every commit must be signed off, certifying that you have the right to submit it
 git commit -s -m "feat(catalog): add elixir package"
 ```
 
-This adds a `Signed-off-by: Your Name <you@example.com>` line. To fix the last commit, use `git commit --amend -s --no-edit`.
+This adds a `Signed-off-by: Your Name <you@example.com>` line. To fix the last commit, use `git commit --amend -s --no-edit`. The `DCO` workflow checks every commit of a pull request: the sign-off must have the email of the author or the committer.
 
 ## Releasing
 
@@ -155,7 +155,7 @@ To build the archives of an existing tag again, or of a tag released before the 
 
 mise in the `release` job receives no GitHub token (`github_token: ""`): every tool comes from the URLs pinned in `mise.lock`, so the write token is only given to GoReleaser.
 
-**TODO: signing.** Today the archives can only be checked against `checksums.txt`, which is published in the same release: it detects a corrupted download, not a tampered release. While the repository is private (free plan) GitHub artifact attestations are not available, and cosign keyless signing would publish the repository and workflow identity in the public Rekor transparency log. When the repository becomes public, add signing to the release job (GitHub artifact attestations, or cosign keyless signing of `checksums.txt`) and document the verification in the README.
+**TODO: signing.** Today the archives can only be checked against `checksums.txt`, which is published in the same release: it detects a corrupted download, not a tampered release. GitHub artifact attestations need a public repository on the free plan. Once it is public, add signing to the release job (GitHub artifact attestations, or cosign keyless signing of `checksums.txt`) and document the verification in the README.
 
 ## Security-sensitive areas
 

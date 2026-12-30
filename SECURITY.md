@@ -1,6 +1,6 @@
 # Security policy
 
-valise-cli installs packages, adds package repositories and enables services with `sudo`, so security reports are taken seriously. Later versions will also capture machines (`pack`) and change firewall, network and SSH settings.
+valise-cli installs packages, adds package repositories and enables services with `sudo`, so security reports are taken seriously. It also captures machines (`pack`), and later versions will change firewall, network and SSH settings.
 
 ## Reporting a vulnerability
 
@@ -25,7 +25,7 @@ valise-cli is in early development. Only the latest release receives security fi
 
 ## Scope
 
-In scope for the current release (`check`, `plan`, `unpack`), for example:
+In scope for the current release (`check`, `plan`, `unpack`, `pack`), for example:
 
 - `valise unpack` applying something different from what the plan showed, or running a root step without the confirmation (or `--yes`).
 - `valise unpack` trusting a third-party apt repository through a key other than the one whose fingerprint is pinned in the catalog.
@@ -38,10 +38,10 @@ In scope for the current release (`check`, `plan`, `unpack`), for example:
 - `valise unpack` placing dotfiles other than as the plan showed: a link or a copy written outside your home directory once the links of its directory are resolved, into a system directory or into the dotfiles tree; a file replaced without being moved to the backup directory first; a file changed since the plan written over; a dotfiles tree read when it, a directory above it or a file, link or directory placed or walked inside it is owned by another user than you and root, or writable by the group or by others (the `StrictModes` rule of ssh); a copy that keeps the group or other write bits of its source; the clone of an `https://` source run without its own confirmation (or `--allow-dotfiles-clone` without a terminal), with a git from outside the system directories, with a protocol other than https, with hooks, submodules, a credential helper or a prompt, or kept when its origin is not the source URL; a permission changed outside the directory of the clone, through a symbolic link, on a file of another user, or on an existing `~/.dotfiles` or a local tree; credentials of a source URL shown or stored.
 - `valise unpack` installing `[mise]` tools other than as the plan showed: `mise use` run without its own confirmation (or `--allow-mise-install` without a terminal), with a mise from outside the system directories (on Linux, one not owned and writable by root alone, or found through `PATH`), with an inherited `MISE_` variable, outside your home directory (where it would read the project configuration of the current directory) or without `MISE_CEILING_PATHS` set to it, with other arguments than the tools shown, or before the steps run as root and the configuration of your account are done; an activation line in the rc block that is not the fixed text of valise with the shell-quoted path of that mise, or that holds anything taken from `valise.toml`; the mise apt repository trusted through a key other than the pinned one (`24853EC9F655CE80B48E6C3A8B81C9D17413A06D`).
 - A secret value (`${secret:NAME}`) printed to the terminal or a log, kept in an error message, or written anywhere but the rc file; a risky variable (such as `PATH` or `LD_PRELOAD`) written without its own confirmation, or without `--allow-risky-env` when there is no terminal.
+- `valise pack` writing a secret (key, token, password) to `valise.toml` in a form its detector claims to find (see [Security-sensitive areas](CONTRIBUTING.md#security-sensitive-areas) for its limits).
 
 Planned features, in scope once released:
 
-- `valise pack` writing a secret (key, token, password) to `valise.toml`.
 - Firewall or network changes that bypass the confirmation, the current-session check or the automatic rollback.
 
 ## Accepted risks
