@@ -69,7 +69,7 @@ EDITOR = "nano"
 API_TOKEN = "${secret:API_TOKEN}"   # asked by unpack, never stored in the file
 ```
 
-It can also hold `[dotfiles]` (a repository or a folder to link or copy into your home directory) and `[hooks]` (commands to run at the end). `[ports]`, `[firewall]` and `[network]` are validated but not applied yet.
+It can also hold `[dotfiles]` (a repository or a folder to link or copy into your home directory) and `[hooks]` (commands to run at the end). `[ports]`, `[firewall]` and `[network]` are validated but not applied yet. The [reference](docs/valise-toml.md) describes every section and key.
 
 ## Commands
 
