@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -29,6 +30,10 @@ import (
 // as they are, and unpack plans them again after the clone (see
 // ConfigureAfterClone).
 //
+// The tools of [mise] that pl.WithoutPresent was told are installed are
+// left out, in Mise.Installed, unless the dotfiles write the global mise
+// configuration they were found in; the line that activates mise stays.
+//
 // It returns the plan and the problems found, each with the path of its
 // section or entry, such as "folders.code", "env_vars" or
 // "shell.default". Nothing is read when m has none of these sections.
@@ -36,7 +41,7 @@ func Configure(pl Plan, m *manifest.Manifest, ctx userconf.Context, machine user
 	finder userconf.ProgramFinder, mise MiseFinder,
 ) (Plan, manifest.Issues) {
 	var issues manifest.Issues
-	shell, problems := planShell(m.Shell, pl.Packages, ctx, machine)
+	shell, problems := planShell(m.Shell, pl, ctx, machine)
 	pl.Shell = shell
 	issues = append(issues, problems...)
 	pl.Mise, problems = planMise(m, pl, ctx, mise)
@@ -47,8 +52,9 @@ func Configure(pl Plan, m *manifest.Manifest, ctx userconf.Context, machine user
 
 // ConfigureAfterClone plans again, after the clone of the dotfiles, the
 // sections of pl that depend on the files of the account: dotfiles,
-// folders, env_vars and git, as Configure does. The login shell and mise
-// are not planned again: the rc file is still the one of pl.Shell.
+// folders, env_vars and git, as Configure does, and which [mise] tools are
+// left out. The login shell and the mise program are not planned again: the
+// rc file is still the one of pl.Shell.
 func ConfigureAfterClone(pl Plan, m *manifest.Manifest, ctx userconf.Context, machine userconf.DotfilesMachine,
 	finder userconf.ProgramFinder,
 ) (Plan, manifest.Issues) {
@@ -56,7 +62,8 @@ func ConfigureAfterClone(pl Plan, m *manifest.Manifest, ctx userconf.Context, ma
 	return configureFiles(pl, m, ctx, machine, finder)
 }
 
-// configureFiles plans dotfiles, folders, env_vars and git into pl.
+// configureFiles plans dotfiles, folders, env_vars and git into pl, and
+// leaves out of pl.Mise the tools installed already.
 func configureFiles(pl Plan, m *manifest.Manifest, ctx userconf.Context, machine userconf.DotfilesMachine,
 	finder userconf.ProgramFinder,
 ) (Plan, manifest.Issues) {
@@ -65,17 +72,23 @@ func configureFiles(pl Plan, m *manifest.Manifest, ctx userconf.Context, machine
 	if m.Dotfiles != nil {
 		d, problems := userconf.PlanDotfiles(*m.Dotfiles, ctx, machine)
 		issues = append(issues, problems...)
-		issues = append(issues, d.PlanClone(finder, installsTool(pl.Packages, "git"))...)
+		issues = append(issues, d.PlanClone(finder, gitPackage(pl))...)
 		pl.Dotfiles = d
 		files = d.Overlay(machine, ctx.UID)
 	}
+	installed := pl.miseInstalled
+	if pl.Mise != nil && pl.Dotfiles.Writes(pl.Mise.ConfigFile, ctx.Home) {
+		// They were found with the configuration of before the dotfiles.
+		installed = nil
+	}
+	pl.Mise = pl.Mise.withoutInstalled(installed)
 	if len(m.Folders) > 0 {
 		folders, problems := userconf.PlanFolders(m.Folders, ctx, files)
 		pl.Folders = folders
 		issues = append(issues, problems...)
 	}
 	misePath := ""
-	if pl.Mise.HasChanges() {
+	if pl.Mise.Activates() {
 		misePath = pl.Mise.Path
 	}
 	if len(m.EnvVars) > 0 || misePath != "" {
@@ -101,6 +114,15 @@ func configureFiles(pl Plan, m *manifest.Manifest, ctx userconf.Context, machine
 		}
 	}
 	return pl, issues
+}
+
+// gitPackage returns what pl does with the package of the tool git.
+func gitPackage(pl Plan) userconf.GitPackage {
+	pkg := userconf.GitPackage{Planned: installsTool(pl.Packages, "git")}
+	if installed, ok := pl.installedTool("git"); ok {
+		pkg.Installed = fmt.Sprintf("%s (%s)", installed.Name, installed.Version)
+	}
+	return pkg
 }
 
 // installsTool reports whether packages install the tool id.

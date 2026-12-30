@@ -265,7 +265,7 @@ func miseManifest(tools []MiseTool) *manifest.Mise {
 // "/", with the policy of ReadMiseConfig: a file is read only when it is
 // a regular file (a symbolic link is followed to one) of at most
 // MaxMiseConfigSize bytes, and a directory only for the names of its
-// entries. It implements machinecheck.MiseFiles for check.
+// entries. It implements machinecheck.MiseFiles for check, plan and unpack.
 type MiseFiles struct {
 	FS fs.FS
 }

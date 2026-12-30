@@ -160,8 +160,8 @@ func withAbort(err, abortErr error) error {
 	return fmt.Errorf("%w; %w", err, abortErr)
 }
 
-// planAfterClone plans the dotfiles, folders, env_vars and git again now
-// that the dotfiles are cloned, shows the dotfiles and the sections that
+// planAfterClone plans the dotfiles, folders, env_vars, git and which mise
+// tools are left out again now that the dotfiles are cloned, shows the dotfiles and the sections that
 // changed, and in a terminal, unless --yes, asks again when there is
 // something to place or a section changed. A plan with errors stops
 // unpack; declining returns errCancelled.
@@ -181,6 +181,12 @@ func (u *unpacker) planAfterClone() error {
 	if !reflect.DeepEqual(shown.Git, pl.Git) {
 		changed = true
 		printGit(u.out, pl.Git)
+	}
+	if !reflect.DeepEqual(shown.Mise, pl.Mise) {
+		// The dotfiles write the mise configuration: its tools are no
+		// longer known to be there.
+		changed = true
+		printMisePlan(u.out, pl.Mise)
 	}
 	if reportProblems(u.errOut, problems) {
 		u.printNotDone("Stopped: the plan made again after the clone of the dotfiles has errors.")

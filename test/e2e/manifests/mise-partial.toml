@@ -1,0 +1,10 @@
+# mise.toml with one more tool: applied after it, mise and jq are installed
+# already and mise use installs only yq (repos suite only).
+[valise]
+schema = 1
+
+[tools]
+mise = "latest"
+
+[mise]
+tools = { jq = "latest", yq = "latest" }

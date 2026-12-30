@@ -3,7 +3,6 @@ package machinecheck
 import (
 	"cmp"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -306,7 +305,7 @@ func compareTool(t Tool, s State, mise []manifest.MiseTool) ToolResult {
 		version, installed := s.Installed[t.Package]
 		path, found := s.Commands[t.Command]
 		switch {
-		case installed && versionMatches(version, t.Prefix):
+		case installed && plan.VersionMatches(version, t.Prefix):
 			res.Status, res.Installed = OK, version
 		case installed:
 			res.Status, res.Installed = DifferentVersion, version
@@ -322,18 +321,4 @@ func compareTool(t Tool, s State, mise []manifest.MiseTool) ToolResult {
 		}
 	}
 	return res
-}
-
-// brewRevision is the revision brew appends to the version of a formula
-// rebuilt without a new upstream version, such as "_1" in "16.4_1".
-var brewRevision = regexp.MustCompile(`_[0-9]+$`)
-
-// versionMatches reports whether the installed version has prefix, as
-// plan.MatchesPrefix decides for apt (ignoring the epoch), and ignoring a
-// brew revision. An empty prefix accepts any version.
-func versionMatches(version, prefix string) bool {
-	if prefix == "" {
-		return true
-	}
-	return plan.MatchesPrefix(version, prefix) || plan.MatchesPrefix(brewRevision.ReplaceAllString(version, ""), prefix)
 }

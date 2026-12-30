@@ -62,6 +62,9 @@ type Mise struct {
 	AfterInstall bool
 	// Tools are the tools to install, sorted by name.
 	Tools []manifest.MiseTool
+	// Installed are the tools not in Tools because mise has them already,
+	// sorted by name; see Plan.WithoutPresent.
+	Installed []InstalledMiseTool
 	// Skipped are the entries with an explicit backend, not installed.
 	Skipped []string
 	// Command is mise use --global with the tools, run as the user; the
@@ -78,11 +81,19 @@ type Mise struct {
 	// reads no project configuration (mise.toml, .tool-versions) of the
 	// directory valise runs in or of the ones above it.
 	Dir string
+	// declared are the tools of [mise]: Tools and Installed.
+	declared []manifest.MiseTool
 }
 
 // HasChanges reports whether m installs tools with mise.
 func (m *Mise) HasChanges() bool {
 	return m != nil && len(m.Tools) > 0
+}
+
+// Activates reports whether the valise block of the rc file activates
+// mise: when [mise] declares tools, even if every one is installed already.
+func (m *Mise) Activates() bool {
+	return m != nil && len(m.Tools)+len(m.Installed) > 0
 }
 
 // MiseCommand returns mise use --global with the tools, run as the user by
@@ -98,12 +109,14 @@ func MiseCommand(misePath string, tools []manifest.MiseTool) Command {
 
 // planMise returns the plan of [mise] (nil without the section) and its
 // problems: an error when mise is neither installed nor installed by the
-// packages of pl, with how to install it (on Fedora from COPR).
+// packages of pl, with how to install it (on Fedora from COPR). Every tool
+// is in Tools: configureFiles leaves out the ones installed already.
 func planMise(m *manifest.Manifest, pl Plan, ctx userconf.Context, finder MiseFinder) (*Mise, manifest.Issues) {
 	if m.Mise == nil {
 		return nil, nil
 	}
-	mi := &Mise{Tools: m.Mise.Entries(), Skipped: m.Mise.Skipped()}
+	entries := m.Mise.Entries()
+	mi := &Mise{Tools: entries, declared: entries, Skipped: m.Mise.Skipped()}
 	if len(mi.Tools) == 0 {
 		return mi, nil
 	}
@@ -116,6 +129,7 @@ func planMise(m *manifest.Manifest, pl Plan, ctx userconf.Context, finder MiseFi
 	if !path.IsAbs(ctx.Home) {
 		return fail("cannot tell the home directory, where mise runs: HOME is not an absolute path")
 	}
+	installed, packaged := pl.installedTool(miseTool)
 	found, err := finder.FindMise()
 	switch {
 	case err == nil:
@@ -130,6 +144,9 @@ func planMise(m *manifest.Manifest, pl Plan, ctx userconf.Context, finder MiseFi
 		}
 	case pl.Target.Manager == platform.ManagerDNF:
 		return fail("mise is not installed; " + coprHint)
+	case packaged:
+		return fail(fmt.Sprintf("the package %s of [tools] is installed (%s), but mise is not where valise runs it from (%s); "+
+			"install the package again yourself", installed.Name, installed.Version, err))
 	case slices.Contains(pl.Skipped, miseTool):
 		return fail("mise is not installed, and [tools] leaves it out on this system; " + miseHint)
 	case inTools(m, miseTool):

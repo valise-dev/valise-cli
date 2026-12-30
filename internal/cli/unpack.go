@@ -65,6 +65,15 @@ the ones that add third-party apt repositories and apt-get update, the
 commands that install the packages, the ones that generate the missing
 locales of [env_vars], the ones that enable services, then the one that
 changes the login shell.
+What this machine has already is left out, as 'valise plan' shows it:
+packages and [mise] tools installed with the version asked for, services
+enabled and running. "latest" accepts any version installed, so running
+unpack again does not upgrade them: use your package manager and
+'mise upgrade'. With apt and brew, a package installed only as a
+dependency is installed once more, which marks it as chosen by you and
+can upgrade it, within the version asked for. When nothing is left to
+do, unpack asks nothing and ends with "Nothing was changed."; when the
+file has hooks, it goes on to them.
 When a step needs root, sudo asks for your password once, before the
 first step (sudo -v), and its cached credentials are dropped (sudo -k)
 after the last step that needs root, whether it succeeded or failed.
@@ -176,7 +185,8 @@ system configuration, no prompt, no credential helper) and only the
 https protocol; the clone is renamed to ~/.dotfiles once its origin is
 checked, and removed when git fails or is interrupted. A private
 repository fails: clone it yourself and set source to its path. The
-dotfiles, folders, env_vars and git are then planned again and shown;
+dotfiles, folders, env_vars, git and the [mise] tools to install are then
+planned again, and the ones that changed are shown;
 in a terminal, without --yes, unpack asks again before placing them.
 Each dotfile is checked again before it is written: a file that changed
 since the plan is left alone, with an error. A file it replaces is

@@ -55,4 +55,4 @@ How `check` compares:
   - **Existing installs.** A mise in `~/.local/bin` (the curl installer) is not used: the plan names it and asks for `mise` in `[tools]`, and the rc file may then activate two mise binaries; the plan warns about the existing activation line, but does not remove it.
   - **Registry names only.** Backends, `ref:` and `path:` versions are not migrated; `pack` lists them.
   - **Home configuration.** mise runs in the home directory, so a `mise.toml` or `.tool-versions` the user keeps in the home directory itself is still read, as in the user's shells.
-  - **Idempotence.** `mise use --global` runs on every `unpack` with `[mise]` (behind its confirmation): it updates the configuration and may install a newer `latest`.
+  - **Idempotence.** `mise use --global` runs on every `unpack` with `[mise]` (behind its confirmation): it updates the configuration and may install a newer `latest`. Changed by [ADR 0011](0011-skip-installed.md): the tools installed already are left out, and `mise use` runs only for the others.

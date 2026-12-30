@@ -1,0 +1,9 @@
+# The packages of happy.toml without its service and hook: once happy.toml
+# is applied, unpack has nothing to do.
+[valise]
+schema = 1
+
+[tools]
+jq = "latest"
+tmux = "latest"
+htop = "latest"

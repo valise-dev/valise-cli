@@ -133,8 +133,13 @@ func (b Brew) info(cask bool, names []string) (brewInfo, error) {
 	if cask {
 		kind = "--cask"
 	}
-	args := append([]string{"info", "--json=v2", kind}, names...)
-	out, err := b.Runner.OutputWith(platform.CommandOptions{Env: brewEnv, Timeout: brewTimeout}, b.Path, args...)
+	return b.runInfo(brewTimeout, append([]string{kind}, names...)...)
+}
+
+// runInfo runs brew info --json=v2 with args, for timeout at most.
+func (b Brew) runInfo(timeout time.Duration, args ...string) (brewInfo, error) {
+	args = append([]string{"info", "--json=v2"}, args...)
+	out, err := b.Runner.OutputWith(platform.CommandOptions{Env: brewEnv, Timeout: timeout}, b.Path, args...)
 	if err != nil {
 		return brewInfo{}, describe(err)
 	}
@@ -176,6 +181,20 @@ type brewFormula struct {
 	Versions struct {
 		Stable string `json:"stable"`
 	} `json:"versions"`
+	// Installed are the versions installed on this machine.
+	Installed []brewKeg `json:"installed"`
+}
+
+// brewKeg is an installed version of a formula.
+type brewKeg struct {
+	// OnRequest is false when it was installed only as a dependency.
+	OnRequest bool `json:"installed_on_request"`
+}
+
+// names returns the names f answers to: its name, full name, aliases and
+// old names.
+func (f brewFormula) names() []string {
+	return slices.Concat([]string{f.Name, f.FullName}, f.Aliases, f.OldNames)
 }
 
 type brewCask struct {
@@ -197,7 +216,7 @@ func (i brewInfo) version(cask bool, name string) (string, bool) {
 		return "", false
 	}
 	for _, f := range i.Formulae {
-		if f.Name == name || f.FullName == name || slices.Contains(f.Aliases, name) || slices.Contains(f.OldNames, name) {
+		if slices.Contains(f.names(), name) {
 			return f.Versions.Stable, true
 		}
 	}

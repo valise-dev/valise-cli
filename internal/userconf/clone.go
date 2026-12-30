@@ -54,11 +54,20 @@ func FindCloneGit(f ProgramFinder) (string, error) {
 	return f.LookRootProgram(gitProgram)
 }
 
+// GitPackage is what the plan does with the package of git.
+type GitPackage struct {
+	// Planned is true when the plan installs it: a git not installed yet is
+	// then found after the packages (Clone.GitAfterInstall).
+	Planned bool
+	// Installed names the package of [tools] with its version, such as
+	// "git (1:2.47.3-0+deb13u1)", when it is installed already and left out
+	// of the plan; empty otherwise.
+	Installed string
+}
+
 // PlanClone looks for the git program of the clone of d, when d holds
-// one, and returns its problem, with the path dotfiles.source. inTools
-// tells that the plan installs git: then a git not installed yet is found
-// after the packages (Clone.GitAfterInstall).
-func (d *Dotfiles) PlanClone(f ProgramFinder, inTools bool) manifest.Issues {
+// one, and returns its problem, with the path dotfiles.source.
+func (d *Dotfiles) PlanClone(f ProgramFinder, pkg GitPackage) manifest.Issues {
 	if d == nil || d.Clone == nil {
 		return nil
 	}
@@ -70,9 +79,12 @@ func (d *Dotfiles) PlanClone(f ProgramFinder, inTools bool) manifest.Issues {
 	case err == nil:
 		d.Clone.Git = git
 		return nil
-	case errors.Is(err, fs.ErrNotExist) && inTools:
+	case errors.Is(err, fs.ErrNotExist) && pkg.Planned:
 		d.Clone.GitAfterInstall = true
 		return nil
+	case errors.Is(err, fs.ErrNotExist) && pkg.Installed != "":
+		err = fmt.Errorf("%w, although the package %s of [tools] is installed; unpack needs git to clone the dotfiles: "+
+			"install the package again yourself", err, pkg.Installed)
 	case errors.Is(err, fs.ErrNotExist):
 		err = fmt.Errorf("%w; unpack needs git to clone the dotfiles: add git to [tools], or install it first", err)
 	default:

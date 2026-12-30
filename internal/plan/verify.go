@@ -109,7 +109,7 @@ const minorChoices = 10
 //   - errors: a package the package manager does not offer, or no version
 //     matching a minor prefix such as "16.4". Such a package is left out of
 //     the plan, with its service, like the tools Build cannot plan;
-//   - a warning when q fails: the plan is returned unchecked, and the
+//   - a warning when q fails: the packages are returned unchecked, and the
 //     problem does not make the plan unusable, except with dnf and pacman
 //     for each package asked with a version (Package.VersionPrefix), and
 //     with pacman for every package, which are errors (uncheckedPackages);
@@ -118,6 +118,15 @@ const minorChoices = 10
 //   - with apt, one more error when a package is not offered and q is an
 //     IndexChecker that finds the package lists empty: they must be
 //     downloaded with apt-get update first.
+//
+// None of these problems is an error for a package installed already as a
+// dependency (Package.Dependency): it only could not be marked as chosen.
+// It is moved to Plan.Installed, with a warning that says how to mark it;
+// its service stays as it was. So is one asked with a version
+// (Package.Requested) unless the version offered satisfies it as in valise
+// check (VersionMatches) and, when it is pinned, is not older than the
+// installed one, which apt-get would refuse. When q fails, none of those is
+// installed again (LeaveUnchecked).
 //
 // With apt, a package that needs a third-party repository is checked only
 // when the repository is already configured: when one of the versions
@@ -145,18 +154,34 @@ func Verify(p Plan, q Querier) (Plan, manifest.Issues) {
 	if err != nil {
 		issues := manifest.Issues{{Severity: manifest.Warning, Path: "tools",
 			Message: fmt.Sprintf("could not check packages with %s: %v", QueryTool(p.Target.Manager), err)}}
-		return p, append(issues, uncheckedPackages(p)...)
+		p, left := LeaveUnchecked(p)
+		return p, slices.Concat(issues, left, uncheckedPackages(p))
 	}
 
 	repoURIs := repoURIsByTool(p.Repos)
 	var issues manifest.Issues
 	dropped := map[string]bool{}
 	notOffered := false
+	emptyLists := p.Target.Manager == platform.ManagerAPT && indexEmpty(q)
 	packages := make([]Package, 0, len(p.Packages))
+	var leftInstalled []Package
 	for _, pkg := range p.Packages {
 		uris, needsRepo := repoURIs[pkg.ToolID]
 		pkgOffered := offered[pkg.query()]
 		check, problem := checkPackage(p.Target.Manager, pkg, pkgOffered, uris, needsRepo)
+		if pkg.Dependency {
+			if problem == nil {
+				problem = pkg.markProblem(p.Target.Manager, check)
+			}
+			if problem != nil {
+				if emptyLists && len(pkgOffered) == 0 {
+					problem.Message = fmt.Sprintf("cannot look up package %s: the apt package lists are empty", pkg.Name)
+				}
+				issues = append(issues, pkg.notMarked(p.Target.Manager, *problem))
+				leftInstalled = append(leftInstalled, pkg)
+				continue
+			}
+		}
 		if problem != nil {
 			issues = append(issues, *problem)
 			dropped[pkg.ToolID] = true
@@ -166,11 +191,11 @@ func Verify(p Plan, q Querier) (Plan, manifest.Issues) {
 		pkg.Check = check
 		packages = append(packages, pkg)
 	}
-	if notOffered && p.Target.Manager == platform.ManagerAPT && indexEmpty(q) {
+	if notOffered && emptyLists {
 		issues = append(issues, manifest.Issue{Severity: manifest.Error, Path: "tools", Message: emptyAPTListsHint})
 	}
 
-	out := p
+	out := p.leaveInstalled(leftInstalled)
 	out.Packages = packages
 	out.Checked = true
 	if len(dropped) > 0 {
@@ -200,8 +225,13 @@ func indexEmpty(q Querier) bool {
 //     pacman.conf ignores it (Available.Blocked), and pacman -S
 //     --noconfirm would install it anyway.
 //
-// With apt and brew the version is pinned by the package name or the
-// install command, so nothing is returned.
+// With apt and brew nothing is returned: the warning about the failed query
+// is enough, and unpack installs the version the package manager chooses.
+// Only the package name (postgresql-16, node@22) then limits it: Verify
+// pins nothing, so with apt it may not be the minor asked for, nor the
+// major when the name has none (nodejs). VerifyAdded checks and pins it if
+// repositories are added. The dependencies installed already with the
+// version asked for are not in p: LeaveUnchecked took them out.
 func uncheckedPackages(p Plan) manifest.Issues {
 	manager := p.Target.Manager
 	if _, native := notOfferedHints[manager]; !native {
@@ -226,29 +256,29 @@ func uncheckedPackages(p Plan) manifest.Issues {
 // VerifyAdded checks again, through q, the packages of p that Verify could
 // not check, after unpack added the repositories of p and updated the
 // package lists: those AfterRepo, or NotChecked when the first query
-// failed. Their minor versions are chosen and pinned as Verify does, and
-// the install commands are made again. A package that is still not
-// offered by the repository it needs is an error.
+// failed. The dependencies asked with a version (Package.Requested) are
+// checked again too: the new lists may offer another one. The versions are
+// chosen and pinned as Verify does, and the install commands are made
+// again. A package that is still not
+// offered by the repository it needs is an error; one installed already as
+// a dependency is moved to Installed with a warning, as Verify does.
 //
 // On errors the plan is returned with the packages that could be checked;
-// whoever applies it must stop. When q fails, the plan is returned
-// unchanged with a warning and Checked false.
+// whoever applies it must stop. When q fails, it is returned with a warning
+// and Checked false, without the dependencies asked with a version
+// (LeaveUnchecked) and otherwise unchanged.
 func VerifyAdded(p Plan, q Querier) (Plan, manifest.Issues) {
-	pending := Plan{Target: p.Target, Repos: p.Repos}
+	pending := Plan{Target: p.Target, Repos: p.Repos, Installed: p.Installed}
+	again := func(pkg Package) bool { return pkg.Check.Status != Verified || pkg.Requested != "" }
 	for _, pkg := range p.Packages {
-		if pkg.Check.Status != Verified {
+		if again(pkg) {
 			pending.Packages = append(pending.Packages, pkg)
 		}
 	}
 	checked, issues := Verify(pending, q)
-	if !checked.Checked {
-		out := p
-		out.Checked = false
-		return out, issues
-	}
 	found := map[string]Package{}
 	for _, pkg := range checked.Packages {
-		if pkg.Check.Status == AfterRepo {
+		if checked.Checked && pkg.Check.Status == AfterRepo {
 			issues = append(issues, *pkg.toolProblem(fmt.Sprintf(
 				"package %s is not offered by its repository, even after adding it", pkg.Name)))
 			continue
@@ -256,13 +286,14 @@ func VerifyAdded(p Plan, q Querier) (Plan, manifest.Issues) {
 		found[pkg.ToolID] = pkg
 	}
 	out := p
-	out.Checked = true
+	out.Installed = checked.Installed
+	out.Checked = checked.Checked
 	out.Packages = make([]Package, 0, len(p.Packages))
 	for _, pkg := range p.Packages {
-		if pkg.Check.Status == Verified {
+		if !again(pkg) {
 			out.Packages = append(out.Packages, pkg)
-		} else if again, ok := found[pkg.ToolID]; ok {
-			out.Packages = append(out.Packages, again)
+		} else if now, ok := found[pkg.ToolID]; ok {
+			out.Packages = append(out.Packages, now)
 		}
 	}
 	out.Install = out.installCommands(out.Packages)
@@ -470,6 +501,18 @@ func MatchesPrefix(v, prefix string) bool {
 	}
 	rest, ok := strings.CutPrefix(v, prefix)
 	return ok && (rest == "" || strings.ContainsRune(".-~+", rune(rest[0])))
+}
+
+// brewRevision is the revision brew appends to the version of a formula
+// rebuilt without a new upstream version, such as "_1" in "16.4_1".
+var brewRevision = regexp.MustCompile(`_([0-9]+)$`)
+
+// VersionMatches reports whether version, installed or offered by any
+// package manager, satisfies prefix, the version [tools] asks for: it is
+// the comparison of valise check. It matches as MatchesPrefix, ignoring a
+// brew revision. An empty prefix accepts any version.
+func VersionMatches(version, prefix string) bool {
+	return prefix == "" || MatchesPrefix(version, prefix) || MatchesPrefix(brewRevision.ReplaceAllString(version, ""), prefix)
 }
 
 // numericPrefix matches the leading dot-separated numbers of a version.

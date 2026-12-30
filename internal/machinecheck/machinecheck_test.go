@@ -339,8 +339,8 @@ func TestVersionMatchesNative(t *testing.T) {
 		{"5-3", "5.3", false},
 	}
 	for _, tt := range tests {
-		if got := versionMatches(tt.version, tt.prefix); got != tt.want {
-			t.Errorf("versionMatches(%q, %q) = %v, want %v", tt.version, tt.prefix, got, tt.want)
+		if got := plan.VersionMatches(tt.version, tt.prefix); got != tt.want {
+			t.Errorf("VersionMatches(%q, %q) = %v, want %v", tt.version, tt.prefix, got, tt.want)
 		}
 	}
 }
