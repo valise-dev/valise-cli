@@ -141,7 +141,7 @@ func (b Brew) runInfo(timeout time.Duration, args ...string) (brewInfo, error) {
 	args = append([]string{"info", "--json=v2"}, args...)
 	out, err := b.Runner.OutputWith(platform.CommandOptions{Env: brewEnv, Timeout: timeout}, b.Path, args...)
 	if err != nil {
-		return brewInfo{}, describe(err)
+		return brewInfo{}, describeBrew(err)
 	}
 	var info brewInfo
 	if err := json.Unmarshal(out, &info); err != nil {

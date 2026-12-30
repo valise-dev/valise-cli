@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plan warns and leaves it as it is. See
   [ADR 0011](docs/adr/0011-skip-installed.md).
 
+### Fixed
+
+- `valise check` no longer fails on a Mac whose Homebrew cache is empty,
+  where brew downloads its index first and reports the progress as if it
+  were an error.
+
 ## [0.6.0] - 2026-12-28
 
 ### Added

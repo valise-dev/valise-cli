@@ -21,15 +21,16 @@ var notInstalledMessages = []string{
 
 // Installed returns the installed version of each formula and cask of
 // queries that is installed (machinecheck.Machine), with brew list
-// --versions, which reads only the Cellar and the Caskroom. When several
+// --versions, which reads only the Cellar and the Caskroom, although brew
+// may first download its index when it has none cached. When several
 // versions are installed, the last one brew lists is taken.
 //
 // Brew asks for all formulae in one run and all casks in another. brew
 // list exits with an error when a name is not installed; then, and for a
 // name missing from its answer (an alias, listed under its canonical
 // name), it asks for that name alone. A name is not installed only when
-// brew says so: it exits with an error printing nothing, or a message that
-// the name is not installed or unknown. Any other failure fails the query.
+// brew says so: it exits with an error printing nothing (but the progress
+// of that download), or a message that the name is not installed or unknown. Any other failure fails the query.
 func (b Brew) Installed(queries []plan.Query) (map[plan.Query]string, error) {
 	result := map[plan.Query]string{}
 	if len(queries) == 0 {
@@ -113,26 +114,59 @@ func (b Brew) list(cask bool, names []string) (map[string]string, error) {
 	args := append([]string{"list", "--versions", kind}, names...)
 	out, err := b.Runner.OutputWith(platform.CommandOptions{Env: brewEnv, Timeout: brewTimeout}, b.Path, args...)
 	if err != nil && !isNotInstalled(err) {
-		return nil, describe(err)
+		return nil, describeBrew(err)
 	}
 	return parseBrewList(string(out))
 }
 
 // isNotInstalled reports whether err is brew list failing only because
-// names are not installed: it printed nothing to stderr, or only lines
-// saying that a name is not installed or unknown.
+// names are not installed: it printed nothing to stderr but the progress of
+// a download, or only lines saying that a name is not installed or unknown.
+// A brew killed by a signal, maybe during that download, said nothing.
 func isNotInstalled(err error) bool {
 	exitErr, ok := errors.AsType[*exec.ExitError](err)
-	if !ok {
+	if !ok || exitErr.ProcessState != nil && !exitErr.Exited() {
 		return false
 	}
 	known := append(slices.Clone(notInstalledMessages), unknownNameMessages...)
-	for line := range strings.Lines(strings.ToLower(strings.TrimSpace(string(exitErr.Stderr)))) {
+	for line := range strings.Lines(strings.ToLower(withoutProgress(string(exitErr.Stderr)))) {
 		if !slices.ContainsFunc(known, func(m string) bool { return strings.Contains(line, m) }) {
 			return false
 		}
 	}
 	return true
+}
+
+// withoutProgress returns the stderr of brew without the lines that report
+// a download in progress or done. With an empty cache any brew command may
+// first download the Homebrew index and, without a terminal, print
+//
+//	==> Downloading Homebrew API data
+//	✔︎ JSON API packages.arm64_tahoe.jws.json
+//
+// A download that failed starts with ✘ and is kept.
+func withoutProgress(stderr string) string {
+	var kept strings.Builder
+	for line := range strings.Lines(stderr) {
+		if strings.HasPrefix(line, "==> Downloading ") || strings.HasPrefix(line, "✔") {
+			continue
+		}
+		kept.WriteString(line)
+	}
+	return strings.TrimSpace(kept.String())
+}
+
+// describeBrew is describe for a failure of brew: the line it adds is the
+// first one that is not the progress of a download.
+func describeBrew(err error) error {
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		return err
+	}
+	return describe(&exec.ExitError{
+		ProcessState: exitErr.ProcessState,
+		Stderr:       []byte(withoutProgress(string(exitErr.Stderr))),
+	})
 }
 
 // parseBrewList parses the output of brew list --versions, one installed

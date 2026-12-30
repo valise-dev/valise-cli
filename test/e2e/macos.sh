@@ -51,12 +51,9 @@ if brew list --formula tree >/dev/null 2>&1; then
 	brew uninstall --formula tree >/dev/null || die "cannot remove tree"
 fi
 
-# Keep the real Homebrew cache, filled here: brew looks for it in $HOME, and
-# with an empty one it downloads its index and prints the progress to
-# stderr, which valise check does not recognise yet and reports as an error.
-brew info --formula tree >/dev/null || die "cannot read the Homebrew index"
-HOMEBREW_CACHE=$(brew --cache)
-export HOMEBREW_CACHE
+# An empty Homebrew cache, as on a new Mac: brew downloads its index and
+# prints the progress to stderr, which must not look like a failure.
+export HOMEBREW_CACHE=$home/brew-cache
 
 passed=0
 failed=0

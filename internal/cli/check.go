@@ -111,9 +111,10 @@ supports it. The warning does not change the exit status.
 dpkg-query, rpm, pacman and systemctl are taken only from /usr/sbin,
 /usr/bin, /sbin and /bin, never from PATH. With apt, dnf and pacman the
 comparison uses no network. With
-Homebrew, brew list uses none either; but on older Homebrew versions,
-where brew services comes from the homebrew/services tap, brew services
-info may first install that tap, which downloads it.
+Homebrew, brew may download its formula index when it has none cached,
+and on older Homebrew versions, where brew services comes from the
+homebrew/services tap, brew services info may first install that tap,
+which downloads it.
 
 Exit status is 0 when the file is valid (warnings allowed) and this
 machine matches it, or cannot be compared because it is not detected or
