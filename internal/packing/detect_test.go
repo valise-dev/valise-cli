@@ -341,26 +341,26 @@ func TestDetectToolsReadsOnlyLocatorEnvVars(t *testing.T) {
 	}
 }
 
-// TestReadmeListsLocatorEnvVars ties the list of the README to
+// TestDocsListLocatorEnvVars ties the list of docs/mise.md to
 // LocatorEnvVars.
-func TestReadmeListsLocatorEnvVars(t *testing.T) {
+func TestDocsListLocatorEnvVars(t *testing.T) {
 	t.Parallel()
-	data, err := os.ReadFile("../../README.md")
+	data, err := os.ReadFile("../../docs/mise.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	readme := string(data)
-	start := strings.Index(readme, "only to find where tools are installed")
-	end := strings.Index(readme, "The detection never writes them")
+	doc := string(data)
+	start := strings.Index(doc, "only to find where tools are installed")
+	end := strings.Index(doc, "The detection never writes them")
 	if start < 0 || end < start {
-		t.Fatal("README has no list of the environment variables pack reads to find tools")
+		t.Fatal("docs/mise.md has no list of the environment variables pack reads to find tools")
 	}
 	var listed []string
-	for _, m := range regexp.MustCompile("`([A-Za-z_][A-Za-z0-9_]*)`").FindAllStringSubmatch(readme[start:end], -1) {
+	for _, m := range regexp.MustCompile("`([A-Za-z_][A-Za-z0-9_]*)`").FindAllStringSubmatch(doc[start:end], -1) {
 		listed = append(listed, m[1])
 	}
 	known := slices.Sorted(slices.Values(packing.LocatorEnvVars))
 	if slices.Sort(listed); !slices.Equal(listed, known) {
-		t.Errorf("README lists %v, LocatorEnvVars is %v", listed, known)
+		t.Errorf("docs/mise.md lists %v, LocatorEnvVars is %v", listed, known)
 	}
 }

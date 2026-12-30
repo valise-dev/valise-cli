@@ -413,26 +413,26 @@ func TestReadEnvVarsFishXDGAndHiddenNames(t *testing.T) {
 	}
 }
 
-// TestReadmeListsKnownEnvVars ties the list of the README to
+// TestDocsListKnownEnvVars ties the list of docs/pack.md to
 // KnownEnvVars, the single source of the allowlist.
-func TestReadmeListsKnownEnvVars(t *testing.T) {
+func TestDocsListKnownEnvVars(t *testing.T) {
 	t.Parallel()
-	data, err := os.ReadFile("../../README.md")
+	data, err := os.ReadFile("../../docs/pack.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	readme := string(data)
-	start := strings.Index(readme, "only a fixed list of variables")
-	end := strings.Index(readme, "(empty ones are skipped)")
+	doc := string(data)
+	start := strings.Index(doc, "only a fixed list of variables")
+	end := strings.Index(doc, "(empty ones are skipped)")
 	if start < 0 || end < start {
-		t.Fatal("README has no list of the environment variables pack reads")
+		t.Fatal("docs/pack.md has no list of the environment variables pack reads")
 	}
 	var listed []string
-	for _, m := range regexp.MustCompile("`([A-Z_][A-Z0-9_]*)`").FindAllStringSubmatch(readme[start:end], -1) {
+	for _, m := range regexp.MustCompile("`([A-Z_][A-Z0-9_]*)`").FindAllStringSubmatch(doc[start:end], -1) {
 		listed = append(listed, m[1])
 	}
 	known := slices.Sorted(slices.Values(packing.KnownEnvVars))
 	if slices.Sort(listed); !slices.Equal(listed, known) {
-		t.Errorf("README lists %v, KnownEnvVars is %v", listed, known)
+		t.Errorf("docs/pack.md lists %v, KnownEnvVars is %v", listed, known)
 	}
 }
