@@ -7,11 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0-beta.2] - 2026-12-29
+
+First release with signed archives. The program does not change since
+`0.7.0-beta.1`.
+
 ### Security
 
 - The release archives and `checksums.txt` have a signed build provenance
   attestation: `gh attestation verify` checks that this repository built
-  them. See the README.
+  them. See
+  [Install](https://github.com/valise-dev/valise-cli/blob/v0.7.0-beta.2/README.md#install).
+
+### Documentation
+
+- The install steps of the README are download, verify and install, so
+  that the archive can be verified before anything runs.
+
+### Known limitations
+
+- Those of `0.7.0-beta.1`, except that the archives are now signed. The
+  macOS binaries are not notarized by Apple.
 
 ## [0.7.0-beta.1] - 2026-12-29
 
@@ -480,7 +496,8 @@ machine against the file.
 - macOS support is covered by unit tests only, not yet on a real Mac.
 - No prebuilt binaries yet: build from source (see the README).
 
-[Unreleased]: https://github.com/valise-dev/valise-cli/compare/v0.7.0-beta.1...HEAD
+[Unreleased]: https://github.com/valise-dev/valise-cli/compare/v0.7.0-beta.2...HEAD
+[0.7.0-beta.2]: https://github.com/valise-dev/valise-cli/compare/v0.7.0-beta.1...v0.7.0-beta.2
 [0.7.0-beta.1]: https://github.com/valise-dev/valise-cli/compare/v0.6.0...v0.7.0-beta.1
 [0.6.0]: https://github.com/valise-dev/valise-cli/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/valise-dev/valise-cli/compare/v0.5.0...v0.5.1

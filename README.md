@@ -98,7 +98,7 @@ A `valise.toml` can install software and run commands on your machine: only appl
 **1. Download.** Set the [version](https://github.com/valise-dev/valise-cli/releases), the system (`linux` or `darwin`) and the architecture (`amd64` or `arm64`):
 
 ```bash
-VERSION=0.7.0-beta.1
+VERSION=0.7.0-beta.2
 OS=linux
 ARCH=amd64
 URL=https://github.com/valise-dev/valise-cli/releases/download/v$VERSION
