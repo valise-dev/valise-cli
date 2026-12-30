@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   variables: they change where every program loads its locale data and
   messages from, so `unpack` asks for a separate confirmation before
   writing them.
+- More variables of `[env_vars]` are risky: `OPENSSL_CONF`,
+  `OPENSSL_MODULES`, `OPENSSL_ENGINES`, `HOMEBREW_*`, `PIP_*`, `UV_*`,
+  `XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `XDG_DATA_HOME`, `XDG_DATA_DIRS`,
+  `LUA_PATH*`, `LUA_CPATH*`, `LUA_INIT_*`, `RUSTC`,
+  `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC` and
+  `CARGO_BUILD_RUSTC_WRAPPER`.
 - `valise plan` and `valise unpack` leave out what this machine has
   already, with the criterion of `valise check`: the packages of
   `[tools]` installed with the version asked for (and the third-party
