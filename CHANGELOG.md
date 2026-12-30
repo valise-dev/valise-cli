@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0-beta.1] - 2026-12-29
+
+First public beta. Try it first in a virtual machine or a container.
+
 ### Added
 
+- Reference of every section and key of `valise.toml` in
+  [docs/valise-toml.md](https://github.com/valise-dev/valise-cli/blob/v0.7.0-beta.1/docs/valise-toml.md).
 - Logo and brand assets in `assets/logo/`.
 
 ### Changed
@@ -38,13 +44,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upgrade it, never out of the version asked for; when it cannot be
   installed again within it, or that was not checked (`--no-verify`), the
   plan warns and leaves it as it is. See
-  [ADR 0011](docs/adr/0011-skip-installed.md).
+  [ADR 0011](https://github.com/valise-dev/valise-cli/blob/v0.7.0-beta.1/docs/adr/0011-skip-installed.md).
 
 ### Fixed
 
 - `valise check` no longer fails on a Mac whose Homebrew cache is empty,
   where brew downloads its index first and reports the progress as if it
   were an error.
+
+### Documentation
+
+- The README is a short introduction, and the details of each command
+  are in [docs/](https://github.com/valise-dev/valise-cli/blob/v0.7.0-beta.1/docs/README.md).
+
+### Known limitations
+
+- `init`, `add`, `remove` and `diff` are not implemented yet.
+- `[ports]`, `[firewall]` and `[network]` are validated but not applied,
+  and `type = "server"` changes nothing yet.
+- macOS is experimental: Homebrew services and Intel Macs are not
+  tested.
+- The binaries are not signed: `checksums.txt` detects a corrupted
+  download, not a tampered release.
 
 ## [0.6.0] - 2026-12-28
 
@@ -453,7 +474,8 @@ machine against the file.
 - macOS support is covered by unit tests only, not yet on a real Mac.
 - No prebuilt binaries yet: build from source (see the README).
 
-[Unreleased]: https://github.com/valise-dev/valise-cli/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/valise-dev/valise-cli/compare/v0.7.0-beta.1...HEAD
+[0.7.0-beta.1]: https://github.com/valise-dev/valise-cli/compare/v0.6.0...v0.7.0-beta.1
 [0.6.0]: https://github.com/valise-dev/valise-cli/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/valise-dev/valise-cli/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/valise-dev/valise-cli/compare/v0.4.0...v0.5.0
