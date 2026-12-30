@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0-beta.3] - 2026-12-30
+
+`valise init` creates your first `valise.toml` without writing it by hand.
+
 ### Added
 
 - `valise init` creates a first `valise.toml`: it asks what you work with
@@ -14,7 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   catalog. `--env=node,python` (or `valise --env=...`) skips the first
   question, and `--yes` writes the recommended tools without asking. It
   installs nothing and never replaces a file without `--force`. See
-  [docs/init.md](docs/init.md).
+  [docs/init.md](https://github.com/valise-dev/valise-cli/blob/v0.7.0-beta.3/docs/init.md).
+
+### Known limitations
+
+- `add`, `remove` and `diff` are not implemented yet.
+- `[ports]`, `[firewall]` and `[network]` are validated but not applied,
+  and `type = "server"` changes nothing yet.
+- macOS is experimental: Homebrew services and Intel Macs are not tested,
+  the checklist of `init` has not been used by hand on a Mac, and the
+  binaries are not notarized by Apple.
 
 ## [0.7.0-beta.2] - 2026-12-29
 
@@ -505,7 +518,8 @@ machine against the file.
 - macOS support is covered by unit tests only, not yet on a real Mac.
 - No prebuilt binaries yet: build from source (see the README).
 
-[Unreleased]: https://github.com/valise-dev/valise-cli/compare/v0.7.0-beta.2...HEAD
+[Unreleased]: https://github.com/valise-dev/valise-cli/compare/v0.7.0-beta.3...HEAD
+[0.7.0-beta.3]: https://github.com/valise-dev/valise-cli/compare/v0.7.0-beta.2...v0.7.0-beta.3
 [0.7.0-beta.2]: https://github.com/valise-dev/valise-cli/compare/v0.7.0-beta.1...v0.7.0-beta.2
 [0.7.0-beta.1]: https://github.com/valise-dev/valise-cli/compare/v0.6.0...v0.7.0-beta.1
 [0.6.0]: https://github.com/valise-dev/valise-cli/compare/v0.5.1...v0.6.0
