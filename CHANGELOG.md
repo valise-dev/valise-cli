@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `LOCPATH`, `NLSPATH` and `PATH_LOCALE` in `[env_vars]` are risky
+  variables: they change where every program loads its locale data and
+  messages from, so `unpack` asks for a separate confirmation before
+  writing them.
 - `valise plan` and `valise unpack` leave out what this machine has
   already, with the criterion of `valise check`: the packages of
   `[tools]` installed with the version asked for (and the third-party
