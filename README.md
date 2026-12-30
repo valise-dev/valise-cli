@@ -98,7 +98,7 @@ A `valise.toml` can install software and run commands on your machine: only appl
 Set the [version](https://github.com/valise-dev/valise-cli/releases), the system (`linux` or `darwin`) and the architecture (`amd64` or `arm64`), then download the archive, check it and install it. On macOS, use `shasum -a 256` instead of `sha256sum`:
 
 ```bash
-VERSION=0.6.0
+VERSION=0.7.0-beta.1
 OS=linux
 ARCH=amd64
 URL=https://github.com/valise-dev/valise-cli/releases/download/v$VERSION
