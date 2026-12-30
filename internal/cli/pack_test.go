@@ -234,7 +234,7 @@ func TestPackDestination(t *testing.T) {
 			if r.code != ExitError {
 				t.Fatalf("exit code = %d, want %d", r.code, ExitError)
 			}
-			assertContains(t, "stderr", r.stderr, link+" is a symbolic link; pack never writes through one")
+			assertContains(t, "stderr", r.stderr, link+" is a symbolic link; valise never writes through one")
 		}
 		if got := readFile(t, target); got != "target" {
 			t.Errorf("link target = %q, want it unchanged", got)

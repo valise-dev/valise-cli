@@ -464,7 +464,7 @@ func readFailure(path string, err error) error {
 		err:  fmt.Errorf("cannot read %s: %w", termsafe.String(path), reason),
 	}
 	if errors.Is(err, fs.ErrNotExist) {
-		f.hint = "run 'valise init' to create one"
+		f.hint = "run 'valise pack' or 'valise init --env=<id>' to create one"
 	}
 	return f
 }

@@ -49,7 +49,12 @@ development or server environments from a single valise.toml file.`,
 		CompletionOptions:          cobra.CompletionOptions{DisableDefaultCmd: true},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("env") {
-				return runInit(shortcut)
+				return runInit(global.file, shortcut, deps, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			}
+			for _, name := range []string{"yes", "force"} {
+				if cmd.Flags().Changed(name) {
+					return usageError(cmd, fmt.Errorf("--%s needs --env or a command", name))
+				}
 			}
 			return cmd.Help()
 		},
@@ -60,13 +65,15 @@ development or server environments from a single valise.toml file.`,
 
 	root.PersistentFlags().StringVarP(&global.file, "file", "f", DefaultManifestFile, "path to the valise.toml file")
 	root.Flags().StringSliceVar(&shortcut.envs, "env", nil, "shortcut for 'valise init --env': start from environment packages (e.g. node,python)")
+	root.Flags().BoolVar(&shortcut.yes, "yes", false, "with --env, write the file without asking for confirmation")
+	root.Flags().BoolVar(&shortcut.force, "force", false, "with --env, overwrite the file if it exists")
 
 	root.AddGroup(
 		&cobra.Group{ID: groupCore, Title: "Core Commands:"},
 		&cobra.Group{ID: groupAdvanced, Title: "Advanced Commands:"},
 	)
 	root.AddCommand(
-		newInitCommand(),
+		newInitCommand(&global, deps),
 		newPackCommand(&global, deps),
 		newUnpackCommand(&global, deps),
 		newCheckCommand(&global, deps),

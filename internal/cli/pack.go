@@ -795,7 +795,7 @@ func confirmLine(out *lineWriter, deps dependencies, question string) (bool, err
 	return false, nil
 }
 
-// checkDestination reports why pack cannot write path: it is a symbolic
+// checkDestination reports why pack or init cannot write path: it is a symbolic
 // link, which is never followed; it is not a regular file; or it exists
 // and force is false.
 func checkDestination(path string, force bool) error {
@@ -807,7 +807,7 @@ func checkDestination(path string, force bool) error {
 	case err != nil:
 		return &failure{code: ExitError, err: fmt.Errorf("cannot write %s: %w", shown, err)}
 	case info.Mode()&fs.ModeSymlink != 0:
-		return &failure{code: ExitError, err: fmt.Errorf("%s is a symbolic link; pack never writes through one", shown),
+		return &failure{code: ExitError, err: fmt.Errorf("%s is a symbolic link; valise never writes through one", shown),
 			hint: "remove the link or pass another path with -f"}
 	case !info.Mode().IsRegular():
 		return &failure{code: ExitError, err: fmt.Errorf("%s exists and is not a regular file", shown)}
@@ -823,7 +823,7 @@ func checkDestination(path string, force bool) error {
 // in place by publishFile. While it runs, SIGINT and SIGTERM are delivered
 // to the channel of signals instead of ending the process, so that the
 // temporary file is always removed: a signal received before the file is
-// in place stops pack with nothing written, one received after it says
+// in place stops the command with nothing written, one received after it says
 // the file was written. nil signals delivers none.
 func writeManifestFile(path string, data []byte, force bool, signals func() (<-chan os.Signal, func())) (err error) {
 	var caught <-chan os.Signal
@@ -833,7 +833,7 @@ func writeManifestFile(path string, data []byte, force bool, signals func() (<-c
 		caught = ch
 	}
 	shown := termsafe.String(path)
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".valise-pack-*.toml")
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".valise-new-*.toml")
 	if err != nil {
 		return &failure{code: ExitError, err: fmt.Errorf("cannot write %s: %w", shown, err)}
 	}

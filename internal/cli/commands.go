@@ -15,39 +15,6 @@ func notImplementedError(name string) error {
 	return fmt.Errorf("%s is not implemented yet", name)
 }
 
-// initOptions are the options of valise init. Both `valise init` and the root
-// --env shortcut fill one and pass it to runInit.
-type initOptions struct {
-	// envs are the environment package ids to start from (--env).
-	envs []string
-}
-
-// runInit creates a valise.toml with the wizard, starting from opts.envs.
-func runInit(_ initOptions) error {
-	return notImplementedError("init")
-}
-
-func newInitCommand() *cobra.Command {
-	var opts initOptions
-	cmd := &cobra.Command{
-		Use:   "init",
-		Short: "Create a valise.toml with an interactive wizard",
-		Long: `Create a valise.toml with an interactive wizard.
-
-With --env, the wizard starts from the suggestions of one or more
-environment packages ('valise envs' lists them).`,
-		Example: `  valise init
-  valise init --env=node,python`,
-		GroupID: groupCore,
-		Args:    usageArgs(cobra.NoArgs),
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return runInit(opts)
-		},
-	}
-	cmd.Flags().StringSliceVar(&opts.envs, "env", nil, "start from environment packages (e.g. node,python)")
-	return cmd
-}
-
 func newAddCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:     "add <tool>",

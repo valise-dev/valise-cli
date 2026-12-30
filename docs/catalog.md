@@ -25,7 +25,7 @@ Exit status: `0` the search ran (even with no matches), `1` usage error (no text
 
 ## List environment packages
 
-`valise envs` lists the environment packages of the built-in catalog, sorted by id. Each one suggests the tools for a kind of project, and `valise init --env=<id>` will start from them.
+`valise envs` lists the environment packages of the built-in catalog, sorted by id. Each one suggests the tools for a kind of project, and [`valise init --env=<id>`](init.md) writes a `valise.toml` with the ones it recommends.
 
 ```text
 $ valise envs

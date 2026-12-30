@@ -13,8 +13,8 @@ import (
 )
 
 // Encode writes m as the content of a valise.toml file: header as comment
-// lines ("# " and the line), then the [valise] section and the [tools]
-// section with one line per tool, sorted by id, then the [mise], [shell],
+// lines ("# " and the line), then the [valise] section, the [envs] section
+// when m has one and the [tools] section with one line per tool, sorted by id, then the [mise], [shell],
 // [git], [folders], [env_vars] and [dotfiles] sections when m has them, the
 // keys of [folders] and [env_vars] sorted. A tool is written as its
 // version string (node = "22"), or as an inline table when it has a
@@ -22,15 +22,15 @@ import (
 // [mise] is written as a [mise.tools] table with one line per tool, sorted
 // by name (node = "lts"), and left out when it has no tool.
 //
-// Only what valise pack captures is supported: a manifest with other
-// sections is an error, and so is a header line or a value with control
-// characters. The result is not validated; Decode it to check it.
+// Only what valise pack and valise init write is supported: a manifest
+// with other sections is an error, and so is a header line or a value with
+// control characters. The result is not validated; Decode it to check it.
 func Encode(m *manifest.Manifest, header []string) ([]byte, error) {
 	if m == nil || m.Valise == nil {
 		return nil, errors.New("encode manifest: no [valise] section")
 	}
-	if m.Envs != nil || m.Ports != nil || m.Firewall != nil || m.Network != nil || m.Hooks != nil {
-		return nil, errors.New("encode manifest: only the [valise], [tools], [mise], [shell], [git], [folders], " +
+	if m.Ports != nil || m.Firewall != nil || m.Network != nil || m.Hooks != nil {
+		return nil, errors.New("encode manifest: only the [valise], [envs], [tools], [mise], [shell], [git], [folders], " +
 			"[env_vars] and [dotfiles] sections are supported")
 	}
 	for name := range m.EnvVars {
@@ -63,6 +63,18 @@ func Encode(m *manifest.Manifest, header []string) ([]byte, error) {
 		if err := writeKeyString(&b, "name", *v.Name); err != nil {
 			return nil, err
 		}
+	}
+
+	if m.Envs != nil && len(m.Envs.Include) > 0 {
+		ids := make([]string, len(m.Envs.Include))
+		for i, id := range m.Envs.Include {
+			quoted, err := tomlString(id)
+			if err != nil {
+				return nil, err
+			}
+			ids[i] = quoted
+		}
+		b.WriteString("\n[envs]\ninclude = [" + strings.Join(ids, ", ") + "]\n")
 	}
 
 	b.WriteString("\n[tools]\n")
@@ -217,7 +229,7 @@ func tomlKey(k string) (string, error) {
 }
 
 // tomlString returns s as a TOML basic string. Control characters are
-// refused rather than escaped: nothing valise pack writes has them.
+// refused rather than escaped: nothing valise writes has them.
 func tomlString(s string) (string, error) {
 	if strings.ContainsFunc(s, unicode.IsControl) {
 		return "", fmt.Errorf("encode manifest: value %q has control characters", s)

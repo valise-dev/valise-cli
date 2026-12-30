@@ -25,11 +25,12 @@ valise-cli is in early development. Only the latest release receives security fi
 
 ## Scope
 
-In scope for the current release (`check`, `plan`, `unpack`, `pack`), for example:
+In scope for the current release (`check`, `plan`, `unpack`, `pack`, `init`), for example:
 
 - `valise unpack` applying something different from what the plan showed, or running a root step without the confirmation (or `--yes`).
 - `valise unpack` trusting a third-party apt repository through a key other than the one whose fingerprint is pinned in the catalog.
 - A root step running a program from outside the system directories (`/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`), or with arguments taken from `valise.toml` as options.
+- `valise init` or `valise pack` replacing a file without `--force`, or writing through a symbolic link.
 - Hooks running with the sudo credentials of `unpack` when sudo asks for a password.
 - `valise check` or `valise plan` changing the machine, or output from a file or a program reaching the terminal without escaping.
 - `valise unpack` creating a folder or writing an rc file other than what the plan showed: a folder inside a system directory (also through a symbolic link), an rc file outside your home directory once its links are resolved, not yours or not a regular file, changes outside the `# >>> valise >>>` block, or a variable value that is not quoted as one shell word.
