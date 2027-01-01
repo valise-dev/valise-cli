@@ -41,7 +41,7 @@ jobs:
 
       # Same mise version as ci.yml. sha256 is the checksum of the
       # mise-v<version>-macos-arm64 binary (release SHASUMS256.txt).
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           version: 2026.11.10
           sha256: 3f4ba9d21c6f2170048d0870fd98ab287e04730b76a6fc8e83964d59c80eb704
